@@ -95,8 +95,7 @@ cargo test --workspace
 
 ---
 
-## Contributing, Security & License
+## Contributing & License
 
 - **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md)
-- **Security:** See [SECURITY.md](SECURITY.md)
-- **License & Notices:** See [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md)
+- **License:** See [LICENSE](LICENSE)

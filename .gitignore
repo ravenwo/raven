@@ -4,6 +4,7 @@
 work/
 outputs/
 plugins-wasm/out/
+logs/
 .env
 .env.*
 !.env.example

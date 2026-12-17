@@ -76,18 +76,10 @@ try {
     Copy-Item -LiteralPath (Join-Path $repository "target\release\RavenInstaller.exe") -Destination $bundle -Force
     Copy-Item -LiteralPath (Join-Path $repository "README.md") -Destination $bundle -Force
     Copy-Item -LiteralPath (Join-Path $repository "LICENSE") -Destination $bundle -Force
-    Copy-Item -LiteralPath (Join-Path $repository "NOTICE.md") -Destination $bundle -Force
-    $docsBundle = Join-Path $bundle "docs"
-    New-Item -ItemType Directory -Path $docsBundle -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $repository "docs\installation.md") -Destination $docsBundle -Force
-    Copy-Item -LiteralPath (Join-Path $repository "docs\architecture.md") -Destination $docsBundle -Force
-    Copy-Item -LiteralPath (Join-Path $repository "docs\feature-parity.md") -Destination $docsBundle -Force
     $licenseBundle = Join-Path $bundle "third_party\licenses"
     New-Item -ItemType Directory -Path $licenseBundle -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $repository "third_party\licenses\retour-BSD-2-Clause.txt") -Destination $licenseBundle -Force
     Copy-Item -LiteralPath (Join-Path $repository "vendor\sunhook\LICENSE") -Destination (Join-Path $licenseBundle "sunhook-MIT.txt") -Force
-
-    Copy-Item -LiteralPath (Join-Path $repository "docs\windows-bootstrap.md") -Destination $docsBundle -Force
     Write-Output "Self-contained Raven installer package: $bundle"
 }
 finally {
