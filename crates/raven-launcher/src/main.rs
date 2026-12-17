@@ -557,9 +557,38 @@ fn set_phoenix_launcher_environment(executable: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+    fn WaitForSingleObject(handle: *mut std::ffi::c_void, millis: u32) -> u32;
+    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+}
+
+#[cfg(feature = "bootstrap")]
+fn wait_for_pid_exit(pid: u32) {
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    // SAFETY: valid process ID from `--wait-pid`, handle closed before return.
+    let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
+    if handle.is_null() {
+        return;
+    }
+    // SAFETY: `handle` is a valid SYNCHRONIZE process handle.
+    unsafe {
+        WaitForSingleObject(handle, 10_000);
+        CloseHandle(handle);
+    }
+}
+
 #[cfg(feature = "bootstrap")]
 fn run_bootstrap(args: &[String]) -> Result<(), String> {
     let started = std::time::Instant::now();
+    if let Some(pid) = args
+        .windows(2)
+        .find(|pair| pair[0] == "--wait-pid")
+        .and_then(|pair| pair[1].parse::<u32>().ok())
+    {
+        wait_for_pid_exit(pid);
+    }
     let plain_launch = args.iter().any(|argument| argument == "--plain");
     let phoenix_args = env::args_os()
         .skip(1)
