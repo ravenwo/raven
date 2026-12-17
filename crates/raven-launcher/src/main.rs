@@ -1050,7 +1050,28 @@ fn install_embedded_plugins(destination: &Path) -> Result<(), String> {
 fn sync_embedded_plugins(destination: &Path, previous: Option<&Path>) -> Result<(), String> {
     fs::create_dir_all(destination)
         .map_err(|error| format!("could not create Raven's plugin folder: {error}"))?;
-    let _ = fs::remove_file(destination.join("raven-founder-badge.js"));
+    if let Ok(entries) = fs::read_dir(destination) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("js") {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
+    if let Some(prev) = previous
+        && let Ok(entries) = fs::read_dir(prev)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            if !embedded_payload::PLUGINS.iter().any(|(bundled, _)| *bundled == name_str) {
+                let _ = fs::remove_file(destination.join(name_str));
+            }
+        }
+    }
+    let _ = fs::remove_file(destination.join("desktop-themes.wasm"));
     for (name, source) in embedded_payload::PLUGINS {
         let path = destination.join(name);
         let existing = match fs::read(&path) {

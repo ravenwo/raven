@@ -85,18 +85,18 @@ impl BadgeKind {
     #[must_use]
     pub const fn icon_name(self) -> &'static str {
         match self {
-            Self::Founder => "phx_r_founder_v3",
-            Self::Staff => "phx_r_staff_v3",
-            Self::Supporter => "phx_r_supporter_v3",
+            Self::Founder => "phx_r_founder_v4",
+            Self::Staff => "phx_r_staff_v4",
+            Self::Supporter => "phx_r_supporter_v4",
         }
     }
 
     #[must_use]
     pub const fn icon_url(self) -> &'static str {
         match self {
-            Self::Founder => "https://cdn.discordapp.com/badge-icons/phx_r_founder_v3.png",
-            Self::Staff => "https://cdn.discordapp.com/badge-icons/phx_r_staff_v3.png",
-            Self::Supporter => "https://cdn.discordapp.com/badge-icons/phx_r_supporter_v3.png",
+            Self::Founder => "https://cdn.discordapp.com/badge-icons/phx_r_founder_v4.png",
+            Self::Staff => "https://cdn.discordapp.com/badge-icons/phx_r_staff_v4.png",
+            Self::Supporter => "https://cdn.discordapp.com/badge-icons/phx_r_supporter_v4.png",
         }
     }
 }
