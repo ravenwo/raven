@@ -1,0 +1,22 @@
+name: Feature request
+description: Suggest a Raven feature or Phoenix equivalent
+labels: [enhancement]
+body:
+  - type: input
+    id: feature
+    attributes:
+      label: Feature
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Desired behavior
+      description: Explain what a user should be able to do.
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: Platform and compatibility
+      description: Phoenix build, release channel, and operating system if known.

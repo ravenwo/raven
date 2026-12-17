@@ -1,0 +1,847 @@
+{
+  "schemaVersion": 1,
+  "plugins": [
+    {
+      "id": "always-expand-roles",
+      "description": "Expands all role pills in user profile popouts",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/always-expand-roles/index.js",
+      "readme": "plugins/always-expand-roles/README.md"
+    },
+    {
+      "id": "always-super",
+      "description": "Sends reactions as super reactions while enabled",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/always-super/index.js",
+      "readme": "plugins/always-super/README.md"
+    },
+    {
+      "id": "anonymise-file-names",
+      "description": "Replaces uploaded attachment names while preserving file extensions",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/anonymise-file-names/index.js",
+      "readme": "plugins/anonymise-file-names/README.md"
+    },
+    {
+      "id": "block-keywords",
+      "description": "Hides incoming messages matching configured keywords",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "gateway rewrite"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/block-keywords/index.js",
+      "readme": "plugins/block-keywords/README.md"
+    },
+    {
+      "id": "blur-nsfw",
+      "description": "Marks media in NSFW channels and warns before viewing",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "gateway"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/blur-nsfw/index.js",
+      "readme": "plugins/blur-nsfw/README.md"
+    },
+    {
+      "id": "call-timer",
+      "description": "Shows your active voice connection duration in the account panel",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord gateway"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/call-timer/index.js",
+      "readme": "plugins/call-timer/README.md"
+    },
+    {
+      "id": "clear-urls",
+      "description": "Removes common tracking parameters from links you send",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "messages"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/clear-urls/index.js",
+      "readme": "plugins/clear-urls/README.md"
+    },
+    {
+      "id": "client-theme",
+      "description": "Changes Phoenix's accent color using theme variables",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/client-theme/index.js",
+      "readme": "plugins/client-theme/README.md"
+    },
+    {
+      "id": "collapse-channels",
+      "description": "Collapses the channel sidebar to the server rail",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/collapse-channels/index.js",
+      "readme": "plugins/collapse-channels/README.md"
+    },
+    {
+      "id": "copy-emoji-markdown",
+      "description": "Copies custom emoji markup from a cached message",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop",
+        "mobile"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/copy-emoji-markdown/index.js",
+      "readme": "plugins/copy-emoji-markdown/README.md"
+    },
+    {
+      "id": "copy-file-contents",
+      "description": "Views and copies small text attachments on demand",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "http"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/copy-file-contents/index.js",
+      "readme": "plugins/copy-file-contents/README.md"
+    },
+    {
+      "id": "copy-user-urls",
+      "description": "Copies a user's Discord profile URL",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/copy-user-urls/index.js",
+      "readme": "plugins/copy-user-urls/README.md"
+    },
+    {
+      "id": "ctrl-enter-send",
+      "description": "Inserts a newline on Enter and sends on Ctrl+Enter",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/ctrl-enter-send/index.js",
+      "readme": "plugins/ctrl-enter-send/README.md"
+    },
+    {
+      "id": "custom-commands",
+      "description": "Adds user-defined slash commands with local text templates",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/custom-commands/index.js",
+      "readme": "plugins/custom-commands/README.md"
+    },
+    {
+      "id": "custom-idle",
+      "description": "Forces outgoing idle status updates to online while enabled",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "gateway-send"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/custom-idle/index.js",
+      "readme": "plugins/custom-idle/README.md"
+    },
+    {
+      "id": "dearrow",
+      "description": "Shows DeArrow crowdsourced titles for YouTube links in chat",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "http"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/dearrow/index.js",
+      "readme": "plugins/dearrow/README.md"
+    },
+    {
+      "id": "disable-call-idle",
+      "description": "Disables supported Discord call-idle timers",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/disable-call-idle/index.js",
+      "readme": "plugins/disable-call-idle/README.md"
+    },
+    {
+      "id": "fake-nitro",
+      "description": "Unlocks stream quality and sends custom emojis or stickers as links",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "messages"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/fake-nitro/index.js",
+      "readme": "plugins/fake-nitro/README.md"
+    },
+    {
+      "id": "favorite-anything",
+      "description": "Adds the favorite star button to images and videos in the media viewer",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/favorite-anything/index.js",
+      "readme": "plugins/favorite-anything/README.md"
+    },
+    {
+      "id": "fix-embeds",
+      "description": "Rewrites X, TikTok, and Instagram links for reliable embeds",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "messages"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/fix-embeds/index.js",
+      "readme": "plugins/fix-embeds/README.md"
+    },
+    {
+      "id": "gif-paste",
+      "description": "Inserts a selected GIF into the message box instead of sending it",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/gif-paste/index.js",
+      "readme": "plugins/gif-paste/README.md"
+    },
+    {
+      "id": "global-badges",
+      "description": "Shows community client badges in profile popout badge rows",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord http"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/global-badges/index.js",
+      "readme": "plugins/global-badges/README.md"
+    },
+    {
+      "id": "hide-composer-buttons",
+      "description": "Hides extra Gift clutter from the message composer bar",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/hide-composer-buttons/index.js",
+      "readme": "plugins/hide-composer-buttons/README.md"
+    },
+    {
+      "id": "image-filename",
+      "description": "Shows attachment filenames below messages",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop",
+        "mobile"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/image-filename/index.js",
+      "readme": "plugins/image-filename/README.md"
+    },
+    {
+      "id": "member-count",
+      "description": "Shows Discord's available member count in server tooltips",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/member-count/index.js",
+      "readme": "plugins/member-count/README.md"
+    },
+    {
+      "id": "message-click-actions",
+      "description": "Double-taps a message to reply or edit",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "hooks"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/message-click-actions/index.js",
+      "readme": "plugins/message-click-actions/README.md"
+    },
+    {
+      "id": "message-latency",
+      "description": "Marks your messages that took a long time to reach Discord",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord gateway"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/message-latency/index.js",
+      "readme": "plugins/message-latency/README.md"
+    },
+    {
+      "id": "message-link-embeds",
+      "description": "Shows a local preview for accessible Discord message links",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/message-link-embeds/index.js",
+      "readme": "plugins/message-link-embeds/README.md"
+    },
+    {
+      "id": "message-logger",
+      "description": "Logs edited and deleted messages in an in-memory log and shows prior text on edited messages",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "gateway"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/message-logger/index.js",
+      "readme": "plugins/message-logger/README.md"
+    },
+    {
+      "id": "mutual-group-dms",
+      "description": "Lists mutual group DMs in a profile section",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord"
+      ],
+      "platforms": [
+        "desktop",
+        "mobile"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/mutual-group-dms/index.js",
+      "readme": "plugins/mutual-group-dms/README.md"
+    },
+    {
+      "id": "no-accidental-calls",
+      "description": "Hides call buttons in DM headers to prevent accidental calls",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/no-accidental-calls/index.js",
+      "readme": "plugins/no-accidental-calls/README.md"
+    },
+    {
+      "id": "no-animations",
+      "description": "Disables message arrival and deletion fade animations",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/no-animations/index.js",
+      "readme": "plugins/no-animations/README.md"
+    },
+    {
+      "id": "no-blocked-messages",
+      "description": "Hides messages from blocked users and optionally ignored users",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord gateway"
+      ],
+      "platforms": [
+        "desktop",
+        "mobile"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/no-blocked-messages/index.js",
+      "readme": "plugins/no-blocked-messages/README.md"
+    },
+    {
+      "id": "no-f1",
+      "description": "Stops pressing F1 from opening Discord help",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/no-f1/index.js",
+      "readme": "plugins/no-f1/README.md"
+    },
+    {
+      "id": "no-pending-count",
+      "description": "Hides supported pending request counters",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/no-pending-count/index.js",
+      "readme": "plugins/no-pending-count/README.md"
+    },
+    {
+      "id": "no-reply-mention",
+      "description": "Turns off reply mentions for messages you send",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/no-reply-mention/index.js",
+      "readme": "plugins/no-reply-mention/README.md"
+    },
+    {
+      "id": "no-track",
+      "description": "Blocks selected analytics and client metrics requests",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": true,
+      "entry": "plugins/no-track/index.js",
+      "readme": "plugins/no-track/README.md"
+    },
+    {
+      "id": "notification-volume",
+      "description": "Scales Discord notification and sound effect volume",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/notification-volume/index.js",
+      "readme": "plugins/notification-volume/README.md"
+    },
+    {
+      "id": "platform-indicators",
+      "description": "Shows client platforms present in Phoenix's visible gateway data",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "gateway"
+      ],
+      "platforms": [
+        "desktop",
+        "mobile"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/platform-indicators/index.js",
+      "readme": "plugins/platform-indicators/README.md"
+    },
+    {
+      "id": "quick-delete",
+      "description": "Adds a message action to delete your message without confirmation",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/quick-delete/index.js",
+      "readme": "plugins/quick-delete/README.md"
+    },
+    {
+      "id": "quick-mention",
+      "description": "Copies a user's Discord mention token from their context menu",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/quick-mention/index.js",
+      "readme": "plugins/quick-mention/README.md"
+    },
+    {
+      "id": "reply-timestamp",
+      "description": "Shows the referenced message timestamp on replies",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/reply-timestamp/index.js",
+      "readme": "plugins/reply-timestamp/README.md"
+    },
+    {
+      "id": "reverse-image-search",
+      "description": "Opens a message image in a selected reverse image search engine",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "http"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/reverse-image-search/index.js",
+      "readme": "plugins/reverse-image-search/README.md"
+    },
+    {
+      "id": "send-and-forget",
+      "description": "Stays in the current channel after forwarding a message",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/send-and-forget/index.js",
+      "readme": "plugins/send-and-forget/README.md"
+    },
+    {
+      "id": "send-timestamps",
+      "description": "Sends a native Discord timestamp with /timestamp",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/send-timestamps/index.js",
+      "readme": "plugins/send-timestamps/README.md"
+    },
+    {
+      "id": "server-info",
+      "description": "Shows server details available to your account",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/server-info/index.js",
+      "readme": "plugins/server-info/README.md"
+    },
+    {
+      "id": "show-connections",
+      "description": "Shows visible connected accounts on a profile",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/show-connections/index.js",
+      "readme": "plugins/show-connections/README.md"
+    },
+    {
+      "id": "silent-message-toggle",
+      "description": "Toggles silent notifications for the next message you send",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/silent-message-toggle/index.js",
+      "readme": "plugins/silent-message-toggle/README.md"
+    },
+    {
+      "id": "silent-typing",
+      "description": "Suppresses outgoing typing indicators",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord"
+      ],
+      "platforms": [
+        "desktop",
+        "mobile"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/silent-typing/index.js",
+      "readme": "plugins/silent-typing/README.md"
+    },
+    {
+      "id": "spoiler-mode",
+      "description": "Adds a composer toggle to automatically spoiler outgoing messages",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "messages"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/spoiler-mode/index.js",
+      "readme": "plugins/spoiler-mode/README.md"
+    },
+    {
+      "id": "spotify-tweaks",
+      "description": "Keeps Spotify playing in voice and keeps activity while idle",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/spotify-tweaks/index.js",
+      "readme": "plugins/spotify-tweaks/README.md"
+    },
+    {
+      "id": "text-replace",
+      "description": "Applies literal text replacement rules before sending",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "messages"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/text-replace/index.js",
+      "readme": "plugins/text-replace/README.md"
+    },
+    {
+      "id": "translate",
+      "description": "Translates messages on demand from the message menu",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "http"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/translate/index.js",
+      "readme": "plugins/translate/README.md"
+    },
+    {
+      "id": "unindent",
+      "description": "Trims common leading indentation from fenced code blocks",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "messages"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/unindent/index.js",
+      "readme": "plugins/unindent/README.md"
+    },
+    {
+      "id": "user-messages-pronouns",
+      "description": "Shows profile pronouns returned by Discord",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/user-messages-pronouns/index.js",
+      "readme": "plugins/user-messages-pronouns/README.md"
+    },
+    {
+      "id": "user-voice-show",
+      "description": "Marks users whose visible gateway state places them in a voice channel",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "gateway"
+      ],
+      "platforms": [
+        "desktop",
+        "mobile"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/user-voice-show/index.js",
+      "readme": "plugins/user-voice-show/README.md"
+    },
+    {
+      "id": "valid-reply",
+      "description": "Fetches an accessible missing reply target for a local preview",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [
+        "discord"
+      ],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/valid-reply/index.js",
+      "readme": "plugins/valid-reply/README.md"
+    },
+    {
+      "id": "view-icons",
+      "description": "Unlocks copying and saving avatars opened in the media viewer",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/view-icons/index.js",
+      "readme": "plugins/view-icons/README.md"
+    },
+    {
+      "id": "view-raw",
+      "description": "Opens the locally cached message object",
+      "version": "0.1.0",
+      "author": "Raven",
+      "permissions": [],
+      "platforms": [
+        "desktop"
+      ],
+      "enabledByDefault": false,
+      "entry": "plugins/view-raw/index.js",
+      "readme": "plugins/view-raw/README.md"
+    }
+  ]
+}

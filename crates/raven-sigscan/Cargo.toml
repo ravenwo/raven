@@ -1,0 +1,18 @@
+[package]
+name = "raven-sigscan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Raven's read-only structural scanner for Discord Phoenix binaries"
+
+[[bin]]
+name = "raven-sigscan"
+path = "src/main.rs"
+
+[dependencies]
+iced-x86 = { workspace = true }
+object = { workspace = true }
+raven-sigs = { features = ["file"], workspace = true }
+
+[lints]
+workspace = true

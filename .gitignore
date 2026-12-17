@@ -1,0 +1,14 @@
+# Repository hygiene
+/target/
+**/target/
+work/
+outputs/
+plugins-wasm/out/
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

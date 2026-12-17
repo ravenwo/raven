@@ -1,0 +1,16 @@
+[package]
+name = "raven-sdk-macros"
+description = "Proc macros behind raven-sdk"
+edition = "2024"
+license = "EUPL-1.2"
+version = "0.1.0"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+serde = { features = ["derive"], version = "1" }
+serde_json = { features = ["raw_value"], version = "1" }
+syn = { features = ["clone-impls", "full"], version = "3" }

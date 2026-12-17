@@ -1,0 +1,27 @@
+[package]
+name = "raven-loader"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Raven's Phoenix desktop loader and runtime bootstrap"
+
+[lib]
+crate-type = ["cdylib"]
+name = "raven_loader"
+
+[dependencies]
+log.workspace = true
+raven-runtime.workspace = true
+raven-runtime-desktop.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+base64.workspace = true
+libc.workspace = true
+misstep.workspace = true
+raven-sigs.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+
+[lints]
+workspace = true

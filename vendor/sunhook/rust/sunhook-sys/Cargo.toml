@@ -1,0 +1,16 @@
+[package]
+name = "sunhook-sys"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95.0"
+license = "MIT"
+description = "Raw bindings to the Sunhook inline-hook library"
+links = "shadowhook"
+build = "build.rs"
+
+[target.'cfg(not(any(target_vendor = "apple", windows)))'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+cc = "1.2.30"
+

@@ -1,0 +1,11 @@
+[package]
+name = "raven-sdk"
+description = "Everything a Raven wasm plugin depends on"
+edition = "2024"
+license = "EUPL-1.2"
+version = "0.1.0"
+
+[dependencies]
+raven-sdk-macros = { path = "../raven-sdk-macros" }
+talc = "5"
+wit-bindgen = "0.64"

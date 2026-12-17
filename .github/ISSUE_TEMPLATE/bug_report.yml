@@ -1,0 +1,29 @@
+name: Bug report
+description: Report a Raven issue with the Phoenix build and platform details
+labels: [bug]
+body:
+  - type: input
+    id: raven-version
+    attributes:
+      label: Raven version
+    validations:
+      required: true
+  - type: input
+    id: phoenix-build
+    attributes:
+      label: Phoenix version/build and release channel
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and architecture
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: What happened?
+      description: Include steps and expected versus actual behavior. Remove account names and private content.
+    validations:
+      required: true

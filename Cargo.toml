@@ -1,0 +1,60 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/raven-core",
+    "crates/raven-hook",
+    "crates/raven-launcher",
+    "crates/raven-loader",
+    "crates/raven-plugin-pack",
+    "crates/raven-runtime",
+    "crates/raven-runtime-desktop",
+    "crates/raven-sigscan",
+    "crates/raven-sigs",
+    "crates/raven-themes",
+    "crates/raven-ui-desktop",
+]
+exclude = ["vendor/sunhook/rust/sunhook-sys"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+license = "EUPL-1.2"
+
+[workspace.dependencies]
+base64 = "0.23"
+crc32fast = "1"
+flub = "0.1"
+futures = { default-features = false, features = ["async-await", "executor", "std"], version = "0.3" }
+iced-x86 = { default-features = false, features = ["decoder", "instr_info", "intel", "std"], version = "1.22" }
+libc = "0.2"
+log = "0.4"
+memchr = "2"
+misstep = { features = ["panic-hook", "pretty"], version = "0.4.1" }
+object = { default-features = false, features = ["elf", "macho", "pe", "read_core", "std"], version = "0.41" }
+regress = "0.12"
+raven-hook = { path = "crates/raven-hook" }
+raven-runtime = { path = "crates/raven-runtime" }
+raven-runtime-desktop = { path = "crates/raven-runtime-desktop" }
+raven-sigs = { path = "crates/raven-sigs" }
+raven-themes = { path = "crates/raven-themes" }
+raven-ui-desktop = { path = "crates/raven-ui-desktop" }
+rquickjs = { features = ["parallel"], version = "0.14" }
+rusqlite = { default-features = false, features = ["bundled"], version = "0.43" }
+serde = { features = ["derive"], version = "1" }
+serde_json = { features = ["raw_value"], version = "1" }
+sunhook-sys = { path = "vendor/sunhook/rust/sunhook-sys" }
+wasmparser = { default-features = false, features = ["component-model", "std"], version = "0.264" }
+wit-component = "0.263"
+wit-parser = "0.263"
+wasmtime = { default-features = false, features = ["async", "component-model", "component-model-async", "cranelift", "pulley", "runtime", "std"], version = "51" }
+zip = { default-features = false, version = "9" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+nursery = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
