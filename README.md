@@ -11,7 +11,6 @@
 - **Native Phoenix Runtime** — Hooks directly into Discord Phoenix at launch via `raven_loader.dll` without patching Phoenix executables.
 - **WebAssembly Plugin System** — Sandboxed plugins compiled to WebAssembly (`wasm32-wasip1`) using a typed WIT interface (`raven-sdk`), plus a separate **Plugin Catalog** synced from GitHub.
 - **Integrated Settings UI** — Native GPUI-rendered **Raven Settings** modal inside Discord Phoenix for managing plugins, catalog entries, themes, and updates.
-- **Remote Dynamic Badges** — Displays `founder`, `staff`, and `supporter` badges in user profile popouts, synced over HTTPS from [`badges.json`](badges.json) with local offline caching.
 - **Custom Themes** — Loads and validates CSS themes from the local themes directory.
 - **One-Time Windows Installer & Short-Lived Launcher** — `RavenInstaller.exe` detects Discord Phoenix automatically, installs/updates/repairs Raven, redirects Discord shortcuts and `discord://` protocol launches, and uninstalls cleanly. `RavenBootstrap.exe` starts Phoenix with Raven attached and exits immediately with no background service or window.
 
@@ -34,31 +33,7 @@ raven_loader.dll (inside Discord Phoenix)
    ├─ Installs inline/PLT hooks (raven-hook)
    └─ Starts raven-runtime & raven-runtime-desktop
          ├─ Loads enabled WebAssembly plugins (raven-plugin-pack)
-         ├─ Syncs remote badges from badges.json every 5 minutes
-         ├─ Serves local badge icons & assets over loopback
          └─ Renders the Raven Settings UI inside Phoenix
-```
-
-### Remote Badges (`badges.json`)
-
-Raven fetches [`badges.json`](badges.json) over HTTPS at startup and refreshes it approximately every 5 minutes in the background, caching the last valid configuration locally (`remote-badges.json`) for offline resilience.
-
-Supported badge IDs:
-- `founder` — Raven Founder
-- `staff` — Raven Staff
-- `supporter` — Raven Supporter
-
-```json
-{
-  "version": 1,
-  "updated_at": "2026-12-17T12:00:00Z",
-  "badges": [
-    {
-      "user_id": "884451958784675860",
-      "badge_id": "founder"
-    }
-  ]
-}
 ```
 
 ---
@@ -79,8 +54,8 @@ To remove Raven and restore your original Discord shortcuts, run `RavenInstaller
 | :--- | :--- |
 | `crates/raven-launcher` | `RavenInstaller.exe` GUI installer and `RavenBootstrap.exe` launcher |
 | `crates/raven-loader` | Native DLL/shared-library loader injected into Discord Phoenix |
-| `crates/raven-runtime` | Core runtime: plugin manager, remote badge sync, catalog, and self-updater |
-| `crates/raven-runtime-desktop` | Desktop Phoenix integration, GPUI settings modal, and badge icon server |
+| `crates/raven-runtime` | Core runtime: plugin manager, catalog, and self-updater |
+| `crates/raven-runtime-desktop` | Desktop Phoenix integration and GPUI settings modal |
 | `crates/raven-ui-desktop` | Native Windows UI helpers |
 | `crates/raven-core` | Shared configuration, storage paths, and catalog validation |
 | `crates/raven-sigs` & `crates/raven-sigscan` | Version-checked signature scanners for Discord Phoenix |
@@ -90,9 +65,7 @@ To remove Raven and restore your original Discord shortcuts, run `RavenInstaller
 | `crates/raven-plugin-pack` | WebAssembly plugin host and WIT bindings |
 | `plugins-wasm/` | Bundled WebAssembly plugins |
 | `wit/` | WIT interface definitions for Raven plugins |
-| `assets/` | Embedded Raven badge icons |
 | `installer/` | Windows release build script (`build-windows.ps1`) |
-| `badges.json` | Remote badge assignment configuration |
 
 ---
 
