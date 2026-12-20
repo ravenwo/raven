@@ -1109,6 +1109,7 @@ dependencies = [
 name = "raven-runtime-desktop"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "brotli-decompressor",
  "crc32fast",
  "libc",

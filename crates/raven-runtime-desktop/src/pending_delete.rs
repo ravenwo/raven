@@ -46,13 +46,17 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
         )
     };
     // SAFETY: as above.
-    let remove = unsafe {
-        crate::hook::<RemoveFn>(
-            image,
-            found.remove,
-            remove_detour as *const () as usize,
-            "pending delete removal hook failed",
-        )
+    let remove = if found.remove == 0 {
+        None
+    } else {
+        unsafe {
+            crate::hook::<RemoveFn>(
+                image,
+                found.remove,
+                remove_detour as *const () as usize,
+                "pending delete removal hook failed",
+            )
+        }
     };
     if let Some(copy) = found.replay_remove {
         // SAFETY: as above, the copy taking the removal's arguments.

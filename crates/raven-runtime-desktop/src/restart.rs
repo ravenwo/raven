@@ -7,7 +7,7 @@ use std::{
 };
 
 use raven_hook::{Inline, image::Image};
-use raven_sigs::locate::{WINDOWS_RESTART_SCRIPT, windows_restart_script};
+use raven_sigs::locate::windows_restart_script;
 
 /// GPUI's restart script, relaunching through the launcher that started this
 /// Discord so Raven loads again. Without one it restarts Discord as GPUI
@@ -62,24 +62,31 @@ pub fn install(image: &Image<'static>) {
 }
 
 fn redirect_script(image: &Image<'static>) {
-    let addr = match crate::located::get("locate::windows_restart_script", || {
+    let found = match crate::located::get("locate::windows_restart_script", || {
         windows_restart_script(image)
     }) {
-        Ok(addr) => addr,
+        Ok(found) => found,
         Err(err) => {
             log::warn!("could not redirect Discord restart: {err}");
             return;
         }
     };
-    const {
-        assert!(RESTART_SCRIPT.len() <= WINDOWS_RESTART_SCRIPT.len());
+    let prefix = if found.gpui {
+        "GPUI_RESTART"
+    } else {
+        "ZED_RESTART"
+    };
+    let replacement = RESTART_SCRIPT.replace("ZED_RESTART", prefix);
+    if replacement.len() > found.len {
+        log::warn!("could not redirect Discord restart: replacement script is too long");
+        return;
     }
     // GPUI passes the script as a Rust string slice, so keep its original
     // length.
-    let mut script = [b' '; WINDOWS_RESTART_SCRIPT.len()];
-    script[..RESTART_SCRIPT.len()].copy_from_slice(RESTART_SCRIPT.as_bytes());
+    let mut script = vec![b' '; found.len];
+    script[..replacement.len()].copy_from_slice(replacement.as_bytes());
     // SAFETY: the locator matched the script and Discord has yet to start.
-    if let Err(err) = unsafe { image.write_code(addr, &script) } {
+    if let Err(err) = unsafe { image.write_code(found.at, &script) } {
         log::warn!("could not redirect Discord restart: {err}");
     }
 }

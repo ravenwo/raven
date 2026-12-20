@@ -2180,13 +2180,55 @@ pub const WINDOWS_RESTART_SCRIPT: &str = r#"
             }
             "#;
 
+const GPUI_WINDOWS_RESTART_SCRIPT: &str = r#"
+            $pidToWaitFor = $env:GPUI_RESTART_PID
+            $exePath = $env:GPUI_RESTART_EXECUTABLE
+            $argumentList = $env:GPUI_RESTART_ARGUMENTS
+
+            [Environment]::SetEnvironmentVariable("GPUI_RESTART_PID", $null)
+            [Environment]::SetEnvironmentVariable("GPUI_RESTART_EXECUTABLE", $null)
+            [Environment]::SetEnvironmentVariable("GPUI_RESTART_ARGUMENTS", $null)
+
+            while ($true) {
+                $process = Get-Process -Id $pidToWaitFor -ErrorAction SilentlyContinue
+                if (-not $process) {
+                    if ([string]::IsNullOrEmpty($argumentList)) {
+                        Start-Process -FilePath $exePath
+                    } else {
+                        Start-Process -FilePath $exePath -ArgumentList $argumentList
+                    }
+                    break
+                }
+                Start-Sleep -Seconds 0.1
+            }
+            "#;
+
+#[cfg(desktop_locators)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WindowsRestartScript {
+    pub at: usize,
+    pub len: usize,
+    pub gpui: bool,
+}
+
 /// Where [`WINDOWS_RESTART_SCRIPT`] sits, read from the image alone.
 #[cfg(desktop_locators)]
-pub fn windows_restart_script(image: &Image<'_>) -> Found<usize> {
-    crate::one(
-        "Windows restart script",
-        &image.find_data(WINDOWS_RESTART_SCRIPT.as_bytes()),
-    )
+pub fn windows_restart_script(image: &Image<'_>) -> Found<WindowsRestartScript> {
+    let hits = image.find_data(WINDOWS_RESTART_SCRIPT.as_bytes());
+    let (script, gpui, hits) = if hits.is_empty() {
+        (
+            GPUI_WINDOWS_RESTART_SCRIPT,
+            true,
+            image.find_data(GPUI_WINDOWS_RESTART_SCRIPT.as_bytes()),
+        )
+    } else {
+        (WINDOWS_RESTART_SCRIPT, false, hits)
+    };
+    crate::one("Windows restart script", &hits).map(|at| WindowsRestartScript {
+        at,
+        len: script.len(),
+        gpui,
+    })
 }
 
 const GATE_PAGE: [&[u8]; 2] = [

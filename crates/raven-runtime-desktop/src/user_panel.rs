@@ -164,6 +164,10 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
         );
         return;
     }
+    if found.wrap == 0 {
+        log::info!("user panel: inline Div::child on this build, plugin panels stay off");
+        return;
+    }
     let _ = ANCHOR.set(found.anchor);
     let _ = APP_ARG.set(found.args - 1);
     // SAFETY: runs from `prepare` before Discord's threads, and `wrap_detour`
