@@ -51,6 +51,9 @@ pub struct FavoriteMedia {
     pub embed_animated_call: usize,
     pub animated_test: AnimatedTest,
     pub render: usize,
+    /// Whether the renderer takes an extra byte between the sixteenth argument
+    /// and the context, as 2.0.101989 does.
+    pub render_extra: bool,
     pub clickable: usize,
     pub click_flag: ClickFlag,
     pub animation: usize,
@@ -313,7 +316,7 @@ pub fn favorite_media(ix: &Index<'_>) -> Found<FavoriteMedia> {
     };
     let (accessory, gif_format, animated) = accessory_selector(ix, abi)?;
     let video = video_star(ix, abi, accessory, animated).ok();
-    let render = attachment_renderer(ix, animation)?;
+    let (render, render_extra) = attachment_renderer(ix, animation)?;
     let poster = video
         .as_ref()
         .and_then(|video| poster_star(ix, abi, render, video).ok());
@@ -342,6 +345,7 @@ pub fn favorite_media(ix: &Index<'_>) -> Found<FavoriteMedia> {
             Err(()) => AnimatedTest::Extension,
         },
         render,
+        render_extra,
         clickable,
         click_flag,
         animation,
@@ -737,13 +741,15 @@ fn accessory_selector(ix: &Index<'_>, abi: Abi) -> Found<(usize, u8, usize)> {
 
 /// Discord's attachment media renderer. Its thirteenth argument asks for
 /// animated playback, the only route to the animated component that draws the
-/// GIF star; without it every item becomes a plain image.
-fn attachment_renderer(ix: &Index<'_>, animation: usize) -> Found<usize> {
-    Ok(ix
+/// GIF star; without it every item becomes a plain image. The flag marks the
+/// layout with an extra byte before the context.
+fn attachment_renderer(ix: &Index<'_>, animation: usize) -> Found<(usize, bool)> {
+    let found = ix
         .literal(b"media-{}")
-        .filter(|func| renderer_abi(ix, *func, animation))
-        .one("attachment media renderer")?
-        .start)
+        .into_iter()
+        .filter_map(|func| renderer_abi(ix, func, animation).map(|extra| (func.start, extra)))
+        .collect::<Vec<_>>();
+    crate::one("attachment media renderer", &found)
 }
 
 /// The renderer's media wrapper takes `!playing` as its first byte argument:
@@ -817,10 +823,11 @@ fn clickable_wrapper(ix: &Index<'_>, abi: Abi, render: usize) -> Found<(usize, C
     only(found, "attachment media click wrappers")
 }
 
-/// The renderer takes seventeen arguments, three of them floats: it reads the
-/// last from the stack, a byte from the thirteenth (the playback flag) and
-/// tests the `MediaItem`'s optional animation.
-fn renderer_abi(ix: &Index<'_>, func: Func<'_>, animation: usize) -> bool {
+/// The renderer takes seventeen arguments, three of them floats, and on builds
+/// that add one, an extra byte before the context. The last integer argument
+/// is read from the stack, the thirteenth is the playback flag and it tests
+/// the `MediaItem`'s optional animation. The flag marks the extra-byte layout.
+fn renderer_abi(ix: &Index<'_>, func: Func<'_>, animation: usize) -> Option<bool> {
     let (ints, play) = match ix.isa {
         Isa::X86_64 { win64: true } => (17, 0x68),
         _ => (14, 0x20),
@@ -839,12 +846,14 @@ fn renderer_abi(ix: &Index<'_>, func: Func<'_>, animation: usize) -> bool {
             reads_play |= at + offset == play && matches!(step.native, Native::X86(Mnemonic::Mov));
         }
     });
-    reads_play
-        && locate::stack_arity(ix, &func).is_some_and(|n| n == ints || n == ints + 1)
+    let arity = locate::stack_arity(ix, &func)?;
+    (reads_play
+        && (arity == ints || arity == ints + 1)
         && steps.iter().any(|s| {
             matches!(s.op, Op::CmpMem { offset, size: 8, value: u64::MAX, .. }
             if usize::try_from(offset).ok() == Some(animation))
-        })
+        }))
+        .then_some(arity == ints + 1)
 }
 
 /// The selector `(out, window, metadata, id, format, allowed, selected,

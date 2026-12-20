@@ -55,6 +55,26 @@ type RenderFn = unsafe extern "C" fn(
     u8,
     usize,
 ) -> usize;
+type RenderTailFn = unsafe extern "C" fn(
+    usize,
+    usize,
+    *const u8,
+    f32,
+    f32,
+    f32,
+    usize,
+    u8,
+    u8,
+    u8,
+    u8,
+    u8,
+    u8,
+    usize,
+    usize,
+    u8,
+    u8,
+    usize,
+) -> usize;
 /// `(builder, clickable, captures)`, the captures holding the `MediaItem`
 /// second.
 type ClickFn = unsafe extern "C" fn(usize, u8, *const usize) -> usize;
@@ -85,6 +105,7 @@ static ACCESSORY: OnceLock<AccessoryFn> = OnceLock::new();
 static ANIMATED: OnceLock<AnimatedFn> = OnceLock::new();
 static EXTENSION: OnceLock<ExtensionFn> = OnceLock::new();
 static RENDER: OnceLock<RenderFn> = OnceLock::new();
+static RENDER_TAIL: OnceLock<RenderTailFn> = OnceLock::new();
 static CLICK: OnceLock<ClickFn> = OnceLock::new();
 static CLICK_POINTER: OnceLock<ClickPointerFn> = OnceLock::new();
 static VIDEO_RENDER: OnceLock<VideoRenderFn> = OnceLock::new();
@@ -138,9 +159,20 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     let _ = FOUND.set(found);
     // Installation runs before Discord starts its threads, and each locator
     // checks the ABI its detour below takes.
-    // SAFETY: the renderer reads exactly seventeen arguments, three of them
-    // floats, a byte flag in the thirteenth, and the MediaItem animation.
-    if let Some(orig) = unsafe {
+    // SAFETY: the renderer reads the arguments the locator measured, three of
+    // them floats, a byte flag in the thirteenth, and the MediaItem animation.
+    if found.render_extra {
+        if let Some(orig) = unsafe {
+            crate::hook_sret(
+                image,
+                found.render,
+                render_tail as *const () as usize,
+                "favorite media render",
+            )
+        } {
+            let _ = RENDER_TAIL.set(orig);
+        }
+    } else if let Some(orig) = unsafe {
         crate::hook_sret(
             image,
             found.render,
@@ -292,7 +324,7 @@ pub fn ready() -> bool {
     ORIGINAL.get().is_some()
         && (ANIMATED.get().is_some() || EXTENSION.get().is_some())
         && ACCESSORY.get().is_some()
-        && RENDER.get().is_some()
+        && (RENDER.get().is_some() || RENDER_TAIL.get().is_some())
         && (CLICK.get().is_some() || CLICK_POINTER.get().is_some())
 }
 
@@ -687,6 +719,49 @@ extern "C" fn clickable_pointer(builder: usize, captures: *const usize) -> usize
     }
 }
 
+struct RenderArgs {
+    message: usize,
+    index: usize,
+    item: *const u8,
+    width: f32,
+    height: f32,
+    scale: f32,
+    a7: usize,
+    a8: u8,
+    a9: u8,
+    a10: u8,
+    a11: u8,
+    a12: u8,
+    play: u8,
+    a14: usize,
+    a15: usize,
+    a16: u8,
+    context: usize,
+}
+
+fn enter_render<R>(args: RenderArgs, call: impl FnOnce(RenderArgs) -> R) -> R {
+    let play = if args.play == 0
+        && !args.item.is_null()
+        && ENABLED.load(Ordering::Acquire)
+        && FOUND.get().is_some_and(|found| promoted_image(args.item, found))
+    {
+        1
+    } else {
+        args.play
+    };
+    let media = Media {
+        id: args.index,
+        item: args.item,
+        context: args.context as *const u8,
+        width: args.width,
+        height: args.height,
+    };
+    let outer = RENDERING_MEDIA.replace(Some(media));
+    let result = call(RenderArgs { play, ..args });
+    RENDERING_MEDIA.set(outer);
+    result
+}
+
 extern "C" fn render(
     message: usize,
     index: usize,
@@ -706,33 +781,88 @@ extern "C" fn render(
     a16: u8,
     context: usize,
 ) -> usize {
-    let play = if play == 0
-        && !item.is_null()
-        && ENABLED.load(Ordering::Acquire)
-        && FOUND.get().is_some_and(|found| promoted_image(item, found))
-    {
-        1
-    } else {
-        play
-    };
-    let media = Media {
-        id: index,
+    let args = RenderArgs {
+        message,
+        index,
         item,
-        context: context as *const u8,
         width,
         height,
+        scale,
+        a7,
+        a8,
+        a9,
+        a10,
+        a11,
+        a12,
+        play,
+        a14,
+        a15,
+        a16,
+        context,
     };
-    let outer = RENDERING_MEDIA.replace(Some(media));
-    // SAFETY: forwards Discord's arguments, with playback requested only for a
-    // still image whose animation is its own URL.
-    let result = unsafe {
-        RENDER.wait()(
-            message, index, item, width, height, scale, a7, a8, a9, a10, a11, a12, play, a14, a15,
-            a16, context,
-        )
+    enter_render(args, |args| {
+        // SAFETY: forwards Discord's arguments, with playback requested only
+        // for a still image whose animation is its own URL.
+        unsafe {
+            RENDER.wait()(
+                args.message, args.index, args.item, args.width, args.height, args.scale,
+                args.a7, args.a8, args.a9, args.a10, args.a11, args.a12, args.play, args.a14,
+                args.a15, args.a16, args.context,
+            )
+        }
+    })
+}
+
+extern "C" fn render_tail(
+    message: usize,
+    index: usize,
+    item: *const u8,
+    width: f32,
+    height: f32,
+    scale: f32,
+    a7: usize,
+    a8: u8,
+    a9: u8,
+    a10: u8,
+    a11: u8,
+    a12: u8,
+    play: u8,
+    a14: usize,
+    a15: usize,
+    a16: u8,
+    tail: u8,
+    context: usize,
+) -> usize {
+    let args = RenderArgs {
+        message,
+        index,
+        item,
+        width,
+        height,
+        scale,
+        a7,
+        a8,
+        a9,
+        a10,
+        a11,
+        a12,
+        play,
+        a14,
+        a15,
+        a16,
+        context,
     };
-    RENDERING_MEDIA.set(outer);
-    result
+    enter_render(args, |args| {
+        // SAFETY: forwards Discord's arguments unchanged, including the tail
+        // byte and context of the eighteen-argument layout.
+        unsafe {
+            RENDER_TAIL.wait()(
+                args.message, args.index, args.item, args.width, args.height, args.scale,
+                args.a7, args.a8, args.a9, args.a10, args.a11, args.a12, args.play, args.a14,
+                args.a15, args.a16, tail, args.context,
+            )
+        }
+    })
 }
 
 /// Discord's GIF star for `metadata`, shown as if hovered, in a layer over the
