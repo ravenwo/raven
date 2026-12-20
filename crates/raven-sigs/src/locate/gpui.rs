@@ -514,7 +514,7 @@ pub fn gpui(ix: &Index<'_>) -> Found<Gpui> {
 /// description and `on_change` and turn it into a `Div`, in that order.
 /// 2.0.101557 moved the Developer Mode row to a new component that builds no
 /// `Switch`.
-const SWITCH_ROWS: [&[u8]; 2] = [b"set-devmode", b"system-start-minimized"];
+const SWITCH_ROWS: [&[u8]; 3] = [b"set-devmode", b"system-start-minimized", b"a11y-desaturate"];
 
 /// The first of [`SWITCH_ROWS`] that builds a `Switch`.
 fn first_switch_row(ix: &Index<'_>) -> Found<SwitchRow> {
@@ -884,7 +884,94 @@ pub fn window_validation(ix: &Index<'_>) -> Found<usize> {
             found.push(usize::try_from(check.memory_displacement64()).unwrap_or(usize::MAX));
         }
     }
+    if found.is_empty() {
+        found = handler_validation(&steps, decode);
+        found.sort_unstable();
+        found.dedup();
+    }
     validation_offset(&found)
+}
+
+fn handler_validation(
+    steps: &[Step],
+    decode: impl Fn(usize) -> Option<iced_x86::Instruction>,
+) -> Vec<usize> {
+    use iced_x86::{Mnemonic, OpKind, Register};
+    const PROLOGUE: usize = 16;
+    const BIAS_REACH: usize = 6;
+    const LOAD_REACH: usize = 12;
+    const RCX: Reg = 1;
+    const RSP: Reg = 4;
+    const RBP: Reg = 5;
+    let check = |target: usize| -> Option<u64> {
+        let mut at = target;
+        let mut insns = Vec::new();
+        for _ in 0..PROLOGUE + BIAS_REACH {
+            let insn = decode(at)?;
+            at = usize::try_from(insn.next_ip()).ok()?;
+            insns.push(insn);
+        }
+        let cmp = insns[..PROLOGUE]
+            .iter()
+            .position(|insn| insn.mnemonic() == Mnemonic::Cmp)?;
+        let insn = insns[cmp];
+        let checks = insn.op_count() == 2
+            && insn.op0_kind() == OpKind::Register
+            && insn.op0_register() == Register::R9
+            && insn.op1_kind() == OpKind::Memory
+            && insn.memory_base() == Register::RCX
+            && insn.memory_index() == Register::None
+            && insn.memory_size().size() == 8;
+        let biased = insns[cmp + 1..].iter().take(BIAS_REACH).any(|insn| {
+            insn.mnemonic() == Mnemonic::Lea
+                && insn.memory_base() == Register::R8
+                && insn.memory_index() == Register::None
+                && insn.memory_displacement64() == (-0x401_i64).cast_unsigned()
+        });
+        (checks && biased).then(|| insn.memory_displacement64())
+    };
+    let mut found = Vec::new();
+    for (at, step) in steps.iter().enumerate() {
+        let Op::Call(target) = step.op else {
+            continue;
+        };
+        let Some(disp) = check(target) else {
+            continue;
+        };
+        let mut bias = 0_isize;
+        let mut from_frame = false;
+        for step in steps[..at].iter().rev().take(LOAD_REACH) {
+            match step.op {
+                Op::Offset {
+                    reg: RCX,
+                    base: RCX,
+                    offset,
+                } => bias += offset,
+                Op::Load {
+                    reg: RCX,
+                    base: RSP | RBP,
+                    size: 8,
+                    ..
+                } => {
+                    from_frame = true;
+                    break;
+                }
+                Op::Load { reg: RCX, .. }
+                | Op::Offset { reg: RCX, .. }
+                | Op::Move { dst: RCX, .. }
+                | Op::Imm { reg: RCX, .. }
+                | Op::Addr { reg: RCX, .. }
+                | Op::Call(_) => break,
+                _ => {}
+            }
+        }
+        if let (true, Ok(disp)) = (from_frame, isize::try_from(disp))
+            && let Ok(offset) = usize::try_from(bias + disp)
+        {
+            found.push(offset);
+        }
+    }
+    found
 }
 
 fn validation_offset(found: &[usize]) -> Found<usize> {

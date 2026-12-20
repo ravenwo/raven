@@ -87,8 +87,9 @@ fn copies_returned(ix: &Index<'_>, steps: &[Step], at: usize) -> bool {
 pub fn autocomplete(ix: &Index<'_>) -> Found<Autocomplete> {
     let func = builder(ix)?;
     let build = func.start;
-    if crate::locate::stack_arity(ix, &func) != Some(12) {
-        return Err("autocomplete builder argument count changed".into());
+    let arity = crate::locate::stack_arity(ix, &func);
+    if !matches!(arity, Some(12 | 14)) {
+        return Err(format!("autocomplete builder argument count changed: {arity:?}"));
     }
     let first = ix.isa.arg(0).ok_or("no return slot")?;
     let steps = seeded_steps(ix, func.flat_steps(), &[(first, 0)]);

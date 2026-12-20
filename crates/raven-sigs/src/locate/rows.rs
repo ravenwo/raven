@@ -802,7 +802,7 @@ pub fn dm_row(ix: &Index<'_>) -> Found<DmRow> {
         let (base, frame) = x86_frame(win64);
         let at = code.steps.iter().position(|step| status.contains(&step.at));
         let (some, user) = at
-            .and_then(|at| option_user(&code.steps, at, base))
+            .and_then(|at| option_user(ix, &code.steps, at, base))
             .ok_or_else(|| format!("DM recipient slots not decoded in {:#x}", row.start))?;
         let window = isa
             .slot_arg(2)
@@ -851,7 +851,7 @@ fn is_child(ix: &Index<'_>, target: usize) -> bool {
 /// The frame slots after the `dm-status` load at `anchor`: the row copies the
 /// option from its props, `mov rax, [r]; mov [frame+some], rax; mov rax,
 /// [r+8]; mov [frame+user], rax`, and tests `cmp qword ptr [frame+some], 0`.
-fn option_user(steps: &[Step], anchor: usize, base: Reg) -> Option<(usize, usize)> {
+fn option_user(ix: &Index<'_>, steps: &[Step], anchor: usize, base: Reg) -> Option<(usize, usize)> {
     // `(register, frame offset)`. The copies go through `rax` up to build 2383,
     // which uses `rcx`.
     let frame_slot = |found: Option<(Reg, Reg, isize)>| match found? {
@@ -892,23 +892,44 @@ fn option_user(steps: &[Step], anchor: usize, base: Reg) -> Option<(usize, usize
             .rev()
             .find(|&before| matches!(load(&steps[before]), Some((_, base, 0)) if base == from))?;
         let (tag, props, _) = load(&steps[tag_at])?;
-        let some = steps[tag_at + 1..]
-            .iter()
-            .take_while(|step| step.writes & 1 << tag == 0)
-            .find_map(|step| frame_slot(store(step)).filter(|&(reg, _)| reg == tag))
-            .map(|(_, some)| some)?;
-        let tested = steps.iter().any(|step| {
-            step.op
-                == Op::CmpMem {
-                    base,
-                    offset: some,
-                    size: 8,
-                    value: 0,
-                }
-        });
+            let spill = steps[tag_at + 1..]
+        .iter()
+        .take_while(|step| step.writes & 1 << tag == 0)
+        .position(|step| frame_slot(store(step)).is_some_and(|(reg, _)| reg == tag))?
+        + tag_at
+        + 1;
+    let (_, some) = frame_slot(store(&steps[spill]))?;
+    let tested = steps.iter().any(|step| {
+        step.op
+            == Op::CmpMem {
+                base,
+                offset: some,
+                size: 8,
+                value: 0,
+            }
+    }) || steps[spill.saturating_sub(TESTED_BEFORE_SPILL)..spill]
+        .iter()
+        .any(|step| tests_itself(ix, step, tag));
         (props == from && tested)
             .then_some((usize::try_from(some).ok()?, usize::try_from(user).ok()?))
     })
+}
+
+const TESTED_BEFORE_SPILL: usize = 2;
+
+fn tests_itself(ix: &Index<'_>, step: &Step, reg: Reg) -> bool {
+    if !matches!(step.native, Native::X86(Mnemonic::Test)) {
+        return false;
+    }
+    let Some(code) = ix.image.read(step.at, usize::from(step.len)) else {
+        return false;
+    };
+    let insn = Decoder::with_ip(64, code, step.at as u64, DecoderOptions::NONE).decode();
+    insn.op0_kind() == OpKind::Register
+        && insn.op1_kind() == OpKind::Register
+        && insn.op0_register() == insn.op1_register()
+        && insn.op0_register().is_gpr64()
+        && insn.op0_register().number() == usize::from(reg)
 }
 
 /// The recipient's `Option<UserId>` in the props the row takes in `x1`: the

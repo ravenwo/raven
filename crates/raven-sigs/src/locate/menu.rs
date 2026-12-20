@@ -1215,6 +1215,35 @@ fn menu_rows(ix: &Index<'_>, build: usize, item_size: usize) -> Found<usize> {
         };
         behind.extend(func.calls().into_iter().filter(|&step| walks(step)));
     }
+    if !behind.is_empty() {
+        return only(behind, "the menu rows step");
+    }
+    let wrapper = ix
+        .func(build)?
+        .callers()
+        .one("the menu builder's caller")
+        .ok()
+        .filter(|wrapper| wrapper.size() <= 0x400);
+    let Some(wrapper) = wrapper else {
+        return only(behind, "the menu rows step");
+    };
+    let mut wrapper_calls = wrapper.calls();
+    wrapper_calls.sort_unstable();
+    wrapper_calls.dedup();
+    let direct = wrapper_calls
+        .iter()
+        .copied()
+        .filter(|&callee| walks(callee))
+        .collect::<Vec<usize>>();
+    if !direct.is_empty() {
+        return only(direct, "the menu rows step");
+    }
+    for callee in wrapper_calls {
+        let Ok(func) = ix.func(callee) else {
+            continue;
+        };
+        behind.extend(func.calls().into_iter().filter(|&step| walks(step)));
+    }
     only(behind, "the menu rows step")
 }
 
@@ -1292,6 +1321,8 @@ fn item_menu(ix: &Index<'_>, build: usize) -> Found<TargetMenu> {
         .filter(|&(_, count)| count >= 8)
         .collect::<Vec<_>>();
     pushes.sort_unstable_by_key(|&(callee, count)| (std::cmp::Reverse(count), callee));
+    for &(callee, count) in &pushes {
+    }
     let push = pushes
         .iter()
         .find_map(|&(callee, _)| item_push(ix, callee))

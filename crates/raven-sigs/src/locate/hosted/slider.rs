@@ -17,13 +17,13 @@ use crate::{
     },
     locate::{
         fields,
-        hosted::{Stored, anchored_calls, empty_vec, extent, inlined, is_addr, slot_stores},
+        hosted::{Stored, calls_from, empty_vec, extent, inlined, is_addr, slot_stores},
     },
 };
 
 /// Slider ids Discord passes `Slider::new` as literals. 101056 dropped
 /// menu-saturation.
-const ANCHORS: [&[u8]; 3] = [b"menu-saturation", b"image-crop-zoom", b"checkpoint-volume"];
+const ANCHORS: [&[u8]; 3] = [b"checkpoint-volume", b"image-crop-zoom", b"menu-saturation"];
 /// The tail of the state's type name (`leyline::slider::value::SliderState`
 /// on 100825), which the functions holding one name.
 const STATE: &[u8] = b"::SliderState";
@@ -125,16 +125,41 @@ pub fn slider(ix: &Index<'_>) -> Found<Option<Slider>> {
 /// The `Slider::new` the page loading `anchor` calls with it as the id, or
 /// `None` when the page inlines it.
 fn new_at(ix: &Index<'_>, anchor: &[u8]) -> Found<Option<usize>> {
-    let (page, hit, calls) = anchored_calls(ix, anchor)?;
-    if inlined(ix, &page, hit) {
-        return Ok(None);
-    }
+    let what = String::from_utf8_lossy(anchor);
     let len = u64::try_from(anchor.len()).map_err(|err| err.to_string())?;
-    calls
-        .iter()
-        .find(|call| is_addr(call.args[0], hit) && call.args[1] == Val::Imm(len))
-        .map(|call| Some(call.callee))
-        .ok_or_else(|| format!("{page:?} doesn't make a Slider"))
+    let mut found = Vec::new();
+    let mut inlined_any = false;
+    for hit in ix.text(anchor) {
+        for (site, _) in ix.loads_of(hit..hit + 1) {
+            let Some(page) = ix.function(site) else {
+                continue;
+            };
+            let Ok(calls) = calls_from(ix, &page, hit) else {
+                continue;
+            };
+            if inlined(ix, &page, hit) {
+                inlined_any = true;
+                continue;
+            }
+            found.extend(
+                calls
+                    .into_iter()
+                    .filter(|call| is_addr(call.args[0], hit) && call.args[1] == Val::Imm(len))
+                    .map(|call| call.callee)
+                    .filter(|&callee| {
+                        extent(ix, callee, 8).is_ok_and(|size| (0x100..0x1000).contains(&size))
+                    }),
+            );
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    match found[..] {
+        [new] => Ok(Some(new)),
+        [] if inlined_any => Ok(None),
+        [] => Err(format!("{what} doesn't make a Slider")),
+        _ => Err(format!("{what} makes {} Sliders", found.len())),
+    }
 }
 
 /// `new`'s run of 8 `bool`s, zeroed but for the last, `percent`: the first

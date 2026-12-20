@@ -16,13 +16,143 @@ use crate::{
 /// steps before the second read on Windows, 1 on Linux x86-64 and 4 on macOS,
 /// and Linux arm64 moves the offset 4 steps before its read.
 const NEAR: usize = 6;
+const SPLIT_TOGGLE: usize = 0x800;
 
 /// The patches that draw every role and leave out the toggle under them.
 pub fn expand_roles(ix: &Index<'_>) -> Found<Vec<CodePatch>> {
     let func = ix.literal(b"Collapse Roles").one("profile roles")?;
+    if matches!(ix.isa, Isa::X86_64 { .. }) && func.size() < SPLIT_TOGGLE {
+        return split_roles(ix, &func).map(Vec::from);
+    }
     inline_toggle(ix, &func)
         .map(Vec::from)
         .or_else(|inline| split_toggle(ix, &func).map_err(|split| format!("{inline}; {split}")))
+}
+
+fn split_roles(ix: &Index<'_>, toggle: &Func<'_>) -> Found<[CodePatch; 2]> {
+    let section = toggle.callers().one("profile roles section")?;
+    one_decoded("profile roles body", section.callers().iter(), |body| {
+        popout_roles(ix, body)
+    })
+}
+
+fn popout_roles(ix: &Index<'_>, body: &Func<'_>) -> Found<[CodePatch; 2]> {
+    let win64 = ix.isa == (Isa::X86_64 { win64: true });
+    let mut candidates = Vec::new();
+    for popout in body.callers().iter() {
+        let steps = popout.flat_steps();
+        let mut reads = HashMap::<(Reg, isize), Vec<usize>>::new();
+        for (at, step) in steps.iter().enumerate() {
+            if let Op::Load {
+                base,
+                offset,
+                size: 1,
+                ..
+            } = step.op
+                && offset >= 0x100
+                && base != ix.isa.sp()
+                && (base != 5 || ix.isa != (Isa::X86_64 { win64: true }))
+            {
+                let base = if win64 { base } else { 0 };
+                reads.entry((base, offset)).or_default().push(at);
+            }
+        }
+        candidates.extend(
+            reads
+                .into_values()
+                .filter_map(|ats| <[usize; 2]>::try_from(ats).ok())
+                .map(|pair| (popout.start, pair, steps.clone())),
+        );
+    }
+    one_decoded(
+        "profile roles expanded byte",
+        candidates,
+        |(_, [first, second], steps)| {
+            let cmov = steps[second + 1..steps.len().min(second + 1 + NEAR)]
+                .iter()
+                .find(|step| reads_into_cmov(ix, &steps[second], step))
+                .ok_or_else(|| format!("no cmov takes the read at {:#x}", steps[second].at))?;
+            Ok([expanded_on(ix, &steps[first])?, nop_cmov(ix, cmov)?])
+        },
+    )
+}
+
+fn decoded(ix: &Index<'_>, step: &Step) -> Option<iced_x86::Instruction> {
+    let code = ix.image.read(step.at, usize::from(step.len))?;
+    Some(iced_x86::Decoder::with_ip(64, code, step.at as u64, 0).decode())
+}
+
+fn reads_into_cmov(ix: &Index<'_>, read: &Step, step: &Step) -> bool {
+    let (Some(read), Some(cmov)) = (decoded(ix, read), decoded(ix, step)) else {
+        return false;
+    };
+    format!("{:?}", cmov.mnemonic()).starts_with("Cmov")
+        && cmov.op1_kind() == iced_x86::OpKind::Register
+        && cmov.op1_register().full_register() == read.op0_register().full_register()
+}
+
+fn expanded_on(ix: &Index<'_>, read: &Step) -> Found<CodePatch> {
+    let load = decoded(ix, read).ok_or_else(|| format!("{:#x} is unmapped", read.at))?;
+    if load.mnemonic() == Mnemonic::Movzx {
+        let bytes = movzx_on(load.op0_register(), usize::from(read.len)).ok_or_else(|| {
+            format!(
+                "the expanded read at {:#x} is a {}-byte movzx into {:?}",
+                read.at,
+                read.len,
+                load.op0_register()
+            )
+        })?;
+        return CodePatch::at(ix, read.at, &bytes);
+    }
+    let reg = match load.op0_register() {
+        iced_x86::Register::AL => 0,
+        iced_x86::Register::CL => 1,
+        iced_x86::Register::DL => 2,
+        iced_x86::Register::BL => 3,
+        other => {
+            return Err(format!(
+                "the expanded read at {:#x} loads {other:?}, not a low byte register",
+                read.at
+            ));
+        }
+    };
+    let rest = usize::from(read.len)
+        .checked_sub(4)
+        .and_then(|rest| u8::try_from(rest).ok())
+        .filter(|&rest| rest <= 0x7F)
+        .ok_or_else(|| format!("the expanded read at {:#x} is too short", read.at))?;
+    CodePatch::at(ix, read.at, &[0xB0 + reg, 1, 0xEB, rest])
+}
+
+fn movzx_on(reg: iced_x86::Register, len: usize) -> Option<Vec<u8>> {
+    use iced_x86::Register;
+    let n = (reg as u32).checked_sub(Register::EAX as u32)?;
+    if n >= 16 || len > 8 {
+        return None;
+    }
+    let n = n as u8;
+    let mut b = Vec::new();
+    if n >= 8 {
+        b.push(0x41);
+    }
+    b.push(0xB8 + (n & 7));
+    b.extend(1u32.to_le_bytes());
+    match len.checked_sub(b.len())? {
+        0 => {}
+        1 => b.push(0x90),
+        2 => b.extend([0x66, 0x90]),
+        3 => b.extend([0x0F, 0x1F, 0x00]),
+        _ => return None,
+    }
+    Some(b)
+}
+
+fn nop_cmov(ix: &Index<'_>, cmov: &Step) -> Found<CodePatch> {
+    match cmov.len {
+        3 => CodePatch::at(ix, cmov.at, &[0x0F, 0x1F, 0x00]),
+        4 => CodePatch::at(ix, cmov.at, &[0x0F, 0x1F, 0x40, 0x00]),
+        len => Err(format!("the cmov at {:#x} is {len} bytes", cmov.at)),
+    }
 }
 
 /// Up to 2.0.100825 the builder reads the popout's expanded byte twice. The

@@ -338,9 +338,16 @@ pub enum SectionArgs {
 pub fn settings_section(ix: &Index<'_>) -> Found<Section> {
     const HEAD: usize = 96;
 
-    let func = ix
-        .literal(b"privacy-loading")
-        .one("settings page loading ids load")?;
+    let load = |id: &[u8]| ix.literal(id);
+    let paired = load(b"privacy-loading").and(&load(b"notifications-loading"));
+    let func = if !paired.is_empty() {
+        paired
+    } else if load(b"privacy-loading").is_empty() {
+        load(b"accessibility-loading")
+    } else {
+        load(b"privacy-loading").and(&load(b"accessibility-loading"))
+    }
+    .one("settings page loading ids load")?;
     // The hidden return pointer takes the first argument register on x86-64
     // and x8 on arm64, so `self` arrives second or first.
     let this = ix.isa.slot_arg(0).ok_or("no self register")?;
@@ -1078,6 +1085,11 @@ pub fn settings_page_changed(ix: &Index<'_>, page_offset: usize) -> Found<usize>
     };
     let stores =
         |step: &Step| matches!(step.op, Op::Store { offset: at, size: 1, .. } if at == offset);
+    let sets = |step: &Step| {
+        stores(step)
+            || matches!(step.op, Op::Call(callee)
+               if ix.func(callee).is_ok_and(|func| func.steps().iter().any(stores)))
+    };
     let found = ix
         .source("settings/user/host/load.rs")
         .into_iter()
@@ -1091,7 +1103,7 @@ pub fn settings_page_changed(ix: &Index<'_>, page_offset: usize) -> Found<usize>
                     .filter(|&(_, callee)| callee == handler.start)
                     .any(|(site, _)| {
                         let call = steps.partition_point(|step| step.at < site);
-                        steps[call.saturating_sub(REACH)..call].iter().any(stores)
+                        steps[call.saturating_sub(REACH)..call].iter().any(sets)
                     })
             });
             setters.count() >= SETTERS
@@ -1124,8 +1136,7 @@ pub fn settings_page_select(
     page_offset: usize,
     changed: usize,
 ) -> Found<PageSelect> {
-    // The store opens the setter on every build seen.
-    const HEAD: usize = 16;
+    const HEAD: usize = 160;
     // The select's call, compare and branch, and the setter's arguments.
     const REACH: usize = 12;
 
@@ -1134,14 +1145,25 @@ pub fn settings_page_select(
         ix.isa.arg(0).ok_or("no state register")?,
         ix.isa.arg(1).ok_or("no page register")?,
     );
+    let stores = |steps: &[Step]| {
+        steps.iter().any(|step| {
+            matches!(step.op, Op::Store { offset: at, size: 1, .. } if at == offset)
+        })
+    };
     let mut setters = ix
         .func(changed)?
         .callers()
         .iter()
         .filter(|func| {
-            func.flat_steps().iter().take(HEAD).any(|step| {
-                matches!(step.op, Op::Store { value: Value::Reg(value), base, offset: at, size: 1 }
-               if value == page && base == state && at == offset)
+            func.flat_steps().iter().take(HEAD).any(|step| match step.op {
+                Op::Store {
+                    value: Value::Reg(value),
+                    base,
+                    offset: at,
+                    size: 1,
+                } => value == page && base == state && at == offset,
+                Op::Call(callee) => ix.func(callee).is_ok_and(|func| stores(&func.steps())),
+                _ => false,
             })
         })
         .map(|func| func.start)
@@ -1627,7 +1649,11 @@ pub fn user_settings_set(ix: &Index<'_>) -> Found<usize> {
             found.push(func.start);
         }
     }
-    let setter = one("user settings setter", &found)?;
+    one("user settings setter", &found)
+}
+
+pub fn user_settings_set_legacy(ix: &Index<'_>) -> Found<usize> {
+    let setter = user_settings_set(ix)?;
     Abi::sret(&[Arg::Ptr, Arg::Ptr, Arg::Scalar, Arg::Ptr]).check(
         ix,
         "user settings setter",

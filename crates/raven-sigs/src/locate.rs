@@ -1776,10 +1776,13 @@ pub const LOCATORS: &[Locator] = &[
             }
             let found = favorite_media::favorite_media(ix)?;
             hookable(ix, found.build)?;
-            if let Some(video) = &found.video {
-                hookable(ix, video.render)?;
+            match &found.video {
+                Some(video) => {
+                    hookable(ix, video.render)?;
+                    Ok(format!("{found:x?}"))
+                }
+                None => Ok(format!("{found:x?} ({})", favorite_media::NO_VIDEO_STAR)),
             }
-            Ok(format!("{found:x?}"))
         },
     },
     #[cfg(desktop_locators)]
@@ -1791,6 +1794,9 @@ pub const LOCATORS: &[Locator] = &[
                 return Ok("x86-64 only".to_owned());
             }
             let found = favorite_media::favorite_media(ix)?;
+            if found.video.is_none() {
+                return Ok(format!("none: {}", favorite_media::NO_VIDEO_STAR));
+            }
             Ok(format!("{:x?}", favorite_media::poster(ix, &found)?))
         },
     },
@@ -2000,6 +2006,9 @@ pub const LOCATORS: &[Locator] = &[
         families: DESKTOP,
         run: |ix| {
             let parse = ready_parse(ix)?;
+            if ready::text_absent(ix, &parse) {
+                return Ok("none on this build (READY parses only through the session)".to_owned());
+            }
             hookable(ix, ready::ready_text(ix, &parse)?)
         },
     },
@@ -2024,6 +2033,9 @@ pub const LOCATORS: &[Locator] = &[
         families: DESKTOP,
         run: |ix| {
             let parse = ready_parse(ix)?;
+            if ready::text_absent(ix, &parse) {
+                return Ok("none on this build (READY parses only through the session)".to_owned());
+            }
             let source = ready::ready_source(ix, ready::ready_text(ix, &parse)?)?;
             Ok(format!(
                 "{} (text {})",
@@ -2177,18 +2189,20 @@ pub fn windows_restart_script(image: &Image<'_>) -> Found<usize> {
     )
 }
 
+const GATE_PAGE: [&[u8]; 2] = [
+    b"desktop_access_gate_blocked",
+    b"access gate shown blocked",
+];
+
 /// The `ClientAccessGate` read the runtime makes answer "no gate".
-///
-/// The blocked page calls the `signed_in && access(..) != 2` stub, whose first
-/// call is the read, and then the read itself. Builds since 2.0.101334 inline
-/// the stub's `!= 2` test into the page, leaving the read as the call whose
-/// result the page compares with 2; [`gate_read_by_cmp`] catches that form.
 pub fn access_gate<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     const STUB: usize = 64;
 
-    let page = ix
-        .literal(b"desktop_access_gate_blocked")
-        .one("access gate page")?;
+    let page = GATE_PAGE
+        .iter()
+        .map(|text| ix.literal(text).one("access gate page"))
+        .reduce(|found, next| found.or(next))
+        .ok_or("no access gate page text")??;
     let reads = page
         .calls()
         .windows(2)
@@ -2200,55 +2214,41 @@ pub fn access_gate<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
         })
         .collect::<Vec<Func<'ix>>>();
 
-    crate::one("access gate read", &reads).or_else(|_| gate_read_by_cmp(ix, &page))
-}
-
-/// The gate read where the `access(..) != 2` test is inlined into the page:
-/// the page's own call whose returned value the next `cmp` tests against 2. The
-/// read answers the gate enum in the return register, which x86-64 compares
-/// directly (`cmp al, 2`); arm64 first masks it into another register (`and w,
-/// w0, #0xff`), so [`zero_extend`] follows that register into the `cmp`.
-fn gate_read_by_cmp<'ix>(ix: &'ix Index<'ix>, page: &Func<'ix>) -> Found<Func<'ix>> {
-    let ret = ix.isa.ret();
-    let steps = page.steps();
-    let mut reads = steps
-        .iter()
-        .enumerate()
-        .filter_map(|(at, step)| {
-            let Op::Call(target) = step.op else {
-                return None;
-            };
-            let next = steps.get(at + 1)?;
-            let tested = match zero_extend(next) {
-                Some((dst, src)) if src == ret => {
-                    matches!(steps.get(at + 2)?.op, Op::Cmp { reg, value: 2 } if reg == dst)
-                }
-                _ => matches!(next.op, Op::Cmp { reg, value: 2 } if reg == ret),
-            };
-            tested.then(|| ix.func(target).ok()).flatten()
-        })
-        .collect::<Vec<Func<'ix>>>();
-    reads.sort_unstable_by_key(|func| func.start);
-    reads.dedup_by_key(|func| func.start);
-
+    if reads.is_empty() {
+        return inlined_read(ix, &page);
+    }
     crate::one("access gate read", &reads)
 }
 
-/// `(dst, src)` of an arm64 `and wd, wn, #0xff`, the byte zero-extension the
-/// compiler puts between the gate read and the `cmp`. x86-64 compares the
-/// return register directly, so this matches arm64 only.
-fn zero_extend(step: &Step) -> Option<(Reg, Reg)> {
-    let Native::Arm64(Insn::Other(word)) = step.native else {
-        return None;
-    };
-    // AND (immediate), 32-bit, N=0 immr=0 imms=7: the `#0xff` byte mask.
-    if word & 0xFFFF_FC00 != 0x1200_1C00 {
-        return None;
+fn inlined_read<'ix>(ix: &'ix Index<'ix>, page: &Func<'ix>) -> Found<Func<'ix>> {
+    const RETURN: Reg = 0;
+    let steps = page.steps();
+    let reads = steps
+        .windows(2)
+        .filter_map(|pair| match (pair[0].op, pair[1].op) {
+            (
+                Op::Call(target),
+                Op::Cmp {
+                    reg: RETURN,
+                    value: 2,
+                },
+            ) => page.through_outlined(target),
+            _ => None,
+        })
+        .filter_map(|target| ix.func(target).ok())
+        .collect::<Vec<Func<'ix>>>();
+    if let [read] = reads[..] {
+        return Ok(read);
     }
-    Some((
-        u8::try_from(word & 0x1F).ok()?,
-        u8::try_from((word >> 5) & 0x1F).ok()?,
-    ))
+    let asked_again = |read: &Func<'ix>| {
+        let calls = steps.iter().filter(|step| match step.op {
+            Op::Call(target) => page.through_outlined(target) == Some(read.start),
+            _ => false,
+        });
+        calls.count() > 1
+    };
+    let reads = reads.into_iter().filter(asked_again).collect::<Vec<_>>();
+    crate::one("access gate read", &reads)
 }
 
 /// `mov w0, #2; ret`, the access read answering "no gate".

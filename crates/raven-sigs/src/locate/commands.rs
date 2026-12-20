@@ -353,7 +353,7 @@ pub fn builtin_code(ix: &Index<'_>, table: &BuiltinTable) -> Found<BuiltinCode> 
     for (func, most, what) in [
         (collect.start, 2, "collect"),
         (convert.start, 5, "convert"),
-        (matcher.func, 7, "matcher"),
+        (matcher.func, 9, "matcher"),
         (by_id.start, 7, "lookup by id"),
     ] {
         at_most(ix, func, most, what)?;

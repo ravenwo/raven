@@ -11,7 +11,7 @@ use std::{
 #[path = "../../raven-runtime-desktop/src/compat/channel.rs"]
 mod channel;
 
-const SUPPORTED_BUILDS: &[&str] = &["2.0.101321", "2.0.101652"];
+const SUPPORTED_BUILDS: &[&str] = &["2.0.101321", "2.0.101652", "2.0.101989"];
 
 fn build_is_supported(build: &str) -> bool {
     SUPPORTED_BUILDS.contains(&build)
@@ -1717,7 +1717,8 @@ mod tests {
     fn only_validated_phoenix_builds_are_enabled() {
         assert!(build_is_supported("2.0.101321"));
         assert!(build_is_supported("2.0.101652"));
-        assert!(!build_is_supported("2.0.101653"));
+        assert!(build_is_supported("2.0.101989"));
+        assert!(!build_is_supported("2.0.101990"));
     }
 
     #[test]

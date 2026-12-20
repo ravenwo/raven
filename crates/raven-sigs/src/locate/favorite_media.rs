@@ -840,7 +840,7 @@ fn renderer_abi(ix: &Index<'_>, func: Func<'_>, animation: usize) -> bool {
         }
     });
     reads_play
-        && locate::stack_arity(ix, &func) == Some(ints)
+        && locate::stack_arity(ix, &func).is_some_and(|n| n == ints || n == ints + 1)
         && steps.iter().any(|s| {
             matches!(s.op, Op::CmpMem { offset, size: 8, value: u64::MAX, .. }
             if usize::try_from(offset).ok() == Some(animation))
@@ -1126,6 +1126,8 @@ pub enum PosterContext {
         drop: usize,
     },
 }
+
+pub const NO_VIDEO_STAR: &str = "no inline video GIF star on this build";
 
 /// [`FavoriteMedia::poster`] with why it is `None`, for `sigscan check`.
 pub fn poster(ix: &Index<'_>, found: &FavoriteMedia) -> Found<PosterStar> {

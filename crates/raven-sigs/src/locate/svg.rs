@@ -19,7 +19,7 @@ use crate::{
 const BUNDLED_SVG: &[u8] = b"features_ui/platform-spotify.svg";
 
 /// GPUI's `Svg` element builders.
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SvgBuilders {
     /// `svg()`: `(sret, &caller_location) -> Svg`.
     pub new: usize,
@@ -39,13 +39,6 @@ pub struct SvgBuilders {
 /// and `into_any` the last call writing the function's own return slot. A
 /// style setter on the way loads the style box from the `Svg` it takes.
 pub fn svg_builders(ix: &Index<'_>) -> Found<SvgBuilders> {
-    /// How many calls after `path` a style setter comes.
-    const SETTERS: usize = 6;
-    const HEAD: usize = 16;
-    let isa = ix.isa;
-    let (Some(first), Some(second), Some(size_arg)) = (isa.arg(0), isa.arg(1), isa.arg(2)) else {
-        return Err("no argument registers".to_owned());
-    };
     let mut draws = ix
         .text(BUNDLED_SVG)
         .into_iter()
@@ -53,7 +46,31 @@ pub fn svg_builders(ix: &Index<'_>) -> Found<SvgBuilders> {
         .filter_map(|(site, _)| Some((ix.function(site)?, site)))
         .collect::<Vec<_>>();
     draws.dedup_by_key(|(func, _)| func.start);
-    let (func, load) = one("bundled SVG draw", &draws)?;
+    if draws.is_empty() {
+        return Err("bundled SVG draw matched 0 times".to_owned());
+    }
+    let mut found = Vec::new();
+    let mut last_err = String::new();
+    for (func, load) in draws {
+        match builders_in(ix, func, load) {
+            Ok(builders) => found.push(builders),
+            Err(err) => last_err = err,
+        }
+    }
+    found.dedup();
+    match found.as_slice() {
+        [] => Err(last_err),
+        _ => one("bundled SVG draw's builders", &found),
+    }
+}
+
+fn builders_in(ix: &Index<'_>, func: crate::index::Func<'_>, load: usize) -> Found<SvgBuilders> {
+    const SETTERS: usize = 6;
+    const HEAD: usize = 16;
+    let isa = ix.isa;
+    let (Some(first), Some(second), Some(size_arg)) = (isa.arg(0), isa.arg(1), isa.arg(2)) else {
+        return Err("no argument registers".to_owned());
+    };
     // macOS arm64 sets up a call's return slot and arguments in outlined stubs,
     // so a stub can be the first call after the path load.
     let steps = func.flat_steps();
@@ -147,6 +164,12 @@ pub fn svg_builders(ix: &Index<'_>) -> Found<SvgBuilders> {
 /// loader loads the descriptor. ELF images also hold the descriptor's address
 /// as relocation addends, which no code loads.
 pub fn asset_load(ix: &Index<'_>) -> Found<usize> {
+    asset_load_with(ix, b"/._-").or_else(|why| {
+        asset_load_with(ix, b"/._-:").map_err(|colon| format!("{why}; with colons: {colon}"))
+    })
+}
+
+fn asset_load_with(ix: &Index<'_>, extra: &[u8]) -> Found<usize> {
     let image = ix.image;
     let record = |slot: usize| {
         let ptr = image.read_usize(slot)?;
@@ -156,7 +179,7 @@ pub fn asset_load(ix: &Index<'_>) -> Found<usize> {
             .read(ptr, len)
             .filter(|_| (3..=200).contains(&len) && index < 100_000)?;
         path.iter()
-            .all(|byte| byte.is_ascii_alphanumeric() || b"/._-".contains(byte))
+            .all(|byte| byte.is_ascii_alphanumeric() || extra.contains(byte))
             .then_some(())
     };
     let mut slots = ix

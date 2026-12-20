@@ -28,6 +28,7 @@ const LISTENERS: std::ops::Range<isize> = 0x40..0x4000;
 
 /// A `RefCell` borrow taken this many steps after the load of its `Rc`.
 const BORROW_REACH: usize = 8;
+const FLAG_REACH: usize = 16;
 
 /// `gpui::ScrollHandle`, an `Rc<RefCell<ScrollHandleState>>`, and where a
 /// `Div` keeps one. Offsets into the handle count from its `Rc` allocation.
@@ -159,8 +160,7 @@ fn clamp_layout(ix: &Index<'_>, func: &Func<'_>) -> Option<Clamp> {
         })
         .collect::<Vec<_>>();
     let (handle_at, handle, tracked, borrow) = loads.iter().find_map(|&(at, reg, offset)| {
-        borrows_mut(&steps[at + 1..steps.len().min(at + 1 + BORROW_REACH)], reg)
-            .map(|flag| (at, reg, offset, flag))
+        borrows_mut(&steps[at + 1..], reg).map(|flag| (at, reg, offset, flag))
     })?;
     let scroll_offset = loads
         .iter()
@@ -178,40 +178,48 @@ fn clamp_layout(ix: &Index<'_>, func: &Func<'_>) -> Option<Clamp> {
             _ => None,
         }
     };
+    let bounds = sized(16)?;
+    let after = isize::try_from(bounds + 16).ok()?;
+    let max_offset = writes.contains(&(after, 8))
+        || (writes.contains(&(after, 4)) && writes.contains(&(after + 4, 4)));
     Some(Clamp {
         tracked: usize::try_from(tracked).ok()?,
         scroll_offset: usize::try_from(scroll_offset).ok()?,
         borrow: usize::try_from(borrow).ok()?,
-        bounds: sized(16)?,
-        max_offset: sized(8)?,
+        bounds,
+        max_offset: max_offset.then_some(bounds + 16)?,
     })
 }
 
 /// The borrow flag of `RefCell::borrow_mut` on what `reg` points at: `cmp
 /// qword [reg + flag], 0`, then `-1` stored there.
 fn borrows_mut(steps: &[Step], reg: Reg) -> Option<isize> {
-    steps.iter().enumerate().find_map(|(at, step)| {
-        let Op::CmpMem {
-            base,
-            offset,
-            size: 8,
-            value: 0,
-        } = step.op
-        else {
-            return None;
-        };
-        (base == reg
-            && steps[at + 1..].iter().any(|next| {
-                next.op
-                    == Op::Store {
-                        value: Value::Imm(u64::MAX),
-                        base: reg,
-                        offset,
-                        size: 8,
-                    }
-            }))
-        .then_some(offset)
-    })
+    steps
+        .iter()
+        .take(BORROW_REACH)
+        .enumerate()
+        .find_map(|(at, step)| {
+            let Op::CmpMem {
+                base,
+                offset,
+                size: 8,
+                value: 0,
+            } = step.op
+            else {
+                return None;
+            };
+            (base == reg
+                && steps[at + 1..].iter().take(FLAG_REACH).any(|next| {
+                    next.op
+                        == Op::Store {
+                            value: Value::Imm(u64::MAX),
+                            base: reg,
+                            offset,
+                            size: 8,
+                        }
+                }))
+            .then_some(offset)
+        })
 }
 
 /// `(offset, size)` of each write through `base` or a register set from it
@@ -254,7 +262,7 @@ fn biased_writes(ix: &Index<'_>, steps: &[Step], base: Reg) -> Vec<(isize, usize
                 reg,
                 base: from,
                 offset,
-            } if reg != from => {
+            } => {
                 if let Some(&at) = bias.get(&from) {
                     bias.insert(reg, at + offset);
                 }

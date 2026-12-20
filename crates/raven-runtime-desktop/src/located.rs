@@ -251,7 +251,7 @@ pub static VOICE_CONTROLS: Locator<locate::voice_controls::VoiceControls> =
         locate::voice_controls::voice_controls(ix)
     });
 pub static USER_SETTINGS_SET: Locator<usize> = Locator::new("settings::user_settings_set", |ix| {
-    raven_sigs::locate::settings::user_settings_set(ix)
+    raven_sigs::locate::settings::user_settings_set_legacy(ix)
 });
 pub static BUILTIN_TABLE: Locator<BuiltinTable> =
     Locator::new("commands::builtin_table", |ix| commands::builtin_table(ix));

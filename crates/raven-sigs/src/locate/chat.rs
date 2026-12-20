@@ -1,11 +1,13 @@
 //! The chat pane's message commands (reply, edit), which the message menu's
 //! items and the row's hover buttons run.
 
+use std::collections::HashMap;
+
 use raven_hook::arm64::Insn;
 
 use crate::{
     Found,
-    index::{Func, Index, Isa, Native, Op, Step, flow::Val},
+    index::{Func, Index, Isa, Native, Op, Reg, Step, flow::Val},
     one,
 };
 
@@ -59,32 +61,35 @@ pub fn pane_commands(ix: &Index<'_>) -> Found<PaneCommands> {
         .max_by_key(|func| func.flat_callers().iter().count())
         .copied()
         .ok_or("message command runner has no callers")?;
-    // 101557 also runs reply from a second closure, so the menu's item picks
-    // between them.
-    let callback = |via: usize, command, id: &[u8]| {
-        let mut found = ix
-            .func(via)?
-            .flat_callers()
+    let callbacks = shim.flat_callers();
+    let runner_callers = runner.callers();
+    let callback = |command: u64| {
+        let mut candidates = callbacks
             .iter()
-            .filter(|func| passes(ix, func, via, command))
+            .filter(|func| passes(ix, func, shim.start, command))
+            .chain(
+                runner_callers
+                    .iter()
+                    .filter(|func| func.start != shim.start)
+                    .filter(|func| passes(ix, func, runner.start, command)),
+            )
             .copied()
             .collect::<Vec<_>>();
-        if found.len() > 1 {
-            found.retain(|func| handler(ix, func).is_ok_and(|run| menu_item_runs(ix, id, run)));
-        }
-        match found.as_slice() {
-            [func] => Ok(*func),
-            funcs => Err(format!("message command {command} callbacks: {funcs:?}")),
+        candidates.sort_unstable_by_key(|func| func.start);
+        candidates.dedup_by_key(|func| func.start);
+        let id: &[u8] = if command == REPLY { b"reply" } else { b"edit" };
+        let wired = candidates
+            .iter()
+            .filter(|func| handler(ix, func).is_ok_and(|handler| menu_item_runs(ix, id, handler)))
+            .collect::<Vec<_>>();
+        match wired.as_slice() {
+            [func] => Ok(**func),
+            _ => Err(format!(
+                "message command {command} callbacks: {candidates:?}, wired: {wired:?}"
+            )),
         }
     };
-    let both = |via: usize| {
-        Ok::<_, String>((
-            callback(via, REPLY, b"reply")?,
-            callback(via, EDIT, b"edit")?,
-        ))
-    };
-    // 101557 inlines the shim, so each callback calls the runner itself.
-    let (reply, edit) = both(shim.start).or_else(|err| both(runner.start).map_err(|_| err))?;
+    let (reply, edit) = (callback(REPLY)?, callback(EDIT)?);
     let pane_type = pane_type(ix, &edit)?;
     if pane_type != self::pane_type(ix, &reply)? {
         return Err("reply and edit check different pane types".to_owned());
@@ -195,11 +200,7 @@ fn item_id(ix: &Index<'_>, builder: &Func<'_>, at: usize) -> Option<Vec<u8>> {
         };
         match step.op {
             Op::Jump(target) if (builder.start..builder.end).contains(&target) => {
-                // 101321 macOS arm64's flat walk lacks the shared tail, and the id comes before it.
-                let Some(tail) = steps.iter().position(|step| step.at == target) else {
-                    break;
-                };
-                next = tail;
+                next = steps.iter().position(|step| step.at == target)?;
             }
             _ => {
                 path.push(*step);
@@ -209,7 +210,8 @@ fn item_id(ix: &Index<'_>, builder: &Func<'_>, at: usize) -> Option<Vec<u8>> {
     }
     let ctor = path.iter().position(|step| step.at == steps[at].at)?;
     let regs = crate::locate::regs_of(ix, &path);
-    path.iter()
+    let named = path
+        .iter()
         .enumerate()
         .skip(ctor + 1)
         .find_map(|(index, step)| {
@@ -229,7 +231,56 @@ fn item_id(ix: &Index<'_>, builder: &Func<'_>, at: usize) -> Option<Vec<u8>> {
                 Val::Imm(number) => action_id(ix, callee, usize::try_from(number).ok()?),
                 _ => None,
             }
-        })
+        });
+    named.or_else(|| {
+        let number = case_of(ix, builder, steps[at].at)?;
+        let callee = path.iter().skip(ctor + 1).find_map(|step| match step.op {
+            Op::Call(callee) => Some(callee),
+            _ => None,
+        })?;
+        action_id(ix, callee, number)
+    })
+}
+
+fn case_of(ix: &Index<'_>, func: &Func<'_>, site: usize) -> Option<usize> {
+    const CASES: usize = 256;
+    if !matches!(ix.isa, Isa::X86_64 { .. }) {
+        return None;
+    }
+    let table = jump_table(&func.steps())?;
+    let mut targets = Vec::new();
+    for index in 0..CASES {
+        let Some(offset) = ix.image.read(table + 4 * index, 4) else {
+            break;
+        };
+        let offset = i32::from_le_bytes(offset.try_into().ok()?);
+        let Some(target) = table.checked_add_signed(isize::try_from(offset).ok()?) else {
+            break;
+        };
+        if !(func.start..func.end).contains(&target) {
+            break;
+        }
+        targets.push(target);
+    }
+    let case = targets.iter().copied().filter(|&t| t <= site).max()?;
+    let mut numbers = targets.iter().enumerate().filter(|&(_, &t)| t == case);
+    let (number, _) = numbers.next()?;
+    numbers.next().is_none().then_some(number)
+}
+
+fn jump_table(steps: &[Step]) -> Option<usize> {
+    steps.iter().enumerate().find_map(|(at, step)| {
+        let Op::Addr { reg, target } = step.op else {
+            return None;
+        };
+        steps[at + 1..]
+            .iter()
+            .take(3)
+            .any(|step| {
+                matches!(step.op, Op::LoadIndexed { base, scale: 4, size: 4, .. } if base == reg)
+            })
+            .then_some(target)
+    })
 }
 
 /// What `func`, an action's id function, returns for action `number`: the
@@ -241,20 +292,13 @@ fn action_id(ix: &Index<'_>, func: usize, number: usize) -> Option<Vec<u8>> {
     if !matches!(ix.isa, Isa::X86_64 { .. }) {
         return None;
     }
-    let func = ix.function(func)?;
-    let steps = func.steps();
-    let table = steps.iter().enumerate().find_map(|(at, step)| {
-        let Op::Addr { reg, target } = step.op else {
-            return None;
-        };
-        steps[at + 1..]
-         .iter()
-         .take(3)
-         .any(|step| {
-            matches!(step.op, Op::LoadIndexed { base, scale: 4, size: 4, .. } if base == reg)
-         })
-         .then_some(target)
-    })?;
+    const LEAF: usize = 0x200;
+    let (start, end) = match ix.function(func) {
+        Some(func) => (func.start, func.end),
+        None => (func, func.checked_add(LEAF)?),
+    };
+    let steps = crate::index::op::decode(ix.image, ix.isa, start, end);
+    let table = jump_table(&steps)?;
     if number >= CASES {
         return None;
     }
@@ -262,25 +306,35 @@ fn action_id(ix: &Index<'_>, func: usize, number: usize) -> Option<Vec<u8>> {
     for index in 0..=number {
         let offset = i32::from_le_bytes(ix.image.read(table + 4 * index, 4)?.try_into().ok()?);
         let target = table.checked_add_signed(isize::try_from(offset).ok()?)?;
-        if !(func.start..func.end).contains(&target) {
+        if !(start..end).contains(&target) {
             return None;
         }
         case = Some(target);
     }
-    let mut block = crate::index::op::decode(ix.image, ix.isa, case?, func.end);
-    // macOS x86-64 2.0.101557 jumps from each case to a shared `pop rbp; ret`.
-    if let Some(jump) = block
-        .iter()
-        .take(8)
-        .position(|step| matches!(step.op, Op::Jump(_)))
-        && !block[..jump].iter().any(|step| step.op == Op::Ret)
-        && let Op::Jump(tail) = block[jump].op
-        && (func.start..func.end).contains(&tail)
-    {
-        block.truncate(jump);
-        block.extend(crate::index::op::decode(ix.image, ix.isa, tail, func.end));
+    let mut block = Vec::new();
+    let mut from = case?;
+    while block.len() < 8 {
+        let steps = crate::index::op::decode(ix.image, ix.isa, from, end);
+        let mut jumped = false;
+        for step in steps.into_iter().take(8 - block.len()) {
+            match step.op {
+                Op::Jump(target) if (start..end).contains(&target) => {
+                    from = target;
+                    jumped = true;
+                    break;
+                }
+                Op::Ret => {
+                    block.push(step);
+                    break;
+                }
+                _ => block.push(step),
+            }
+        }
+        if !jumped {
+            break;
+        }
     }
-    let ret = block.iter().take(8).position(|step| step.op == Op::Ret)?;
+    let ret = block.iter().position(|step| step.op == Op::Ret)?;
     let regs = crate::locate::regs_of(ix, &block[..=ret]);
     // A `&str` comes back in the first two return registers.
     let (Val::Addr(text), Val::Imm(size @ 1..=LONGEST)) = (regs[ret][0], regs[ret][2]) else {
@@ -299,18 +353,59 @@ fn passes(ix: &Index<'_>, func: &Func<'_>, shim: usize, command: u64) -> bool {
         return false;
     };
     let steps = func.flat_steps();
-    steps.iter().enumerate().any(|(at, step)| {
-        (step.op == Op::Call(shim) || step.at == shim)
-            && steps[..at]
-                .iter()
-                .rev()
-                .take(6)
-                .find_map(|step| match step.op {
-                    Op::Imm { reg, value } if reg == arg => Some(value == command),
-                    _ if step.writes & (1 << arg) != 0 => Some(false),
-                    _ => None,
-                })
-                == Some(true)
+    let index_of = |addr: usize| steps.binary_search_by_key(&addr, |step| step.at).ok();
+    let mut joins = HashMap::<usize, Vec<usize>>::new();
+    for (at, step) in steps.iter().enumerate() {
+        if let Op::Jump(target) | Op::Branch(target) = step.op
+            && let Some(into) = index_of(target)
+        {
+            joins.entry(into).or_default().push(at);
+        }
+    }
+    let reaches_shim = |step: &Step| {
+        matches!(step.op, Op::Call(target) | Op::Jump(target) if target == shim) || step.at == shim
+    };
+    let call_sites = steps
+        .iter()
+        .enumerate()
+        .filter(|(_, step)| reaches_shim(step))
+        .map(|(at, _)| at);
+    call_sites.into_iter().any(|call_at| {
+        let mut seen = std::collections::HashSet::<(Reg, usize)>::new();
+        let mut work = vec![(arg, call_at)];
+        while let Some((reg, before)) = work.pop() {
+            if !seen.insert((reg, before)) {
+                continue;
+            }
+            let mut at = before;
+            loop {
+                if let Some(preds) = joins.get(&at) {
+                    work.extend(preds.iter().map(|&pred| (reg, pred + 1)));
+                    if at == 0 || matches!(steps[at - 1].op, Op::Jump(_) | Op::Ret) {
+                        break;
+                    }
+                }
+                let Some(prior) = at.checked_sub(1) else {
+                    break;
+                };
+                at = prior;
+                match steps[at].op {
+                    Op::Imm { reg: set, value } if set == reg => {
+                        if value == command {
+                            return true;
+                        }
+                        break;
+                    }
+                    Op::Move { dst, src } if dst == reg => {
+                        work.push((src, at));
+                        break;
+                    }
+                    _ if steps[at].writes & (1 << reg) != 0 => break,
+                    _ => {}
+                }
+            }
+        }
+        false
     })
 }
 

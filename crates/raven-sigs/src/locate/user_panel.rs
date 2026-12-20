@@ -14,7 +14,7 @@
 
 use crate::{
     Found,
-    index::{Index, Isa, Op, Reg, Step, flow},
+    index::{Index, Isa, Op, Reg, Step, Value, flow},
     locate::abi::{Abi, Arg},
 };
 
@@ -71,11 +71,25 @@ pub fn user_panels(ix: &Index<'_>) -> Found<UserPanel> {
             "user panel render {render:?} has {count} callers, not 1"
         ));
     }
-    let (wrap, target) = wrap_call(ix.isa, &render.flat_steps())
+    let steps = render.flat_steps();
+    let last = last_call(ix.isa, &steps, DivFrom::Setup)
+        .map(|found| (found, false))
+        .or_else(|err| {
+            last_call(ix.isa, &steps, DivFrom::Earlier)
+                .map(|found| (found, true))
+                .map_err(|_| err)
+        })
         .map_err(|err| format!("user panel render {render:?}: {err}"))?;
+    let ((wrap, target), returned) = last;
     let wrapper = render
         .through_outlined(target)
         .ok_or_else(|| format!("the wrap call at {wrap:#x} reaches no function"))?;
+    if returned && !is_child(ix.isa, &ix.func(wrapper)?.steps()) {
+        return Err(format!(
+            "user panel render {render:?}: the last call at {wrap:#x} is not Div::child"
+        ));
+    }
+    let (wrap, wrapper) = if returned { (0, 0) } else { (wrap, wrapper) };
     // arm64 passes every argument in registers, where no stack read counts them.
     let args = crate::locate::stack_arity(ix, &render).unwrap_or(match anchor {
         Anchor::Stack => 5,
@@ -95,48 +109,75 @@ pub fn user_panels(ix: &Index<'_>) -> Found<UserPanel> {
     })
 }
 
+pub const MOST_ARGS: usize = 8;
+
+const CHILDREN: isize = 0x40;
+
+fn is_child(isa: Isa, steps: &[Step]) -> bool {
+    let (Some(div), Some(first)) = (isa.slot_arg(0), isa.arg(0)) else {
+        return false;
+    };
+    let Some(call) = steps.iter().position(|step| matches!(step.op, Op::Call(_))) else {
+        return false;
+    };
+    let mut children = false;
+    flow::follow(isa, &steps[..call], div, |step, holds| {
+        if let Op::Offset { reg, base, offset } = step.op
+            && reg == first
+        {
+            children = offset == CHILDREN && holds(base);
+        } else if step.writes & 1 << first != 0 {
+            children = false;
+        }
+    });
+    children
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DivFrom {
+    Setup,
+    Earlier,
+}
+
 /// The frame pointer Windows builds address the render's locals from, where
 /// ELF builds use the stack pointer.
 const RBP: Reg = 5;
-/// How many steps into the render the prologue copies `sp`. Newer macOS
-/// builds set up their frame 252 steps in, counting the stubs they outline.
 const PROLOGUE: usize = 320;
 /// A `call rel32` or `call [rip + slot]`, the calls `hook_call` redirects.
 const CALL_LENS: [u8; 2] = [5, 6];
 /// How many steps before the wrap call set up its arguments.
 const SETUP: usize = 8;
-/// The most arguments the runtime's detour forwards.
-pub const MOST_ARGS: usize = 8;
 
-/// The one call that takes the render's return slot and two of the render's
-/// locals, the stack `Div` and the `Rc`, as its arguments, set up by the steps
-/// just before it.
-fn wrap_call(isa: Isa, steps: &[Step]) -> Result<(usize, usize), String> {
+fn last_call(isa: Isa, steps: &[Step], div: DivFrom) -> Result<(usize, usize), String> {
     let (Some(slot_reg), Some(div_reg), Some(rc_reg)) =
         (isa.slot(), isa.slot_arg(0), isa.slot_arg(1))
     else {
         return Err("no argument registers".to_owned());
     };
-    // Windows arm64 frames over a page address their locals from a copy of
-    // `sp` taken after `__chkstk`.
     let prologue = &steps[..steps.len().min(PROLOGUE)];
     let sp_copy = prologue.iter().find_map(|step| match step.op {
         Op::Move { dst, src } if src == isa.sp() && isa == Isa::Aarch64 => Some(dst),
         _ => None,
     });
-    let frames = [
-        Some(isa.sp()),
-        sp_copy,
-        (isa == (Isa::X86_64 { win64: true })).then_some(RBP),
-    ];
-    // Where the slot is in `slot_reg`, kept in a callee-saved register or
-    // spilled to the frame and reloaded.
-    let mut held = vec![false; steps.len()];
-    let mut at = 0;
-    flow::follow(isa, steps, slot_reg, |_, holds| {
-        held[at] = holds(slot_reg);
-        at += 1;
+    let mut saves = Vec::new();
+    flow::follow(isa, prologue, slot_reg, |step, holds| {
+        if let Op::Store {
+            value: Value::Reg(reg),
+            base,
+            offset,
+            size: 8,
+        } = step.op
+            && holds(reg)
+            && (base == isa.sp()
+                || Some(base) == sp_copy
+                || isa == (Isa::X86_64 { win64: true }) && base == RBP)
+        {
+            saves.push((base, offset));
+        }
     });
+    let [(frame, slot)] = saves[..] else {
+        return Err(format!("{} saves of the return slot, not 1", saves.len()));
+    };
     // The steps setting up the call at `at`: those after the previous call.
     let setup = |at: usize| {
         let from = at.saturating_sub(SETUP);
@@ -159,11 +200,33 @@ fn wrap_call(isa: Isa, steps: &[Step]) -> Result<(usize, usize), String> {
         let mut steps = steps;
         loop {
             match last_write(steps, reg) {
-                Some((_, Op::Offset { base, .. })) if frames.contains(&Some(base)) => return true,
+                Some((_, Op::Offset { base, .. })) if base == frame => return true,
                 Some((at, Op::Offset { base, .. })) if base == reg => steps = &steps[..at],
                 _ => return false,
             }
         }
+    };
+    let reloads = |before: &[Step], setup: &[Step], reg: Reg| {
+        let reload = |reg| Op::Load {
+            reg,
+            base: frame,
+            offset: slot,
+            size: 8,
+        };
+        match last_write(setup, reg).map(|(_, op)| op) {
+            Some(op) if op == reload(reg) => true,
+            Some(Op::Move { src, .. }) => {
+                last_write(before, src).map(|(_, op)| op) == Some(reload(src))
+            }
+            _ => false,
+        }
+    };
+    let div_local = |before: &[Step], setup: &[Step]| match div {
+        DivFrom::Setup => local(setup, div_reg),
+        DivFrom::Earlier => match last_write(setup, div_reg) {
+            Some((_, Op::Move { src, .. })) => local(before, src),
+            _ => false,
+        },
     };
     let sites = steps
         .iter()
@@ -172,8 +235,8 @@ fn wrap_call(isa: Isa, steps: &[Step]) -> Result<(usize, usize), String> {
             let setup = setup(at);
             matches!(call.op, Op::Call(_))
                 && (isa == Isa::Aarch64 || CALL_LENS.contains(&call.len))
-                && held[at]
-                && local(setup, div_reg)
+                && reloads(&steps[..at], setup, slot_reg)
+                && div_local(&steps[..at], setup)
                 && local(setup, rc_reg)
         })
         .filter_map(|(_, call)| match call.op {
@@ -186,6 +249,7 @@ fn wrap_call(isa: Isa, steps: &[Step]) -> Result<(usize, usize), String> {
         _ => Err(format!("{} wrap calls, not 1", sites.len())),
     }
 }
+
 
 /// Discord's `Node` GPUI-component bridge: builds a keyed component leaf
 /// wrapping an `Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>` with a fresh

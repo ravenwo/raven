@@ -679,7 +679,13 @@ pub struct NodeLayout {
     /// style. `rem_size` and `scale_factor` ride in the first two float
     /// registers.
     pub request: usize,
+    #[serde(default = "style_arg_uncached")]
+    pub style_arg: usize,
     pub style: NodeStyle,
+}
+
+const fn style_arg_uncached() -> usize {
+    1
 }
 
 /// The fields of the full `Style` a `node` rule writes, encoded as their
@@ -718,11 +724,17 @@ pub fn node_layout(ix: &Index<'_>) -> Found<NodeLayout> {
         .iter()
         .map(|func| func.start)
         .collect::<Vec<_>>();
-    let request = one("TaffyLayoutEngine::request_layout", &found)?;
+    let (request, style_arg, to_taffy, read) =
+        match one("TaffyLayoutEngine::request_layout", &found) {
+            Ok(request) => {
+                let to_taffy = ix.func(request)?.call(0)?;
+                let read = reads(ix, &to_taffy);
+                (request, style_arg_uncached(), to_taffy, read)
+            }
+            Err(why) => cached_request(ix).map_err(|cached| format!("{why}; {cached}"))?,
+        };
     passes_on(ix, &ix.func(request)?)?;
-    let to_taffy = ix.func(request)?.call(0)?;
     let style = node_style(ix)?;
-    let read = reads(ix, &to_taffy);
     let fields = [
         style.display,
         style.position,
@@ -739,7 +751,52 @@ pub fn node_layout(ix: &Index<'_>) -> Found<NodeLayout> {
             return Err(format!("{to_taffy:?} reads no Style field at {field:#x}"));
         }
     }
-    Ok(NodeLayout { request, style })
+    Ok(NodeLayout {
+        request,
+        style_arg,
+        style,
+    })
+}
+
+fn cached_request<'ix>(ix: &'ix Index<'ix>) -> Found<(usize, usize, Func<'ix>, Vec<usize>)> {
+    const STYLE: usize = 2;
+    const DANGLING: u64 = 8;
+    let style = ix.isa.arg(STYLE).ok_or("no style argument register")?;
+    let found = ix
+        .literal(b"we should avoid taffy layout errors")
+        .and(&ix.source("src/taffy.rs"))
+        .iter()
+        .flat_map(|body| {
+            body.callers()
+                .filter(|func| func.calls().first() == Some(&body.start))
+                .iter()
+                .filter(|func| {
+                    let steps = func.steps();
+                    let first = steps
+                        .iter()
+                        .position(|step| step.op == Op::Call(body.start))
+                        .unwrap_or(steps.len());
+                    !steps[..first].iter().any(|step| {
+                        matches!(
+                            step.op,
+                            Op::Imm {
+                                value: DANGLING,
+                                ..
+                            } | Op::Store {
+                                value: Value::Imm(DANGLING),
+                                ..
+                            }
+                        )
+                    })
+                })
+                .map(|func| (func.start, body.start))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let (request, body) = one("the node cache's request", &found)?;
+    let body = ix.func(body)?;
+    let read = covered(ix, &body, style);
+    Ok((request, STYLE, body, read))
 }
 
 /// Whether `func` stores its children, argument 2, anywhere but its own
@@ -903,6 +960,38 @@ fn reads(ix: &Index<'_>, func: &Func<'_>) -> Vec<usize> {
     let Some(arg) = ix.isa.slot_arg(0) else {
         return Vec::new();
     };
+    reads_through(ix, func, arg)
+}
+
+fn covered(ix: &Index<'_>, func: &Func<'_>, arg: Reg) -> Vec<usize> {
+    let mut bytes = Vec::new();
+    let mut read = |offset: isize, size: usize| {
+        if let Ok(at) = usize::try_from(offset) {
+            bytes.extend(at..at + size);
+        }
+    };
+    flow::follow(ix.isa, &func.steps(), arg, |step, holds| {
+        match step.op {
+            Op::Load {
+                base, offset, size, ..
+            } if holds(base) => read(offset, size.into()),
+            Op::LoadPair {
+                base, offset, size, ..
+            } if holds(base) => read(offset, 2 * usize::from(size)),
+            _ => {}
+        }
+        if let Some(super::paint::Float::Load(load)) = super::paint::float(ix, step)
+            && holds(load.base)
+        {
+            read(load.offset, load.regs.len() * load.size);
+        }
+    });
+    bytes.sort_unstable();
+    bytes.dedup();
+    bytes
+}
+
+fn reads_through(ix: &Index<'_>, func: &Func<'_>, arg: Reg) -> Vec<usize> {
     let mut offsets = Vec::new();
     flow::follow(ix.isa, &func.steps(), arg, |step, holds| match step.op {
         Op::Load { base, offset, .. } | Op::Offset { base, offset, .. } if holds(base) => {

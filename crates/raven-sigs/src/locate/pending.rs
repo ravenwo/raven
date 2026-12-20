@@ -60,11 +60,20 @@ pub fn pending_delete(ix: &Index<'_>) -> Found<PendingDelete> {
     let [save] = save[..] else {
         return Err(format!("pending actions save matched {} times", save.len()));
     };
-    let load = keyed
+    let mut load = keyed
         .iter()
         .filter(|func| func.start != save.start)
         .copied()
         .collect::<Vec<_>>();
+    if load.len() > 1 {
+        let starts = keyed.iter().map(|func| func.start).collect::<Vec<_>>();
+        load.retain(|func| {
+            !func
+                .calls()
+                .iter()
+                .any(|callee| *callee != func.start && starts.contains(callee))
+        });
+    }
     let [load] = load[..] else {
         return Err(format!("pending actions load matched {} times", load.len()));
     };
@@ -120,11 +129,30 @@ pub fn pending_delete(ix: &Index<'_>) -> Found<PendingDelete> {
     if removes.is_empty() {
         removes = confirmed_removes(ix, &replay, &replayed, &messages, &steps);
     }
-    let [remove] = removes[..] else {
-        return Err(format!(
-            "pending delete removal matched {} times",
-            removes.len()
-        ));
+    let remove = match removes[..] {
+        [remove] => remove,
+        [] => match wrapped_removes(ix, &replay, &messages, &steps)[..] {
+            [wrapper] => wrapper,
+            [] => {
+                return Ok(PendingDelete {
+                    record: record.start,
+                    remove: 0,
+                    replay_remove: None,
+                });
+            }
+            ref more => {
+                return Err(format!(
+                    "pending delete removal wrapper matched {} times",
+                    more.len()
+                ));
+            }
+        },
+        _ => {
+            return Err(format!(
+                "pending delete removal matched {} times",
+                removes.len()
+            ));
+        }
     };
     let replay_remove = replay_copy(ix, &replay, &replayed, &messages, remove)?;
     Ok(PendingDelete {
@@ -138,6 +166,38 @@ pub fn pending_delete(ix: &Index<'_>) -> Found<PendingDelete> {
 /// 2.0.101557): its callers are the startup replay, functions in the record's
 /// flow and the confirm paths, which that flow doesn't reach. The replay's
 /// other message operations are called only from the replay and that flow.
+fn wrapped_removes(
+    ix: &Index<'_>,
+    replay: &Func<'_>,
+    messages: &[usize],
+    steps: &[usize],
+) -> Vec<usize> {
+    let mut wrappers = messages
+        .iter()
+        .filter_map(|&callee| {
+            let callers = ix.func(callee).ok()?.callers();
+            let callers = callers.iter().collect::<Vec<_>>();
+            let [a, b] = callers[..] else {
+                return None;
+            };
+            let wrapper = match (a.start == replay.start, b.start == replay.start) {
+                (true, false) => b,
+                (false, true) => a,
+                _ => return None,
+            };
+            (!messages.contains(&wrapper.start)
+                && wrapper
+                    .callers()
+                    .iter()
+                    .any(|caller| steps.contains(&caller.start)))
+            .then_some(wrapper.start)
+        })
+        .collect::<Vec<_>>();
+    wrappers.sort_unstable();
+    wrappers.dedup();
+    wrappers
+}
+
 fn confirmed_removes(
     ix: &Index<'_>,
     replay: &Func<'_>,
