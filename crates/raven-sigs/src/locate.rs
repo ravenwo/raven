@@ -1781,7 +1781,12 @@ pub const LOCATORS: &[Locator] = &[
                     hookable(ix, video.render)?;
                     Ok(format!("{found:x?}"))
                 }
-                None => Ok(format!("{found:x?} ({})", favorite_media::NO_VIDEO_STAR)),
+                None => {
+                    let reason = favorite_media::video(ix, &found)
+                        .err()
+                        .unwrap_or_else(|| favorite_media::NO_VIDEO_STAR.to_owned());
+                    Ok(format!("{found:x?} ({reason})"))
+                }
             }
         },
     },
@@ -1794,10 +1799,10 @@ pub const LOCATORS: &[Locator] = &[
                 return Ok("x86-64 only".to_owned());
             }
             let found = favorite_media::favorite_media(ix)?;
-            if found.video.is_none() {
-                return Ok(format!("none: {}", favorite_media::NO_VIDEO_STAR));
+            match favorite_media::poster(ix, &found) {
+                Ok(poster) => Ok(format!("{poster:x?}")),
+                Err(reason) => Ok(format!("none: {reason}")),
             }
-            Ok(format!("{:x?}", favorite_media::poster(ix, &found)?))
         },
     },
     #[cfg(desktop_locators)]

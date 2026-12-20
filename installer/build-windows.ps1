@@ -1,6 +1,10 @@
 param(
     [ValidatePattern('^[A-Za-z0-9-]+$')]
-    [string]$BundleName = "win-x64"
+    [string]$BundleName = "win-x64",
+    [string]$CertificateThumbprint = $env:RAVEN_SIGN_CERT,
+    [string]$PfxPath = $env:RAVEN_SIGN_PFX,
+    [string]$PfxPassword = $env:RAVEN_SIGN_PFX_PASSWORD,
+    [switch]$SelfSigned
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,6 +38,57 @@ try {
     $env:LIB = "$(Join-Path $vcVersion.FullName 'lib\x64');$(Join-Path $kitVersion.FullName 'ucrt\x64');$(Join-Path $kitVersion.FullName 'um\x64')"
     $env:INCLUDE = "$(Join-Path $vcVersion.FullName 'include');$(Join-Path $kitRoot "Include\$($kitVersion.Name)\ucrt");$(Join-Path $kitRoot "Include\$($kitVersion.Name)\um");$(Join-Path $kitRoot "Include\$($kitVersion.Name)\shared");$(Join-Path $kitRoot "Include\$($kitVersion.Name)\winrt");$(Join-Path $kitRoot "Include\$($kitVersion.Name)\cppwinrt")"
 
+    $signTool = $null
+    $signArgs = @()
+    if ($SelfSigned) {
+        $certificate = Get-ChildItem -Path Cert:\CurrentUser\My -CodeSigningCert |
+            Where-Object { $_.Subject -eq "CN=Raven Local Signing" -and $_.NotAfter -gt (Get-Date) } |
+            Sort-Object NotAfter -Descending | Select-Object -First 1
+        if (-not $certificate) {
+            $certificate = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Raven Local Signing" -FriendlyName "Raven Local Signing" -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddYears(3) -KeyUsage DigitalSignature
+        }
+        $CertificateThumbprint = $certificate.Thumbprint
+    }
+    if ($CertificateThumbprint) {
+        $signArgs = @("sign", "/sha1", $CertificateThumbprint, "/fd", "SHA256")
+    } elseif ($PfxPath) {
+        if (-not (Test-Path -LiteralPath $PfxPath)) {
+            throw "Signing certificate $PfxPath was not found."
+        }
+        $signArgs = @("sign", "/f", $PfxPath, "/fd", "SHA256")
+        if ($PfxPassword) {
+            $signArgs += @("/p", $PfxPassword)
+        }
+    }
+    if ($signArgs.Count -gt 0) {
+        $signTool = Join-Path $kitRoot "bin\$($kitVersion.Name)\x64\signtool.exe"
+        if (-not (Test-Path -LiteralPath $signTool)) {
+            $signTool = Get-ChildItem -LiteralPath (Join-Path $kitRoot "bin") -Filter "signtool.exe" -Recurse -ErrorAction SilentlyContinue |
+                Where-Object { $_.Directory.Name -eq "x64" } |
+                Sort-Object { [version]$_.Directory.Parent.Name } -Descending |
+                Select-Object -First 1 -ExpandProperty FullName
+        }
+        if (-not $signTool -or -not (Test-Path -LiteralPath $signTool)) {
+            throw "signtool.exe from the Windows SDK is required to sign Raven."
+        }
+        $timestamp = $env:RAVEN_SIGN_TIMESTAMP_URL
+        if (-not $timestamp) {
+            $timestamp = "http://timestamp.digicert.com"
+        }
+        if ($timestamp -ne "none") {
+            $signArgs += @("/tr", $timestamp, "/td", "SHA256")
+        }
+    }
+    function Sign-Raven([string]$Path) {
+        if (-not $signTool) {
+            return
+        }
+        & $signTool @signArgs $Path
+        if ($LASTEXITCODE -ne 0) {
+            throw "Signing $Path failed with exit code $LASTEXITCODE."
+        }
+    }
+
     cargo build --release --workspace
     if ($LASTEXITCODE -ne 0) {
         throw "Raven release build failed with exit code $LASTEXITCODE."
@@ -42,6 +97,8 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Raven bootstrap build failed with exit code $LASTEXITCODE."
     }
+    Sign-Raven (Join-Path $repository "target\release\RavenBootstrap.exe")
+    Sign-Raven (Join-Path $repository "target\release\raven_loader.dll")
 
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
     $payload = Join-Path $repository "target\installer-payload-$stamp"
@@ -70,6 +127,7 @@ try {
     } else {
         $env:RAVEN_PAYLOAD_DIR = $previousPayload
     }
+    Sign-Raven (Join-Path $repository "target\release\RavenInstaller.exe")
 
     $bundle = Join-Path $repository "outputs\Raven-preview\$BundleName-installer-$stamp"
     New-Item -ItemType Directory -Path $bundle -Force | Out-Null
@@ -80,6 +138,9 @@ try {
     New-Item -ItemType Directory -Path $licenseBundle -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $repository "third_party\licenses\retour-BSD-2-Clause.txt") -Destination $licenseBundle -Force
     Copy-Item -LiteralPath (Join-Path $repository "vendor\sunhook\LICENSE") -Destination (Join-Path $licenseBundle "sunhook-MIT.txt") -Force
+    if ($signTool) {
+        Write-Output "Signed installer, bootstrap, and loader with certificate $CertificateThumbprint."
+    }
     Write-Output "Self-contained Raven installer package: $bundle"
 }
 finally {

@@ -44,6 +44,8 @@ raven_loader.dll (inside Discord Phoenix)
 2. Run `RavenInstaller.exe` and click **Install / Update Raven**. It installs for your Windows user and does not need administrator rights.
 3. Discord Phoenix will launch with Raven loaded. Future launches from your desktop shortcut, Start Menu, or `discord://` links will load Raven automatically.
 
+Raven runs inside Discord Phoenix. The older Electron-based Discord client (`app-*`) is not supported and is not modified.
+
 To remove Raven and restore your original Discord shortcuts, run `RavenInstaller.exe` and click **Uninstall Raven**.
 
 ---
@@ -86,6 +88,16 @@ To remove Raven and restore your original Discord shortcuts, run `RavenInstaller
 ```
 
 The script compiles the WebAssembly plugins, `raven_loader.dll`, `RavenBootstrap.exe`, and packages the self-contained `RavenInstaller.exe` under `outputs\Raven-preview\win-x64-installer-<timestamp>\`.
+
+### Sign the Installer
+
+`build-windows.ps1` signs `RavenBootstrap.exe`, `raven_loader.dll`, and `RavenInstaller.exe` with `signtool.exe` from the Windows SDK.
+
+```powershell
+.\installer\build-windows.ps1 -SelfSigned
+```
+
+`-SelfSigned` creates or reuses a local `CN=Raven Local Signing` certificate for the current user. To sign with your own certificate, pass `-CertificateThumbprint <thumbprint>` (or set `RAVEN_SIGN_CERT`) for a certificate in `Cert:\CurrentUser\My`, or `-PfxPath <path>` and `-PfxPassword <password>` (or set `RAVEN_SIGN_PFX` and `RAVEN_SIGN_PFX_PASSWORD`). Signatures are timestamped through `http://timestamp.digicert.com` by default; set `RAVEN_SIGN_TIMESTAMP_URL` to another URL or to `none` to skip the timestamp. A self-signed certificate creates a valid Authenticode signature, but Windows shows an unknown publisher until the certificate is trusted on the PC.
 
 ### Run Tests
 

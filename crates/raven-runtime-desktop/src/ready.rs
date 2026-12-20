@@ -90,10 +90,17 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     let found = crate::located::get("ready::ready_source", || {
         let handler = gateway::original_handler("READY").ok_or("no READY handler")?;
         let parse = ready::ready_parse(ix, handler)?;
-        ready::ready_source(ix, ready::ready_text(ix, &parse)?)
+        if ready::text_absent(ix, &parse) {
+            return Ok(None);
+        }
+        ready::ready_source(ix, ready::ready_text(ix, &parse)?).map(Some)
     });
     let source = match found {
-        Ok(source) => source,
+        Ok(Some(source)) => source,
+        Ok(None) => {
+            log::info!("ready: session parses READY itself, READY hooks stay off");
+            return;
+        }
         Err(err) => {
             log::warn!("ready: {err}, READY hooks stay off");
             return;

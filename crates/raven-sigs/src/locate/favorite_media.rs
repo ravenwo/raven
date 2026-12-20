@@ -557,8 +557,10 @@ fn video_parts(
     no_accessory: u32,
     props: Option<(usize, usize)>,
 ) -> Found<VideoStar> {
-    let Some(Val::FieldAddr(COMPONENT, favorite)) = call.int(2) else {
-        return Err("video accessory has no metadata".to_owned());
+    let favorite = match call.int(2) {
+        Some(Val::FieldAddr(COMPONENT, favorite)) => favorite,
+        _ => option_favorite(body, Abi::of(ix.isa)?, flow, call)
+            .ok_or("video accessory has no metadata")?,
     };
     let Some(Val::Frame(out)) = call.int(0) else {
         return Err("video accessory has no slot".to_owned());
@@ -583,6 +585,102 @@ fn video_parts(
         src,
         size,
     })
+}
+
+fn option_favorite(body: &Body, abi: Abi, flow: &Flow, call: &flow::Call) -> Option<i64> {
+    let from_compare = flow
+        .compares
+        .iter()
+        .rev()
+        .filter(|compare| compare.index < call.index && compare.size == 8)
+        .filter(|compare| {
+            compare
+                .imm
+                .is_some_and(|imm| imm == u64::MAX || imm == u64::from(u8::MAX))
+        })
+        .find_map(|compare| match compare.value {
+            Some(Val::Field(COMPONENT, offset)) if offset >= 0 => Some(offset),
+            _ => None,
+        });
+    nullable_pointer_field(body, abi, call).or(from_compare)
+}
+
+fn nullable_pointer_field(body: &Body, abi: Abi, call: &flow::Call) -> Option<i64> {
+    let arg = abi.reg(2);
+    let code = &body.code[..call.index];
+    let is_cmov = |insn: &Instruction| {
+        insn.op0_kind() == OpKind::Register
+            && insn.op0_register().full_register() == arg
+            && insn.op1_kind() == OpKind::Register
+            && matches!(
+                insn.mnemonic(),
+                Mnemonic::Cmova
+                    | Mnemonic::Cmovae
+                    | Mnemonic::Cmovb
+                    | Mnemonic::Cmovbe
+                    | Mnemonic::Cmove
+                    | Mnemonic::Cmovg
+                    | Mnemonic::Cmovge
+                    | Mnemonic::Cmovl
+                    | Mnemonic::Cmovle
+                    | Mnemonic::Cmovne
+                    | Mnemonic::Cmovno
+                    | Mnemonic::Cmovnp
+                    | Mnemonic::Cmovns
+                    | Mnemonic::Cmovo
+                    | Mnemonic::Cmovp
+                    | Mnemonic::Cmovs
+            )
+    };
+    let (cmov_at, cmov) = code.iter().enumerate().rev().find(|(_, insn)| is_cmov(insn))?;
+    let source = cmov.op1_register().full_register();
+    let (lea_at, lea) = code[..cmov_at].iter().enumerate().rev().find(|(_, insn)| {
+        insn.mnemonic() == Mnemonic::Lea
+            && insn.op0_kind() == OpKind::Register
+            && insn.op0_register().full_register() == source
+            && insn.op1_kind() == OpKind::Memory
+            && insn.memory_index() == Register::None
+    })?;
+    let base = lea.memory_base().full_register();
+    let offset = lea.memory_displacement64().cast_signed();
+    if offset < 0 {
+        return None;
+    }
+    let (load_at, load) = code[..lea_at].iter().enumerate().rev().find(|(_, insn)| {
+        insn.mnemonic() == Mnemonic::Mov
+            && insn.op0_kind() == OpKind::Register
+            && insn.op1_kind() == OpKind::Memory
+            && insn.memory_index() == Register::None
+            && insn.memory_base().full_register() == base
+            && insn.memory_displacement64().cast_signed() == offset
+    })?;
+    let tested_reg = load.op0_register().full_register();
+    let tested = code[load_at..cmov_at].iter().any(|insn| {
+        if insn.mnemonic() != Mnemonic::Cmp {
+            return false;
+        }
+        let subject = match insn.op0_kind() {
+            OpKind::Register => insn.op0_register().full_register() == tested_reg,
+            OpKind::Memory => {
+                insn.memory_base().full_register() == base
+                    && insn.memory_displacement64().cast_signed() == offset
+            }
+            _ => false,
+        };
+        let immediate = matches!(
+            insn.op1_kind(),
+            OpKind::Immediate8
+                | OpKind::Immediate16
+                | OpKind::Immediate32
+                | OpKind::Immediate64
+                | OpKind::Immediate8to16
+                | OpKind::Immediate8to32
+                | OpKind::Immediate8to64
+                | OpKind::Immediate32to64
+        );
+        subject && immediate && insn.immediate(1) == u64::MAX
+    });
+    tested.then_some(offset)
 }
 
 fn at_usize(value: u64) -> Found<usize> {
@@ -646,6 +744,9 @@ fn player_finish(body: &Body, flow: &Flow, out: i64) -> Found<(usize, usize)> {
         ) else {
             continue;
         };
+        if matches!(last.int(1), Some(Val::Addr(_))) {
+            continue;
+        }
         if (earlier.index..last.index).any(|n| body.slot(n) == Some(out)) {
             animated += 1;
         } else {
@@ -1311,18 +1412,25 @@ fn play_cover(ix: &Index<'_>, abi: Abi, body: &Body, flow: &Flow, shared: usize)
         .collect::<Vec<_>>();
     helpers.sort_unstable();
     helpers.dedup();
-    let sites = helpers
+    let mut sites = helpers
         .into_iter()
         .filter_map(|helper| {
             let body = Body::at(ix, abi, helper)?;
             let flow = body.flow(ix);
-            cover(&body, &flow, cover_id(ix, abi, &flow, shared).ok()?).ok()
+            let id = cover_id(ix, abi, &flow, shared).ok()?;
+            let site = cover(&body, &flow, id).ok()?;
+            let named = at_usize(body.code[flow.calls[id].index].ip()).ok()?;
+            Some((helper, site, named))
         })
         .collect::<Vec<_>>();
     if sites.is_empty() {
         return inline;
     }
-    only(sites, "play cover helpers")
+    if sites.iter().any(|&(_, site, named)| site != named) {
+        sites.retain(|&(_, site, named)| site != named);
+    }
+    let found = sites.iter().map(|&(_, site, _)| site).collect::<Vec<_>>();
+    only(found, "play cover helpers")
 }
 
 const PLAY_COVER: &[u8] = b"attachment-play-cover";
