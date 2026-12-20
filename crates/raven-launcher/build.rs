@@ -22,8 +22,8 @@ fn main() {
     println!("cargo:rerun-if-env-changed=RAVEN_PAYLOAD_DIR");
     winres::embed(
         winres::Kind::App,
-        "RavenInstaller.exe",
-        "Raven Installer",
+        "Raven.exe",
+        "Raven for Discord Phoenix",
         Some(MANIFEST),
     );
 
