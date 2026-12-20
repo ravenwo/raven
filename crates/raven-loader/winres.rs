@@ -19,8 +19,6 @@ const RT_MANIFEST: u16 = 24;
 /// takes resources only as a COFF object, gets one written here, so no build
 /// depends on `windres` being installed.
 pub fn embed(kind: Kind, file_name: &str, description: &str, manifest: Option<&str>) {
-    println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=winres.rs");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

@@ -41,7 +41,7 @@ raven_loader.dll (inside Discord Phoenix)
 ## Installation
 
 1. Download the latest `RavenInstaller.exe` from [GitHub Releases](https://github.com/ravenwo/raven/releases/latest).
-2. Run `RavenInstaller.exe` and click **Install / Update Raven**.
+2. Run `RavenInstaller.exe` and click **Install / Update Raven**. It installs for your Windows user and does not need administrator rights.
 3. Discord Phoenix will launch with Raven loaded. Future launches from your desktop shortcut, Start Menu, or `discord://` links will load Raven automatically.
 
 To remove Raven and restore your original Discord shortcuts, run `RavenInstaller.exe` and click **Uninstall Raven**.

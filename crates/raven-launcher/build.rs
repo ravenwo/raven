@@ -1,7 +1,31 @@
+#[path = "../raven-loader/winres.rs"]
+mod winres;
+
 use std::{env, fs, path::PathBuf};
 
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="1.0.0.0" processorArchitecture="*" name="Raven.Launcher" type="win32"/>
+  <description>Raven for Discord Phoenix</description>
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security>
+      <requestedPrivileges>
+        <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+      </requestedPrivileges>
+    </security>
+  </trustInfo>
+</assembly>"#;
+
 fn main() {
+    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=../raven-loader/winres.rs");
     println!("cargo:rerun-if-env-changed=RAVEN_PAYLOAD_DIR");
+    winres::embed(
+        winres::Kind::App,
+        "RavenInstaller.exe",
+        "Raven Installer",
+        Some(MANIFEST),
+    );
 
     let output = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"))
         .join("installer_payload.rs");
