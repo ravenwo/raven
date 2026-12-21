@@ -115,6 +115,16 @@ pub enum UiRefusal {
     Failed,
 }
 
+/// Why a rich presence activity could not be shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PresenceRefusal {
+    NotOnThisPlatform,
+    NoRichPresence,
+    BadApplication,
+    Refused,
+    Failed,
+}
+
 /// A switch that stays on while any plugin holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tweak {
@@ -905,6 +915,20 @@ pub trait Platform: Sync {
     fn set_game_activity(&self, _shown: bool) -> Result<(), DiscordError> {
         Err(DiscordError::NotOnThisPlatform)
     }
+
+    /// Shows `activity` on the profile under `application`, through Discord's
+    /// own local rich presence endpoint. Desktop only.
+    fn show_activity(
+        &self,
+        _plugin: &str,
+        _application: u64,
+        _activity: &serde_json::Value,
+    ) -> Result<(), PresenceRefusal> {
+        Err(PresenceRefusal::NotOnThisPlatform)
+    }
+
+    /// Clears the activity `plugin` showed, if any.
+    fn clear_activity(&self, _plugin: &str) {}
 
     /// Turns the account's switch `key`, a dotted settings key like
     /// `status.show_current_game`, on or off through Discord's own user

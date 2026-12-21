@@ -23,7 +23,7 @@ use crate::banner;
 pub enum PermissionError {
     #[error(
         "@permissions: {0} is not one of gateway, rewrite, gateway-send, discord, discord-read, \
-       discord-write, http, messages, hooks, native"
+       discord-write, http, messages, hooks, native, presence"
     )]
     Unknown(String),
 }
@@ -52,6 +52,9 @@ pub enum Permission {
     /// `raven.native` and the plugin's own native library, which reaches
     /// anything. Granted only once the user accepts it (`crate::native`).
     Native,
+    /// Shows an activity of the plugin's choosing on the profile through
+    /// Discord's local rich presence endpoint.
+    Presence,
 }
 
 impl Permission {
@@ -67,6 +70,7 @@ impl Permission {
             Self::Messages => "Messages",
             Self::Hooks => "Hooks",
             Self::Native => "Native code",
+            Self::Presence => "Rich presence",
         }
     }
 
@@ -82,6 +86,7 @@ impl Permission {
             Self::Messages => "read and rewrite",
             Self::Hooks => "full access",
             Self::Native => "runs its own code, unchecked",
+            Self::Presence => "shows an activity on your profile",
         }
     }
 }
@@ -98,6 +103,7 @@ impl fmt::Display for Permission {
             Self::Messages => "messages",
             Self::Hooks => "hooks",
             Self::Native => "native",
+            Self::Presence => "presence",
         })
     }
 }
@@ -116,6 +122,7 @@ impl FromStr for Permission {
             "messages" => Ok(Self::Messages),
             "hooks" => Ok(Self::Hooks),
             "native" => Ok(Self::Native),
+            "presence" => Ok(Self::Presence),
             _ => Err(PermissionError::Unknown(name.to_owned())),
         }
     }

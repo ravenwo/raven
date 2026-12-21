@@ -53,6 +53,7 @@ enum Grant {
    Messages,
    Native,
    GatewaySend,
+   Presence,
 }
 
 impl Grant {
@@ -66,11 +67,12 @@ impl Grant {
          "messages" => Ok(Self::Messages),
          "native" => Ok(Self::Native),
          "gateway_send" => Ok(Self::GatewaySend),
+         "presence" => Ok(Self::Presence),
          _ => {
             Err(syn::Error::new(
                ident.span(),
                "not a grant: gateway, rewrite, discord_read, discord_write, http, messages, \
-                native, gateway_send",
+                native, gateway_send, presence",
             ))
          },
       }
@@ -86,6 +88,7 @@ impl Grant {
          Self::Messages => "with-messages",
          Self::Native => "with-native",
          Self::GatewaySend => "with-gateway-send",
+         Self::Presence => "with-presence",
       }
    }
 }
@@ -249,6 +252,7 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
    let write = has(|grant| matches!(grant, Grant::DiscordWrite));
    let messages = has(|grant| matches!(grant, Grant::Messages));
    let gateway_send = has(|grant| matches!(grant, Grant::GatewaySend));
+   let presence = has(|grant| matches!(grant, Grant::Presence));
 
    let handlers = quote!(exports::raven::plugin);
    let imports = quote!(raven::plugin);
@@ -996,6 +1000,9 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
    }
    if gateway_send {
       errors.push(quote!(#imports::gateway_send::SendError));
+   }
+   if presence {
+      errors.push(quote!(#imports::presence::PresenceError));
    }
    let require_http = has(|grant| matches!(grant, Grant::Http)).then(|| {
       quote!(#imports::http::require_grant();)

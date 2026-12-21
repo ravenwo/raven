@@ -1,7 +1,8 @@
 //! What each patch [`crate::prepare`] installed came to. A critical patch
 //! failing means Raven can't work on this Discord build (most likely Discord
 //! updated first), which [`crate::recovery`] offers to fix. A feature patch
-//! failing only turns that feature off.
+//! failing only turns that feature off. A feature patch that has nothing to
+//! do on this build is skipped, not failed.
 
 use std::sync::{
     Mutex, PoisonError,
@@ -23,6 +24,8 @@ pub struct Patch {
     pub kind: Kind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped: Option<&'static str>,
 }
 
 /// Every recorded patch, in install order. A later record of the same name
@@ -33,16 +36,29 @@ pub struct PatchHealth {
 }
 
 impl PatchHealth {
-    fn record(&mut self, name: &'static str, kind: Kind, outcome: Result<(), String>) {
-        let patch = Patch {
-            name,
-            kind,
-            error: outcome.err(),
-        };
-        match self.patches.iter_mut().find(|known| known.name == name) {
+    fn put(&mut self, patch: Patch) {
+        match self.patches.iter_mut().find(|known| known.name == patch.name) {
             Some(known) => *known = patch,
             None => self.patches.push(patch),
         }
+    }
+
+    fn record(&mut self, name: &'static str, kind: Kind, outcome: Result<(), String>) {
+        self.put(Patch {
+            name,
+            kind,
+            error: outcome.err(),
+            skipped: None,
+        });
+    }
+
+    fn skip(&mut self, name: &'static str, kind: Kind, reason: &'static str) {
+        self.put(Patch {
+            name,
+            kind,
+            error: None,
+            skipped: Some(reason),
+        });
     }
 
     fn failed(&self, kind: Kind) -> impl Iterator<Item = &Patch> {
@@ -59,6 +75,15 @@ impl PatchHealth {
     #[must_use]
     pub fn feature_failures(&self) -> Vec<Patch> {
         self.failed(Kind::Feature).cloned().collect()
+    }
+
+    #[must_use]
+    pub fn skipped(&self) -> Vec<Patch> {
+        self.patches
+            .iter()
+            .filter(|patch| patch.skipped.is_some())
+            .cloned()
+            .collect()
     }
 }
 
@@ -115,21 +140,45 @@ pub fn record(name: &'static str, kind: Kind, outcome: Result<(), String>) {
     health().record(name, kind, outcome);
 }
 
+/// What a feature patch's installer returns: `()` when it did what it could,
+/// or the reason it had nothing to do on this build.
+pub trait Installed {
+    fn skipped(self) -> Option<&'static str>;
+}
+
+impl Installed for () {
+    fn skipped(self) -> Option<&'static str> {
+        None
+    }
+}
+
+impl Installed for Option<&'static str> {
+    fn skipped(self) -> Option<&'static str> {
+        self
+    }
+}
+
 /// Runs a feature patch's installer and records it as failed when it logged
-/// a warning or error.
+/// a warning or error, skipped when it returns the reason it had nothing to
+/// do on this build, and ok otherwise.
 // ponytail: counts this thread's warnings, so an installer that warns about a
-// harmless fallback reads as failed and one that fails silently reads as ok.
-// Have installers return their outcome when that matters.
-pub fn feature(name: &'static str, install: impl FnOnce()) {
+// harmless fallback reads as failed and one that fails silently reads as ok,
+// unless it returns the reason it was skipped.
+pub fn feature<R: Installed>(name: &'static str, install: impl FnOnce() -> R) {
     let before = raven_runtime::console::problems();
-    install();
+    let skipped = install().skipped();
     let logged = raven_runtime::console::problems().wrapping_sub(before);
-    let outcome = if logged == 0 {
-        Ok(())
+    if logged != 0 {
+        record(
+            name,
+            Kind::Feature,
+            Err(format!("{logged} warning(s) while installing, see the log")),
+        );
+    } else if let Some(reason) = skipped {
+        health().skip(name, Kind::Feature, reason);
     } else {
-        Err(format!("{logged} warning(s) while installing, see the log"))
-    };
-    record(name, Kind::Feature, outcome);
+        record(name, Kind::Feature, Ok(()));
+    }
 }
 
 #[must_use]
@@ -137,7 +186,7 @@ pub fn snapshot() -> PatchHealth {
     health().clone()
 }
 
-/// Logs one line naming what failed, once [`crate::prepare`] is done.
+/// Logs one line naming what failed or was skipped, once [`crate::prepare`] is done.
 pub fn log_summary() {
     let health = snapshot();
     let names = |patches: Vec<Patch>| {
@@ -148,13 +197,36 @@ pub fn log_summary() {
             .join(", ")
     };
     let (critical, feature) = (health.critical_failures(), health.feature_failures());
+    let skipped = health.skipped();
+    let skipped_names = || {
+        skipped
+            .iter()
+            .map(|patch| format!("{} ({})", patch.name, patch.skipped.unwrap_or_default()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     if critical.is_empty() && feature.is_empty() {
-        log::info!("patch health: all {} patches ok", health.patches.len());
-    } else {
+        if skipped.is_empty() {
+            log::info!("patch health: all {} patches ok", health.patches.len());
+        } else {
+            let ok = health.patches.len().saturating_sub(skipped.len());
+            log::info!(
+                "patch health: {ok} patches ok, skipped [{}]",
+                skipped_names()
+            );
+        }
+    } else if skipped.is_empty() {
         log::warn!(
             "patch health: critical failed [{}], features failed [{}]",
             names(critical),
             names(feature)
+        );
+    } else {
+        log::warn!(
+            "patch health: critical failed [{}], features failed [{}], skipped [{}]",
+            names(critical),
+            names(feature),
+            skipped_names()
         );
     }
 }
@@ -186,5 +258,19 @@ mod tests {
         );
         assert_eq!(health.patches.len(), 1);
         assert_eq!(health.critical_failures().len(), 1);
+    }
+
+    #[test]
+    fn a_skipped_patch_is_not_a_failure() {
+        let mut health = PatchHealth::default();
+        health.record("gateway", Kind::Critical, Ok(()));
+        health.skip("ready", Kind::Feature, "session parses READY itself");
+        assert!(health.critical_failures().is_empty());
+        assert!(health.feature_failures().is_empty());
+        let skipped = health.skipped();
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(skipped[0].name, "ready");
+        assert_eq!(skipped[0].skipped, Some("session parses READY itself"));
+        assert!(skipped[0].error.is_none());
     }
 }

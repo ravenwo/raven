@@ -205,6 +205,13 @@ pub struct Fill {
     pub size: usize,
 }
 
+/// A write through a register to memory outside the frame: `[base + offset]`.
+pub struct Write {
+    pub base: Option<Val>,
+    pub offset: i64,
+    pub size: usize,
+}
+
 #[derive(Default)]
 pub struct Flow {
     pub calls: Vec<Call>,
@@ -212,6 +219,7 @@ pub struct Flow {
     pub compares: Vec<Compare>,
     pub stores: Vec<Store>,
     pub fills: Vec<Fill>,
+    pub writes: Vec<Write>,
 }
 
 #[derive(Default)]
@@ -502,6 +510,17 @@ impl Body {
                         Mnemonic::Or => u64::MAX,
                         _ => imm,
                     },
+                    size,
+                });
+            }
+            if insn.op0_kind() == OpKind::Memory
+                && slot.is_none()
+                && insn.memory_index() == Register::None
+                && !matches!(mnemonic, Mnemonic::Cmp | Mnemonic::Test | Mnemonic::Push | Mnemonic::Pop)
+            {
+                flow.writes.push(Write {
+                    base: state.regs.get(&insn.memory_base().full_register()).copied(),
+                    offset: insn.memory_displacement64().cast_signed(),
                     size,
                 });
             }

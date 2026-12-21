@@ -118,6 +118,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "discord-rpc"
+version = "0.1.0"
+dependencies = [
+ "raven-sdk",
+]
+
+[[package]]
 name = "double-click-voice-channel"
 version = "0.1.0"
 dependencies = [

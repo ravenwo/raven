@@ -12,6 +12,7 @@ members  = [
   "copy-user-urls",
   "ctrl-enter-send",
   "dearrow",
+  "discord-rpc",
   "disable-call-idle",
   "double-click-voice-channel",
   "emoji-spam",

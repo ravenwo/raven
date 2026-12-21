@@ -91,6 +91,7 @@ mod recovery;
 mod redraw;
 #[cfg(windows)]
 mod restart;
+mod rich_presence;
 mod roles;
 mod rows;
 mod selectable;
@@ -851,6 +852,19 @@ impl Platform for Desktop {
 
     fn set_game_activity(&self, shown: bool) -> Result<(), DiscordError> {
         user_settings::set_switch(user_settings::GAME_ACTIVITY, shown)
+    }
+
+    fn show_activity(
+        &self,
+        plugin: &str,
+        application: u64,
+        activity: &serde_json::Value,
+    ) -> Result<(), raven_runtime::PresenceRefusal> {
+        rich_presence::show(plugin, application, activity)
+    }
+
+    fn clear_activity(&self, plugin: &str) {
+        rich_presence::clear(plugin);
     }
 
     fn set_account_switch(&self, key: &str, on: bool) -> Result<(), DiscordError> {

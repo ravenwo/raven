@@ -1873,12 +1873,13 @@ fn element_size(ix: &Index<'_>, abi: Abi, push: usize) -> Found<usize> {
         .ok_or_else(|| "component element size is unknown".to_owned())
 }
 
-/// The one callee of `attachment` called exactly twice by it and its callees,
-/// making the favorite's two Strings: both from `attachment` up to build
-/// 2383, the source through a media proxy helper that falls back to the
-/// constructor on 2498. Linux and macOS builds put unwind cleanup after the
-/// return, so only calls before it count. 101557 inlines the constructor, so
-/// the two twice-called callees are its allocation and copy.
+/// The constructor building the favorite's two Strings: both from
+/// `attachment` up to build 2383, the source through a media proxy helper
+/// that falls back to the constructor on 2498. Linux and macOS builds put
+/// unwind cleanup after the return, so only calls before it count. 101557
+/// and 2.0.101989 inline the constructor, so the two twice-called callees
+/// are its allocation and copy, and a standalone constructor using them is
+/// the fallback.
 fn string_constructor(ix: &Index<'_>, attachment: Func<'_>) -> Found<usize> {
     let direct = returning_calls(attachment);
     let calls = direct
@@ -1900,7 +1901,14 @@ fn string_constructor(ix: &Index<'_>, attachment: Func<'_>) -> Found<usize> {
     }
     twice
         .iter()
-        .find_map(|&alloc| inlined_string_constructor(ix, abi, alloc))
+        .find_map(|&alloc| {
+            let copy = match twice[..] {
+                [first, second] if first == alloc => Some(second),
+                [first, second] if second == alloc => Some(first),
+                _ => None,
+            };
+            inlined_string_constructor(ix, abi, alloc, copy)
+        })
         .ok_or_else(|| {
             format!(
                 "twice-called String constructor matched {} times",
@@ -1922,7 +1930,18 @@ fn copies_slice(ix: &Index<'_>, abi: Abi, func: usize) -> bool {
 /// The lowest of the small `(out, ptr, len) -> out` functions that allocate
 /// `len` bytes with `alloc` and copy `ptr` into them, the constructor most
 /// callers inline.
-fn inlined_string_constructor(ix: &Index<'_>, abi: Abi, alloc: usize) -> Option<usize> {
+///
+/// 2.0.101989 also has functions that allocate `len` bytes and copy `ptr`
+/// into a larger record or a repeated byte, so the strict pass requires a
+/// function to touch only its three arguments, to leave its output argument
+/// unread and constant-free (an `Option<String>` writes `-1` for `None`),
+/// and to copy through `copy`, the helper the inlined constructor calls.
+fn inlined_string_constructor(
+    ix: &Index<'_>,
+    abi: Abi,
+    alloc: usize,
+    copy: Option<usize>,
+) -> Option<usize> {
     let mut found = ix
         .call_sites(alloc)
         .into_iter()
@@ -1932,15 +1951,101 @@ fn inlined_string_constructor(ix: &Index<'_>, abi: Abi, alloc: usize) -> Option<
         .collect::<Vec<_>>();
     found.sort_unstable();
     found.dedup();
-    found.into_iter().find(|&start| {
-        copies_slice(ix, abi, start)
-            && Body::at(ix, abi, start).is_some_and(|body| {
-                body.flow(ix)
-                    .calls
-                    .iter()
-                    .any(|call| call.target == Some(alloc) && call.int(1) == Some(Val::Arg(2)))
-            })
-    })
+    let passes = |start: usize, strict: bool| {
+        let Some(body) = Body::at(ix, abi, start) else {
+            return false;
+        };
+        let flow = body.flow(ix);
+        let allocates = flow.calls.iter().any(|call| {
+            call.target == Some(alloc) && call.int(1) == Some(Val::Arg(2))
+        });
+        let copies = flow.calls.iter().any(|call| {
+            call.int(1) == Some(Val::Arg(1))
+                && call.int(2) == Some(Val::Arg(2))
+                && (!strict || copy.is_some_and(|helper| call.target == Some(helper)))
+        });
+        allocates
+            && copies
+            && (!strict || (takes_three_args(abi, &flow) && writes_out_only(&flow)))
+    };
+    found
+        .iter()
+        .copied()
+        .find(|&start| passes(start, true))
+        .or_else(|| found.iter().copied().find(|&start| passes(start, false)))
+}
+
+/// Whether `flow` names only the three `(out, ptr, len)` arguments, as a
+/// `String::from(&str)` constructor does. 2.0.101989's `0x122b50` also
+/// allocates `len` bytes and copies `ptr`, but reads its own struct
+/// argument and a stack output.
+fn takes_three_args(abi: Abi, flow: &Flow) -> bool {
+    let named = |value: &Val| match *value {
+        Val::Arg(n) | Val::Field(n, _) | Val::FieldAddr(n, _) | Val::Inner(n, _, _) => n < 3,
+        Val::Frame(_) | Val::Addr(_) | Val::Imm(_) | Val::Ret(_) => true,
+    };
+    // Only the register arguments: the flow also names stack slots the call
+    // did not pass, which alias the function's own stack arguments.
+    let registers = abi.regs().len();
+    let calls = flow.calls.iter().all(|call| {
+        call.ints().iter().take(registers).flatten().all(named)
+            && call.floats().iter().take(registers).flatten().all(named)
+    });
+    let fills = flow.fills.iter().all(|fill| named(&fill.value));
+    let stores = flow
+        .stores
+        .iter()
+        .filter_map(|store| store.base.as_ref())
+        .all(named);
+    let compares = flow
+        .compares
+        .iter()
+        .filter_map(|compare| compare.value.as_ref())
+        .all(named);
+    let copies = flow.copies.iter().all(|copy| {
+        copy.src.as_ref().is_none_or(named) && copy.len.as_ref().is_none_or(named)
+    });
+    calls && fills && stores && compares && copies
+}
+
+/// Whether `flow` writes only a `String`'s three words into its output
+/// argument, without reading it or storing a constant into it. Builders that
+/// fill a larger record (such as 2.0.101989's `0x149208`), an
+/// `Option<String>` (which writes `-1` for `None`, as `0x2f2971`), or return
+/// another field of the object holding the output (as `0x338de63` does) fail.
+fn writes_out_only(flow: &Flow) -> bool {
+    let reads = |value: &Val| {
+        matches!(
+            *value,
+            Val::Field(0, _) | Val::FieldAddr(0, _) | Val::Inner(0, _, _)
+        )
+    };
+    let calls = flow
+        .calls
+        .iter()
+        .all(|call| call.ints().iter().flatten().all(|value| !reads(value)));
+    let fills = flow.fills.iter().all(|fill| !reads(&fill.value));
+    let compares = flow
+        .compares
+        .iter()
+        .filter_map(|compare| compare.value.as_ref())
+        .all(|value| !reads(value));
+    let constant = flow
+        .stores
+        .iter()
+        .any(|store| matches!(store.base, Some(Val::Arg(0) | Val::FieldAddr(0, _))));
+    let writes = flow
+        .writes
+        .iter()
+        .filter(|write| write.base == Some(Val::Arg(0)))
+        .collect::<Vec<_>>();
+    let string = [0, 8, 16]
+        .iter()
+        .all(|&offset| writes.iter().any(|write| write.offset == offset));
+    let contained = writes
+        .iter()
+        .all(|write| (0..=16).contains(&write.offset) && write.size <= 8);
+    calls && fills && compares && !constant && string && contained
 }
 
 /// The media `Vec`'s stride: an `imul reg, reg, size` in a small callee of the

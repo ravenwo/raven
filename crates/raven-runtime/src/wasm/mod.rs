@@ -24,6 +24,7 @@ pub mod imports;
 pub mod json;
 pub mod pages;
 pub mod picks;
+mod presence;
 pub mod regex;
 pub mod session;
 pub mod tabs;
@@ -116,7 +117,7 @@ impl Manifest {
 }
 
 /// One interface a plugin may import, and the grant that allows it.
-const GRANTED: [(&str, Option<Permission>); 23] = [
+const GRANTED: [(&str, Option<Permission>); 24] = [
     ("types", None),
     ("entities", None),
     ("host", None),
@@ -138,6 +139,7 @@ const GRANTED: [(&str, Option<Permission>); 23] = [
     ("messages", Some(Permission::Messages)),
     ("native", Some(Permission::Native)),
     ("gateway-send", Some(Permission::GatewaySend)),
+    ("presence", Some(Permission::Presence)),
     ("lifecycle", None),
     ("settings-handler", None),
 ];
@@ -1054,6 +1056,7 @@ impl Host {
         // The new session loads its native libraries again, whose `init` runs
         // on the same image and expects the old hooks gone.
         crate::native::unload(name);
+        presence::plugin_stopped(name);
         self.restart(&plugin, token);
     }
 
@@ -1172,6 +1175,7 @@ impl Plugin {
             session.close();
         }
         crate::native::unload(&self.shared.name);
+        presence::plugin_stopped(&self.shared.name);
     }
 
     /// Marks a start under `token` failed, unless something overtook it.
@@ -1197,6 +1201,7 @@ impl Plugin {
             session.close();
         }
         crate::native::unload(&self.shared.name);
+        presence::plugin_stopped(&self.shared.name);
     }
 
     /// Restarts after a backoff when `session`, which trapped, still runs the
@@ -1226,6 +1231,7 @@ impl Plugin {
                 session.close();
             }
             crate::native::unload(name);
+            presence::plugin_stopped(name);
             return;
         };
         log::error!("[{name}] trapped, restarting in {wait:?}: {err:#}");
@@ -1236,6 +1242,7 @@ impl Plugin {
             session.close();
         }
         crate::native::unload(name);
+        presence::plugin_stopped(name);
         let (Some(exec), Some(host)) = (session::exec(), host()) else {
             return;
         };

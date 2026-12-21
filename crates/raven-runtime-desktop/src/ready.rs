@@ -84,8 +84,12 @@ struct Rewrite {
 
 /// Hooks the session's READY handler and the frame text accessor it reads
 /// READY through from [`crate::prepare`], once the registry is read and before
-/// Discord's threads run.
-pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
+/// Discord's threads run. Returns the reason READY hooks stayed off when the
+/// build's session parses READY itself.
+pub fn install(
+    image: &Image<'static>,
+    ix: &crate::located::LazyIndex<'_>,
+) -> Option<&'static str> {
     install_supplemental(image, ix);
     let found = crate::located::get("ready::ready_source", || {
         let handler = gateway::original_handler("READY").ok_or("no READY handler")?;
@@ -99,11 +103,11 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
         Ok(Some(source)) => source,
         Ok(None) => {
             log::info!("ready: session parses READY itself, READY hooks stay off");
-            return;
+            return Some("session parses READY itself");
         }
         Err(err) => {
             log::warn!("ready: {err}, READY hooks stay off");
-            return;
+            return None;
         }
     };
     // SAFETY: runs before Discord's threads, and the detour has the accessor's
@@ -116,7 +120,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             "ready",
         )
     }) else {
-        return;
+        return None;
     };
     let _ = SOURCE.set(original);
     // SAFETY: as above, for the handler's ABI with its return slot first, and
@@ -136,6 +140,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             source.text
         );
     }
+    None
 }
 
 /// The JSON standing in for the frame text at `ptr`, if it was rewritten.
