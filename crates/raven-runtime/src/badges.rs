@@ -1,4 +1,8 @@
 //! Remote dynamic badge assignment synchronization and local cache.
+//!
+//! Assigned badges are injected into `GET /users/{id}/profile` (the badge row
+//! on a profile) and `GET /users/{id}/badges` (the Badge Directory, and the
+//! "Your badges" window, which asks for `/users/@me/badges`).
 
 use std::{
     collections::HashMap,
@@ -73,12 +77,14 @@ impl BadgeKind {
         }
     }
 
+    /// The text the Badge Directory shows as the badge's description: what
+    /// the badge is given for.
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
-            Self::Founder => "Creator of Raven Client",
-            Self::Staff => "Raven Client Staff",
-            Self::Supporter => "Raven Client Supporter",
+            Self::Founder => "This badge is given to the people that take care of Raven.",
+            Self::Staff => "This badge is given to the people that help run Raven.",
+            Self::Supporter => "This badge is given to the people that support Raven.",
         }
     }
 
@@ -105,6 +111,10 @@ impl BadgeKind {
 struct RemoteBadgeEntry {
     user_id: String,
     badge_id: String,
+    /// When this user got the badge, an ISO 8601 date or date-time. Without
+    /// it the badge list's `updated_at` stands in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    obtained_at: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -115,7 +125,15 @@ struct RemoteBadgeConfig {
     badges: Vec<RemoteBadgeEntry>,
 }
 
-type AssignmentMap = HashMap<String, Vec<BadgeKind>>;
+/// One badge a user holds, with the date the Badge Directory shows as
+/// "Unlocked <date>".
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Assignment {
+    kind: BadgeKind,
+    obtained_at: Option<String>,
+}
+
+type AssignmentMap = HashMap<String, Vec<Assignment>>;
 
 static CACHE: LazyLock<RwLock<AssignmentMap>> = LazyLock::new(|| RwLock::new(HashMap::new()));
 static SYNC_STARTED: AtomicBool = AtomicBool::new(false);
@@ -127,12 +145,32 @@ fn valid_snowflake(id: &str) -> bool {
         && id.parse::<u64>().is_ok_and(|n| n > 0)
 }
 
+/// Whether `value` looks like an ISO 8601 date or date-time, the form
+/// Discord's badge directory reads as "Unlocked <date>".
+fn valid_obtained_at(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    (10..=40).contains(&bytes.len())
+        && bytes[..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[7] == b'-'
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+}
+
+fn clean_obtained_at(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| valid_obtained_at(value))
+        .map(str::to_owned)
+}
+
 fn parse_assignments(bytes: &[u8]) -> Result<AssignmentMap, String> {
     let config: RemoteBadgeConfig =
         serde_json::from_slice(bytes).map_err(|err| format!("invalid remote badge JSON: {err}"))?;
     if config.version != 1 {
         return Err(format!("unsupported remote badge config version {}", config.version));
     }
+    let fallback = clean_obtained_at(config.updated_at.as_deref());
     let mut map: AssignmentMap = HashMap::new();
     for entry in config.badges {
         let user_id = entry.user_id.trim();
@@ -142,9 +180,11 @@ fn parse_assignments(bytes: &[u8]) -> Result<AssignmentMap, String> {
         let Some(kind) = BadgeKind::parse(&entry.badge_id) else {
             continue;
         };
+        let obtained_at =
+            clean_obtained_at(entry.obtained_at.as_deref()).or_else(|| fallback.clone());
         let list = map.entry(user_id.to_owned()).or_default();
-        if !list.contains(&kind) {
-            list.push(kind);
+        if !list.iter().any(|badge| badge.kind == kind) {
+            list.push(Assignment { kind, obtained_at });
         }
     }
     Ok(map)
@@ -208,8 +248,7 @@ fn sync_once(url: &str, cache_path: &Path) {
     }
 }
 
-#[must_use]
-pub fn for_user(user_id: &str) -> Vec<BadgeKind> {
+fn assignments_for(user_id: &str) -> Vec<Assignment> {
     CACHE
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -218,104 +257,174 @@ pub fn for_user(user_id: &str) -> Vec<BadgeKind> {
         .unwrap_or_default()
 }
 
-fn parse_user_route(bare_path: &str) -> Option<(&str, bool)> {
+#[must_use]
+pub fn for_user(user_id: &str) -> Vec<BadgeKind> {
+    assignments_for(user_id)
+        .into_iter()
+        .map(|badge| badge.kind)
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RouteKind {
+    Profile,
+    Badges,
+}
+
+fn parse_user_route(bare_path: &str) -> Option<(&str, RouteKind)> {
     if bare_path == "/users/@me/profile" {
-        return Some(("@me", true));
+        return Some(("@me", RouteKind::Profile));
+    }
+    if bare_path == "/users/@me/badges" {
+        return Some(("@me", RouteKind::Badges));
     }
     let rest = bare_path.strip_prefix("/users/")?;
     if let Some(id) = rest.strip_suffix("/profile")
         && valid_snowflake(id)
     {
-        return Some((id, true));
+        return Some((id, RouteKind::Profile));
     }
     if let Some(id) = rest.strip_suffix("/badges")
         && valid_snowflake(id)
     {
-        return Some((id, false));
+        return Some((id, RouteKind::Badges));
     }
     None
 }
 
-#[must_use]
-pub fn should_intercept_response(method: &str, bare_path: &str) -> bool {
+/// The account in front, the same account whose session sent an `@me`
+/// request.
+fn own_user() -> Option<String> {
+    crate::account::current_user().map(|id| id.to_string())
+}
+
+/// The user a route names, with `own` standing in for `@me`.
+fn resolve_user<'a>(target: &'a str, own: Option<&'a str>) -> Option<&'a str> {
+    if target == "@me" { own } else { Some(target) }
+}
+
+/// [`should_intercept_response`] with the account in front given, so the
+/// `@me` routes can be checked without runtime state.
+fn should_intercept(method: &str, bare_path: &str, own: Option<&str>) -> bool {
     if !method.eq_ignore_ascii_case("GET") {
         return false;
     }
-    let Some((target, _)) = parse_user_route(bare_path) else {
+    let Some((target, kind)) = parse_user_route(bare_path) else {
         return false;
     };
-    if target == "@me" {
-        return !CACHE
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty();
-    }
-    CACHE
+    let user_id = match (target, kind) {
+        // The profile response names its user, so any assignment is enough.
+        ("@me", RouteKind::Profile) => None,
+        _ => match resolve_user(target, own) {
+            Some(user_id) => Some(user_id),
+            None => return false,
+        },
+    };
+    let cache = CACHE
         .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains_key(target)
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if cache.is_empty() {
+        return false;
+    }
+    user_id.is_none_or(|user_id| cache.contains_key(user_id))
+}
+
+#[must_use]
+pub fn should_intercept_response(method: &str, bare_path: &str) -> bool {
+    let own = match parse_user_route(bare_path) {
+        Some(("@me", RouteKind::Badges)) => own_user(),
+        _ => None,
+    };
+    should_intercept(method, bare_path, own.as_deref())
+}
+
+/// [`inject_into_response`] with the account in front given, so the `@me`
+/// routes can be checked without runtime state.
+fn inject_response(
+    bare_path: &str,
+    status: i32,
+    body: Vec<u8>,
+    own: Option<&str>,
+) -> (i32, Vec<u8>) {
+    let Some((target, kind)) = parse_user_route(bare_path) else {
+        return (status, body);
+    };
+    match kind {
+        RouteKind::Profile => inject_profile(target, status, body),
+        RouteKind::Badges => match resolve_user(target, own) {
+            Some(user_id) => inject_badges(user_id, status, body),
+            None => (status, body),
+        },
+    }
 }
 
 #[must_use]
 pub fn inject_into_response(bare_path: &str, status: i32, body: Vec<u8>) -> (i32, Vec<u8>) {
-    let Some((target, is_profile)) = parse_user_route(bare_path) else {
+    let own = match parse_user_route(bare_path) {
+        Some(("@me", RouteKind::Badges)) => own_user(),
+        _ => None,
+    };
+    inject_response(bare_path, status, body, own.as_deref())
+}
+
+fn inject_profile(target: &str, status: i32, body: Vec<u8>) -> (i32, Vec<u8>) {
+    if !(200..300).contains(&status) {
+        return (status, body);
+    }
+    let Ok(mut data) = serde_json::from_slice::<serde_json::Value>(&body) else {
         return (status, body);
     };
-
-    if is_profile {
-        if !(200..300).contains(&status) {
-            return (status, body);
-        }
-        let Ok(mut data) = serde_json::from_slice::<serde_json::Value>(&body) else {
-            return (status, body);
-        };
-        let resolved_id = if target == "@me" {
-            data.get("user")
-                .and_then(|user| user.get("id"))
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned)
-        } else {
-            Some(target.to_owned())
-        };
-        let Some(user_id) = resolved_id else {
-            return (status, body);
-        };
-        let assigned = for_user(&user_id);
-        if assigned.is_empty() {
-            return (status, body);
-        }
-        let Some(obj) = data.as_object_mut() else {
-            return (status, body);
-        };
-        let mut next: Vec<serde_json::Value> = assigned
-            .iter()
-            .map(|kind| {
-                serde_json::json!({
-                    "id": kind.profile_id(),
-                    "description": kind.title(),
-                    "icon": kind.icon_name(),
-                    "simple_icon_url": kind.icon_url(),
-                })
-            })
-            .collect();
-        if let Some(existing) = obj.get("badges").and_then(serde_json::Value::as_array) {
-            next.extend(
-                existing
-                    .iter()
-                    .filter(|entry| {
-                        let existing_id = entry.get("id").and_then(serde_json::Value::as_str);
-                        !assigned
-                            .iter()
-                            .any(|kind| Some(kind.profile_id()) == existing_id)
-                    })
-                    .cloned(),
-            );
-        }
-        obj.insert("badges".to_owned(), serde_json::Value::Array(next));
-        return serde_json::to_vec(&data).map_or((status, body), |bytes| (status, bytes));
+    let resolved_id = if target == "@me" {
+        data.get("user")
+            .and_then(|user| user.get("id"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    } else {
+        Some(target.to_owned())
+    };
+    let Some(user_id) = resolved_id else {
+        return (status, body);
+    };
+    let assigned = for_user(&user_id);
+    if assigned.is_empty() {
+        return (status, body);
     }
+    let Some(obj) = data.as_object_mut() else {
+        return (status, body);
+    };
+    let mut next: Vec<serde_json::Value> = assigned
+        .iter()
+        .map(|kind| {
+            serde_json::json!({
+                "id": kind.profile_id(),
+                "description": kind.title(),
+                "icon": kind.icon_name(),
+                "simple_icon_url": kind.icon_url(),
+            })
+        })
+        .collect();
+    if let Some(existing) = obj.get("badges").and_then(serde_json::Value::as_array) {
+        next.extend(
+            existing
+                .iter()
+                .filter(|entry| {
+                    let existing_id = entry.get("id").and_then(serde_json::Value::as_str);
+                    !assigned
+                        .iter()
+                        .any(|kind| Some(kind.profile_id()) == existing_id)
+                })
+                .cloned(),
+        );
+    }
+    obj.insert("badges".to_owned(), serde_json::Value::Array(next));
+    serde_json::to_vec(&data).map_or((status, body), |bytes| (status, bytes))
+}
 
-    let assigned = for_user(target);
+/// Injects the user's Raven badges into the Badge Directory response: the
+/// badge's name, its description (what the badge is given for), and the date
+/// it was unlocked, with the Raven label beside it.
+fn inject_badges(user_id: &str, status: i32, body: Vec<u8>) -> (i32, Vec<u8>) {
+    let assigned = assignments_for(user_id);
     if assigned.is_empty() || (status != 404 && !(200..300).contains(&status)) {
         return (status, body);
     }
@@ -332,8 +441,9 @@ pub fn inject_into_response(bare_path: &str, status: i32, body: Vec<u8>) -> (i32
     };
     let mut next: Vec<serde_json::Value> = assigned
         .iter()
-        .map(|kind| {
-            serde_json::json!({
+        .map(|badge| {
+            let kind = badge.kind;
+            let mut entry = serde_json::json!({
                 "badge_id": kind.directory_id(),
                 "name": kind.title(),
                 "description": kind.description(),
@@ -345,7 +455,12 @@ pub fn inject_into_response(bare_path: &str, status: i32, body: Vec<u8>) -> (i32
                 "owned": true,
                 "hidden": false,
                 "info_label": "Raven",
-            })
+                "tiers": [],
+            });
+            if let Some(obtained_at) = &badge.obtained_at {
+                entry["obtained_at"] = serde_json::Value::String(obtained_at.clone());
+            }
+            entry
         })
         .collect();
     if let Some(existing) = obj.get("badges").and_then(serde_json::Value::as_array) {
@@ -356,7 +471,7 @@ pub fn inject_into_response(bare_path: &str, status: i32, body: Vec<u8>) -> (i32
                     let existing_id = entry.get("badge_id").and_then(serde_json::Value::as_u64);
                     !assigned
                         .iter()
-                        .any(|kind| Some(kind.directory_id()) == existing_id)
+                        .any(|badge| Some(badge.kind.directory_id()) == existing_id)
                 })
                 .cloned(),
         );
@@ -388,9 +503,10 @@ mod tests {
             ]
         }"#;
         let parsed = parse_assignments(raw).expect("valid config should parse");
+        let list = parsed.get("123456789012345678").unwrap();
         assert_eq!(
-            parsed.get("123456789012345678"),
-            Some(&vec![BadgeKind::Founder, BadgeKind::Staff])
+            list.iter().map(|badge| badge.kind).collect::<Vec<_>>(),
+            vec![BadgeKind::Founder, BadgeKind::Staff]
         );
         assert!(!parsed.contains_key("not-an-id"));
         assert!(!parsed.contains_key("987654321098765432"));
@@ -427,5 +543,136 @@ mod tests {
         let v2 = br#"{"version":1,"badges":[]}"#;
         apply_map(parse_assignments(v2).unwrap());
         assert!(!should_intercept_response("GET", "/users/123456789012345678/profile"));
+    }
+
+    #[test]
+    fn parses_obtained_dates_with_updated_at_as_fallback() {
+        let raw = br#"{
+            "version": 1,
+            "updated_at": "2026-12-20T00:00:00Z",
+            "badges": [
+                {"user_id": "123456789012345678", "badge_id": "founder", "obtained_at": "2026-12-19T08:30:00Z"},
+                {"user_id": "123456789012345678", "badge_id": "staff"},
+                {"user_id": "123456789012345678", "badge_id": "supporter", "obtained_at": "last week"}
+            ]
+        }"#;
+        let parsed = parse_assignments(raw).expect("valid config should parse");
+        let list = parsed.get("123456789012345678").unwrap();
+        assert_eq!(list[0].obtained_at.as_deref(), Some("2026-12-19T08:30:00Z"));
+        assert_eq!(list[1].obtained_at.as_deref(), Some("2026-12-20T00:00:00Z"));
+        assert_eq!(list[2].obtained_at.as_deref(), Some("2026-12-20T00:00:00Z"));
+
+        let bare = br#"{"version":1,"badges":[{"user_id":"123456789012345678","badge_id":"staff"}]}"#;
+        let parsed = parse_assignments(bare).unwrap();
+        assert_eq!(parsed.get("123456789012345678").unwrap()[0].obtained_at, None);
+    }
+
+    #[test]
+    fn own_badges_window_gets_the_injected_entries() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let raw = br#"{"version":1,"badges":[{"user_id":"123456789012345678","badge_id":"founder","obtained_at":"2026-12-19T08:30:00Z"}]}"#;
+        apply_map(parse_assignments(raw).unwrap());
+
+        assert!(should_intercept(
+            "GET",
+            "/users/@me/badges",
+            Some("123456789012345678")
+        ));
+        assert!(!should_intercept(
+            "GET",
+            "/users/@me/badges",
+            Some("999999999999999999")
+        ));
+        assert!(!should_intercept("GET", "/users/@me/badges", None));
+        assert!(!should_intercept(
+            "POST",
+            "/users/@me/badges",
+            Some("123456789012345678")
+        ));
+
+        let (status, out) = inject_response(
+            "/users/@me/badges",
+            404,
+            Vec::new(),
+            Some("123456789012345678"),
+        );
+        assert_eq!(status, 200);
+        let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let badges = json["badges"].as_array().unwrap();
+        assert_eq!(badges.len(), 1);
+        assert_eq!(badges[0]["name"], "Raven Founder");
+        assert_eq!(
+            badges[0]["description"],
+            "This badge is given to the people that take care of Raven."
+        );
+        assert_eq!(badges[0]["obtained_at"], "2026-12-19T08:30:00Z");
+
+        // Another account's window does not get this user's badges.
+        let (status, out) = inject_response(
+            "/users/@me/badges",
+            404,
+            Vec::new(),
+            Some("999999999999999999"),
+        );
+        assert_eq!(status, 404);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn parses_own_badge_directory_route() {
+        assert_eq!(parse_user_route("/users/@me/profile"), Some(("@me", RouteKind::Profile)));
+        assert_eq!(parse_user_route("/users/@me/badges"), Some(("@me", RouteKind::Badges)));
+        assert_eq!(
+            parse_user_route("/users/123456789012345678/badges"),
+            Some(("123456789012345678", RouteKind::Badges))
+        );
+        assert_eq!(parse_user_route("/users/@me/relationships"), None);
+        assert_eq!(parse_user_route("/users/@me/badges/settings"), None);
+    }
+
+    #[test]
+    fn injects_directory_badges_with_description_and_unlocked_date() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let raw = br#"{
+            "version": 1,
+            "updated_at": "2026-12-20T00:00:00Z",
+            "badges": [
+                {"user_id": "123456789012345678", "badge_id": "founder", "obtained_at": "2026-12-19T08:30:00Z"},
+                {"user_id": "123456789012345678", "badge_id": "supporter"}
+            ]
+        }"#;
+        apply_map(parse_assignments(raw).unwrap());
+
+        let (status, out) = inject_into_response("/users/123456789012345678/badges", 404, Vec::new());
+        assert_eq!(status, 200);
+        let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let badges = json["badges"].as_array().unwrap();
+        assert_eq!(badges.len(), 2);
+        assert_eq!(badges[0]["badge_id"], 900_001);
+        assert_eq!(badges[0]["name"], "Raven Founder");
+        assert_eq!(
+            badges[0]["description"],
+            "This badge is given to the people that take care of Raven."
+        );
+        assert_eq!(badges[0]["obtained_at"], "2026-12-19T08:30:00Z");
+        assert_eq!(badges[0]["info_label"], "Raven");
+        assert_eq!(badges[0]["tiers"], serde_json::json!([]));
+        assert_eq!(badges[0]["owned"], true);
+        assert_eq!(badges[1]["badge_id"], 900_003);
+        assert_eq!(
+            badges[1]["description"],
+            "This badge is given to the people that support Raven."
+        );
+        assert_eq!(badges[1]["obtained_at"], "2026-12-20T00:00:00Z");
+
+        // A 200 keeps Discord's own badges and replaces a Raven badge already there.
+        let body = br#"{"badges":[{"badge_id":900001,"name":"Old"},{"badge_id":7,"name":"Discord"}]}"#.to_vec();
+        let (status, out) = inject_into_response("/users/123456789012345678/badges", 200, body);
+        assert_eq!(status, 200);
+        let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        let badges = json["badges"].as_array().unwrap();
+        assert_eq!(badges.len(), 3);
+        assert_eq!(badges[0]["badge_id"], 900_001);
+        assert_eq!(badges[2]["badge_id"], 7);
     }
 }
