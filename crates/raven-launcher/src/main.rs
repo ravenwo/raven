@@ -182,13 +182,24 @@ fn uninstall_from_installer() -> Result<String, String> {
 // The binary target decides the role, not the file name. Browsers save a
 // second download as "RavenInstaller (1).exe"; a renamed copy must still open
 // the installer window.
+#[cfg(feature = "installer")]
+fn is_installer_binary(bin_name: &str) -> bool {
+    bin_name == "RavenInstaller"
+}
+
+#[cfg(feature = "installer")]
 fn is_installer_process() -> bool {
-    env!("CARGO_BIN_NAME").eq_ignore_ascii_case("RavenInstaller")
+    is_installer_binary(env!("CARGO_BIN_NAME"))
+}
+
+#[cfg(feature = "bootstrap")]
+fn is_bootstrap_binary(bin_name: &str) -> bool {
+    bin_name == "RavenBootstrap"
 }
 
 #[cfg(feature = "bootstrap")]
 fn is_bootstrap_process() -> bool {
-    env!("CARGO_BIN_NAME").eq_ignore_ascii_case("RavenBootstrap")
+    is_bootstrap_binary(env!("CARGO_BIN_NAME"))
 }
 
 #[cfg(feature = "installer")]
@@ -389,7 +400,6 @@ fn run() -> Result<(), String> {
     if let Some(separator) = separator {
         args.truncate(separator);
     }
-    let invoked_as_installer = is_installer_process();
     if args.first().is_some_and(|argument| argument == "plugins") {
         return run_plugin_command(&args[1..]);
     }
@@ -439,7 +449,7 @@ fn run() -> Result<(), String> {
     if args.iter().any(|arg| arg == "--uninstall") {
         return uninstall_raven();
     }
-    if args.iter().any(|arg| arg == "--install") || (invoked_as_installer && args.is_empty()) {
+    if args.iter().any(|arg| arg == "--install") {
         return install_raven();
     }
 
@@ -1698,6 +1708,26 @@ fn version_key(value: &str) -> Vec<u64> {
 mod tests {
     use super::{build_is_supported, find_installed_builds, version_key};
     use std::{fs, time::SystemTime};
+
+    #[cfg(feature = "installer")]
+    #[test]
+    fn installer_role_comes_from_the_binary_target() {
+        use super::is_installer_binary;
+        assert!(is_installer_binary("RavenInstaller"));
+        assert!(!is_installer_binary("RavenInstaller (1)"));
+        assert!(!is_installer_binary("raven"));
+        assert!(!is_installer_binary("RavenBootstrap"));
+    }
+
+    #[cfg(feature = "bootstrap")]
+    #[test]
+    fn bootstrap_role_comes_from_the_binary_target() {
+        use super::is_bootstrap_binary;
+        assert!(is_bootstrap_binary("RavenBootstrap"));
+        assert!(!is_bootstrap_binary("RavenBootstrap (1)"));
+        assert!(!is_bootstrap_binary("raven"));
+        assert!(!is_bootstrap_binary("RavenInstaller"));
+    }
 
     #[test]
     fn version_sort_is_numeric() {
