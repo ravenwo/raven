@@ -179,25 +179,16 @@ fn uninstall_from_installer() -> Result<String, String> {
     Ok("Raven was uninstalled. Phoenix and its plugin data were preserved.".to_owned())
 }
 
+// The binary target decides the role, not the file name. Browsers save a
+// second download as "RavenInstaller (1).exe"; a renamed copy must still open
+// the installer window.
 fn is_installer_process() -> bool {
-    env::current_exe()
-        .ok()
-        .and_then(|path| {
-            path.file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-        })
-        .is_some_and(|name| name.eq_ignore_ascii_case("RavenInstaller.exe"))
+    env!("CARGO_BIN_NAME").eq_ignore_ascii_case("RavenInstaller")
 }
 
 #[cfg(feature = "bootstrap")]
 fn is_bootstrap_process() -> bool {
-    env::current_exe()
-        .ok()
-        .and_then(|path| {
-            path.file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-        })
-        .is_some_and(|name| name.eq_ignore_ascii_case("RavenBootstrap.exe"))
+    env!("CARGO_BIN_NAME").eq_ignore_ascii_case("RavenBootstrap")
 }
 
 #[cfg(feature = "installer")]
