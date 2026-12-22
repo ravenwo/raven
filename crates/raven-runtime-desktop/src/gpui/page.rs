@@ -133,7 +133,7 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
 /// The tab row shown when the native sidebar cannot host Raven's pages.
 fn tabs(b: &Builder, ui: &UiState) -> RawDiv {
     let mut bar = b.h_row(8.0, false);
-    for tab in Tab::ALL.into_iter().filter(|tab| tab.shown()) {
+    for tab in Tab::ALL {
         let variant = if ui.tab == tab {
             BtnVariant::Primary
         } else {

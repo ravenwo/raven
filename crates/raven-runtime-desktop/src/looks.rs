@@ -106,12 +106,6 @@ pub fn release(owner: &Owner) {
     }
 }
 
-/// Whether the Themes tab shows. Themes are part of Raven Settings, so the
-/// tab shows like Plugins does, with no plugin on.
-pub const fn themes_shown() -> bool {
-    true
-}
-
 /// Whether the saved theme is what shows, rather than a plugin's own look,
 /// which stays until that plugin drops it.
 const fn saved_showing(theme: Option<&Owner>) -> bool {
@@ -145,12 +139,7 @@ pub fn follow_plugin_looks() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Owner, saved_showing, themes_shown};
-
-    #[test]
-    fn themes_show_with_no_plugin_on() {
-        assert!(themes_shown());
-    }
+    use super::{Owner, saved_showing};
 
     #[test]
     fn a_plugin_look_stays_over_the_saved_theme() {

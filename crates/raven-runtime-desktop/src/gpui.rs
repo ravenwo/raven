@@ -525,16 +525,6 @@ impl Tab {
         }
     }
 
-    /// Whether the tab is listed. Every tab shows, Themes included.
-    pub(crate) fn shown(self) -> bool {
-        self != Self::Themes || crate::looks::themes_shown()
-    }
-
-    /// The tab, or General in place of one that is hidden.
-    fn or_general(self) -> Self {
-        if self.shown() { self } else { Self::General }
-    }
-
     pub(crate) const fn id(self) -> &'static str {
         match self {
             Self::General => "raven-settings",
@@ -551,7 +541,6 @@ pub fn selected_tab() -> Tab {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .tab
-        .or_general()
 }
 
 pub fn select_tab(tab: Tab) {
@@ -2830,7 +2819,6 @@ pub fn render_raven_page(sret: *mut RawAnyElement, window: *mut c_void, app: *mu
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    ui.tab = ui.tab.or_general();
     let plugins = raven_runtime::plugins();
     page::render(&b, &ui, &plugins, sret, window, app);
     true
