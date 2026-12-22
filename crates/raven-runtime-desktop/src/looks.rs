@@ -1,6 +1,6 @@
 //! Who set Discord's theme and fonts, from plugins of either engine, so a
-//! plugin stopping takes back only what it set itself, and whether a theme
-//! plugin is on for the Themes tab and the saved theme to show.
+//! plugin stopping takes back only what it set itself. The Themes tab and the
+//! saved theme show like the Plugins tab does, with no plugin on.
 
 use std::{
     path::PathBuf,
@@ -106,20 +106,10 @@ pub fn release(owner: &Owner) {
     }
 }
 
-/// The plugins that show themes. `appearance` is in every plugin's world, so
-/// imports can't single them out: font-changer imports it for fonts, and
-/// shader-background imports none of it and reads `themes.json` itself.
-const THEME_PLUGINS: [&str; 2] = ["desktop-themes", "shader-background"];
-
-/// Whether the Themes tab shows, which it does while a theme plugin is on.
-pub fn themes_shown() -> bool {
-    mana_theme::saved_shown()
-}
-
-fn any_theme_plugin<'a>(plugins: impl IntoIterator<Item = (&'a str, bool)>) -> bool {
-    plugins
-        .into_iter()
-        .any(|(name, on)| on && THEME_PLUGINS.contains(&name))
+/// Whether the Themes tab shows. Themes are part of Raven Settings, so the
+/// tab shows like Plugins does, with no plugin on.
+pub const fn themes_shown() -> bool {
+    true
 }
 
 /// Whether the saved theme is what shows, rather than a plugin's own look,
@@ -128,26 +118,14 @@ const fn saved_showing(theme: Option<&Owner>) -> bool {
     !matches!(theme, Some(Owner::Js(_) | Owner::Wasm(_)))
 }
 
-/// Shows or hides the Themes tab and the theme `themes.json` keeps by whether
-/// a theme plugin is on, so a theme never stays with no switch to take it
-/// off. Runs at start and whenever a plugin is switched, installed or removed.
-pub fn follow_theme_plugins() {
-    let themed = any_theme_plugin(
-        raven_runtime::plugins()
-            .iter()
-            .map(|plugin| (plugin.name.as_str(), plugin.state.is_on())),
-    );
-    if !mana_theme::show_saved(themed) {
-        return;
+/// Keeps the Themes tab and the saved theme shown, and brings the saved theme
+/// back when no plugin's own look is on, so a theme never stays with no switch
+/// to take it off. Runs at start and whenever a plugin is switched, installed
+/// or removed.
+pub fn follow_plugin_looks() {
+    if !mana_theme::show_saved(true) {
+        log::info!("themes: shown");
     }
-    log::info!(
-        "themes: {}",
-        if themed {
-            "a theme plugin is on"
-        } else {
-            "no theme plugin is on"
-        }
-    );
     let restore = {
         let mut theme = THEME.lock().unwrap_or_else(PoisonError::into_inner);
         let restore = saved_showing(theme.as_ref().map(|theme| &theme.owner));
@@ -158,37 +136,20 @@ pub fn follow_theme_plugins() {
         restore
     };
     if restore {
-        // Hiding reads no file but showing does, which the caller's thread
-        // (often Discord's UI thread) shouldn't wait on.
-        if themed {
-            std::thread::spawn(mana_theme::restore_persisted);
-        } else {
-            mana_theme::restore_persisted();
-        }
+        // Showing reads the saved file, which the caller's thread (often
+        // Discord's UI thread) shouldn't wait on.
+        std::thread::spawn(mana_theme::restore_persisted);
     }
     crate::settings::refresh();
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Owner, any_theme_plugin, saved_showing};
+    use super::{Owner, saved_showing, themes_shown};
 
     #[test]
-    fn only_an_enabled_theme_plugin_shows_themes() {
-        assert!(!any_theme_plugin([]));
-        assert!(!any_theme_plugin([
-            ("desktop-themes", false),
-            ("shader-background", false),
-            ("font-changer", true),
-        ]));
-        assert!(any_theme_plugin([
-            ("desktop-themes", true),
-            ("shader-background", false)
-        ]));
-        assert!(any_theme_plugin([
-            ("font-changer", false),
-            ("shader-background", true)
-        ]));
+    fn themes_show_with_no_plugin_on() {
+        assert!(themes_shown());
     }
 
     #[test]

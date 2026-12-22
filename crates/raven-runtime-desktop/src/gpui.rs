@@ -525,7 +525,7 @@ impl Tab {
         }
     }
 
-    /// Whether the tab is listed: Themes only while a theme plugin is on.
+    /// Whether the tab is listed. Every tab shows, Themes included.
     pub(crate) fn shown(self) -> bool {
         self != Self::Themes || crate::looks::themes_shown()
     }
@@ -575,8 +575,10 @@ struct UiState {
     catalog_installed: Installed,
 }
 
-/// The release this build belongs to. `update::VERSION` is the build stamp
-/// the site compares, which reads as noise in the header.
+/// The release this build belongs to, from the workspace `Cargo.toml` version.
+/// Bump that version with each release tag so the header shows the release
+/// number. `update::VERSION` is the build stamp the site compares, which reads
+/// as noise in the header.
 const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
 /// Whether the catalog lists the plugins that are already installed.
