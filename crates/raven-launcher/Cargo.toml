@@ -3,7 +3,7 @@ name = "raven-launcher"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-description = "Raven's native launcher for a verified Discord Phoenix build"
+description = "Raven's native launcher for any installed Discord Phoenix build"
 
 [[bin]]
 name = "raven"

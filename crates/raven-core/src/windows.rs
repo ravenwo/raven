@@ -140,7 +140,8 @@ const CLOSE_GRACE_MS: Dword = 2_000;
 const TERMINATE_TIMEOUT_MS: Dword = 5_000;
 const MAX_RESTART_WAVES: usize = 3;
 
-/// Lets the user open an unverified Phoenix build without Raven's hooks.
+/// Lets the user open a Phoenix build Raven could not load into, without
+/// Raven's hooks.
 pub fn confirm_plain_launch(build: &str) -> bool {
     const MB_YESNO: u32 = 0x0000_0004;
     const MB_ICONWARNING: u32 = 0x0000_0030;
@@ -149,9 +150,9 @@ pub fn confirm_plain_launch(build: &str) -> bool {
     const MB_TOPMOST: u32 = 0x0004_0000;
     const IDYES: i32 = 6;
     let text = wide(OsStr::new(&format!(
-        "Raven has not verified Phoenix build {build}. Raven will stay disabled to protect this build from incompatible hooks.\n\nStart Discord Phoenix without Raven?"
+        "Raven could not load into Discord Phoenix build {build}. Discord may be updating, or its installation could not be checked. Raven stays off so no incompatible hooks are loaded.\n\nStart Discord Phoenix without Raven?"
     )));
-    let title = wide(OsStr::new("Phoenix Build Not Verified"));
+    let title = wide(OsStr::new("Raven Could Not Start"));
     // SAFETY: both strings are NUL-terminated and remain alive for this call.
     unsafe {
         MessageBoxW(

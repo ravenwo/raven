@@ -11,6 +11,18 @@ use std::path::{Path, PathBuf};
 /// Prefix of the build folders Discord's updater unpacks.
 const BUILD_PREFIX: &str = "phoenix-";
 
+/// Discord's Windows channel install folders under `%LOCALAPPDATA%`: Stable,
+/// PTB and Canary each keep their `phoenix-<version>` builds beside
+/// `Update.exe`. Only the launcher lists them; the loader and runtime reach
+/// their install through [`data_dir`].
+#[allow(dead_code)]
+pub const CHANNELS: &[&str] = &["Discord", "DiscordPTB", "DiscordCanary"];
+
+/// The standalone Discord Phoenix app under `%LOCALAPPDATA%`, with its
+/// executable in `app\Discord.exe` and its data beside it.
+#[allow(dead_code)]
+pub const STANDALONE: &str = "DiscordPhoenix";
+
 /// The version in a build folder's name, `phoenix-2.0.101223`.
 pub fn build_version(name: &str) -> Option<Vec<u32>> {
     name.strip_prefix(BUILD_PREFIX)?

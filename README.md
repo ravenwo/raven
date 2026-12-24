@@ -44,7 +44,7 @@ raven_loader.dll (inside Discord Phoenix)
 2. Run `RavenInstaller.exe` and click **Install / Update Raven**. It installs for your Windows user and does not need administrator rights.
 3. Discord Phoenix will launch with Raven loaded. Future launches from your desktop shortcut, Start Menu, or `discord://` links will load Raven automatically.
 
-Raven runs inside Discord Phoenix. The older Electron-based Discord client (`app-*`) is not supported and is not modified.
+Raven runs inside Discord Phoenix. It loads into any Discord Phoenix build version: there is no per-build allowlist, because the scanners find what they need by pattern, so a new Discord update needs no new Raven release. When a new build cannot satisfy a hook, the feature that needs it stays off (element rules, for example, turn off with a log line and a banner) instead of stopping Raven. On Windows, Raven finds every install: Stable (`Discord`), PTB (`DiscordPTB`), Canary (`DiscordCanary`) and the standalone Discord Phoenix app (`DiscordPhoenix`), and uses the newest build. The older Electron-based Discord client (`app-*`) is not supported and is not modified.
 
 To remove Raven and restore your original Discord shortcuts, run `RavenInstaller.exe` and click **Uninstall Raven**.
 

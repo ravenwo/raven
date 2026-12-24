@@ -11,14 +11,22 @@ use std::{
 #[path = "../../raven-runtime-desktop/src/compat/channel.rs"]
 mod channel;
 
-const SUPPORTED_BUILDS: &[&str] = &["2.0.101321", "2.0.101652", "2.0.101989"];
+use channel::{CHANNELS as CHANNEL_ROOTS, STANDALONE as STANDALONE_ROOT};
 
-fn build_is_supported(build: &str) -> bool {
-    SUPPORTED_BUILDS.contains(&build)
-}
-
-fn supported_builds_text() -> String {
-    SUPPORTED_BUILDS.join(", ")
+/// Any Phoenix build version works: Raven finds what it needs by pattern
+/// scanning, so a new Discord build needs no allowlist entry. Only a dotted
+/// numeric version of 2 to 4 parts, not all zero, is a Phoenix build.
+fn valid_build_version(value: &str) -> bool {
+    let parts = value.split('.').collect::<Vec<_>>();
+    (2..=4).contains(&parts.len())
+        && parts.iter().all(|part| {
+            !part.is_empty()
+                && part.bytes().all(|byte| byte.is_ascii_digit())
+                && part.parse::<u32>().is_ok()
+        })
+        && parts
+            .iter()
+            .any(|part| part.parse::<u32>().is_ok_and(|number| number != 0))
 }
 
 mod embedded_payload {
@@ -108,7 +116,7 @@ fn run_installer() {
 
 #[cfg(feature = "installer")]
 fn install_and_start_phoenix() -> Result<String, String> {
-    let install = find_supported_install()?;
+    let install = find_phoenix_install()?;
     raven_core::windows::verify_x64_pe(&install.executable)
         .map_err(|error| format!("Phoenix architecture is not supported: {error}"))?;
     install_raven_for(&install)?;
@@ -442,7 +450,7 @@ fn run() -> Result<(), String> {
     let check_only = args.iter().any(|arg| arg == "--check");
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         println!(
-            "Raven for Discord Phoenix\n\nUsage: RavenInstaller.exe [--install]\n       raven [--check] [--plain] [--self-test-loader] [--uninstall]\n       raven plugins [list|enable <id>|disable <id>]\n  --install          Install Raven and add its Phoenix Start menu shortcut\n  --uninstall        Remove Raven and its shortcuts; preserve Phoenix data\n  --check            Inspect the supported Phoenix build without starting it\n  --plain            Start Phoenix without Raven's native module\n  --self-test-loader Test Raven's injector against a temporary Raven process\n  plugins            View and save local plugin preferences"
+            "Raven for Discord Phoenix\n\nUsage: RavenInstaller.exe [--install]\n       raven [--check] [--plain] [--self-test-loader] [--uninstall]\n       raven plugins [list|enable <id>|disable <id>]\n  --install          Install Raven and add its Phoenix Start menu shortcut\n  --uninstall        Remove Raven and its shortcuts; preserve Phoenix data\n  --check            Inspect the newest installed Phoenix build without starting it\n  --plain            Start Phoenix without Raven's native module\n  --self-test-loader Test Raven's injector against a temporary Raven process\n  plugins            View and save local plugin preferences"
         );
         return Ok(());
     }
@@ -460,7 +468,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    let install = match find_supported_install() {
+    let install = match find_phoenix_install() {
         Ok(install) => install,
         Err(error) if is_managed_launcher() && !check_only => {
             let executable = find_newest_phoenix()?;
@@ -526,35 +534,43 @@ fn run() -> Result<(), String> {
 
 fn start_plain(executable: &Path, arguments: &[OsString]) -> Result<(), String> {
     let launcher = phoenix_launcher_path(executable)?;
-    Command::new(&launcher)
+    let mut command = Command::new(&launcher);
+    command
         .args(arguments)
-        .env("DISCORD_LAUNCHER_PATH", &launcher)
-        .current_dir(launcher.parent().unwrap_or(Path::new(".")))
-        .spawn()
-        .map_err(|error| {
-            format!("could not start Discord through its Phoenix-aware launcher: {error}")
-        })?;
-    Ok(())
+        .current_dir(launcher.parent().unwrap_or(Path::new(".")));
+    if launcher != executable {
+        command.env("DISCORD_LAUNCHER_PATH", &launcher);
+    }
+    command.spawn().map(|_| ()).map_err(|error| {
+        format!("could not start Discord through its Phoenix-aware launcher: {error}")
+    })
 }
 
+/// Discord's root `Discord.exe`, which hands off to a `phoenix-<version>`
+/// build, or the executable itself for the standalone Discord Phoenix app.
 fn phoenix_launcher_path(executable: &Path) -> Result<PathBuf, String> {
     let root = executable
         .parent()
         .and_then(Path::parent)
         .ok_or_else(|| "Phoenix executable is outside a Discord installation".to_owned())?;
     let launcher = root.join("Discord.exe");
-    if !launcher.is_file() {
-        return Err(format!(
-            "Discord's root launcher is missing at {}",
-            launcher.display()
-        ));
+    if launcher.is_file() {
+        return Ok(launcher);
     }
-    Ok(launcher)
+    if executable.is_file() {
+        return Ok(executable.to_owned());
+    }
+    Err(format!(
+        "Discord's root launcher is missing at {}",
+        launcher.display()
+    ))
 }
 
 fn set_phoenix_launcher_environment(executable: &Path) -> Result<(), String> {
     let launcher = phoenix_launcher_path(executable)?;
-    unsafe { env::set_var("DISCORD_LAUNCHER_PATH", launcher) };
+    if launcher != executable {
+        unsafe { env::set_var("DISCORD_LAUNCHER_PATH", launcher) };
+    }
     Ok(())
 }
 
@@ -599,7 +615,7 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
                 .map_or(args.len(), |i| i + 1),
         )
         .collect::<Vec<_>>();
-    let install = match find_supported_install() {
+    let install = match find_phoenix_install() {
         Ok(install) => install,
         Err(error) => {
             let phoenix = find_newest_phoenix()?;
@@ -754,7 +770,7 @@ fn is_managed_launcher() -> bool {
 }
 
 fn install_raven() -> Result<(), String> {
-    let install = find_supported_install()?;
+    let install = find_phoenix_install()?;
     raven_core::windows::verify_x64_pe(&install.executable)
         .map_err(|error| format!("Phoenix architecture is not supported: {error}"))?;
     install_raven_for(&install)
@@ -804,7 +820,7 @@ fn install_raven_for(install: &PhoenixInstall) -> Result<(), String> {
             let home = raven_home(phoenix)?;
             sync_embedded_plugins(&home.join("plugins"), Some(&installed_dir.join("plugins")))?;
             create_shortcuts(&start_menu, &root, installed_dir, &phoenix)?;
-            write_install_record(&root, build, &installed_launcher)
+            write_install_record(&root, build, &installed_launcher, phoenix)
                 .map_err(|error| format!("could not save Raven's install record: {error}"))?;
             println!("Raven is already installed and up to date.");
             return Ok(());
@@ -843,7 +859,8 @@ fn install_raven_for(install: &PhoenixInstall) -> Result<(), String> {
     let home = raven_home(phoenix)?;
     sync_embedded_plugins(&home.join("plugins"), previous_plugins.as_deref())?;
 
-    if let Err(error) = write_install_record(&root, build, &version_dir.join("RavenBootstrap.exe"))
+    if let Err(error) =
+        write_install_record(&root, build, &version_dir.join("RavenBootstrap.exe"), phoenix)
     {
         let _ = fs::remove_dir_all(&version_dir);
         return Err(format!(
@@ -868,11 +885,18 @@ fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     raw.strip_prefix(r"\\?\").map(PathBuf::from).unwrap_or(path)
 }
 
-fn installed_launcher(root: &Path) -> Option<PathBuf> {
-    let path = fs::read_to_string(root.join("install.conf"))
+/// One `key=value` line of Raven's install record, `%LOCALAPPDATA%\Raven\install.conf`.
+fn install_record(root: &Path, key: &str) -> Option<String> {
+    let prefix = format!("{key}=");
+    fs::read_to_string(root.join("install.conf"))
         .ok()?
         .lines()
-        .find_map(|line| line.strip_prefix("launcher="))
+        .find_map(|line| line.strip_prefix(&prefix))
+        .map(str::to_owned)
+}
+
+fn installed_launcher(root: &Path) -> Option<PathBuf> {
+    let path = install_record(root, "launcher")
         .map(PathBuf::from)?
         .canonicalize()
         .ok()?;
@@ -890,12 +914,22 @@ fn same_embedded_plugins(installed_dir: &Path) -> bool {
     })
 }
 
-fn write_install_record(root: &Path, build: &str, launcher: &Path) -> std::io::Result<()> {
+fn write_install_record(
+    root: &Path,
+    build: &str,
+    launcher: &Path,
+    phoenix: &Path,
+) -> std::io::Result<()> {
+    let install_root = phoenix
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or_else(|| Path::new(""));
     fs::write(
         root.join("install.conf"),
         format!(
-            "format=2\nversion={}\nphoenix-build={build}\nlauncher={}\n",
+            "format=2\nversion={}\nphoenix-build={build}\nphoenix-root={}\nlauncher={}\n",
             env!("CARGO_PKG_VERSION"),
+            install_root.display(),
             launcher.display()
         ),
     )
@@ -913,6 +947,18 @@ fn configure_phoenix_distribution(root: &Path, executable: &Path) -> Result<(), 
     let raven_path = backup_dir.join("raven-launcher_settings.toml");
     fs::create_dir_all(&backup_dir)
         .map_err(|error| format!("could not create Raven's launcher backup: {error}"))?;
+
+    // A backup belongs to the Discord install it was taken from: when Raven is
+    // reinstalled for another root, back up that root's settings instead.
+    if state_path.exists()
+        && install_record(root, "phoenix-root")
+            .is_some_and(|recorded| Path::new(&recorded) != install_root)
+    {
+        fs::remove_file(&state_path).map_err(|error| {
+            format!("could not reset Raven's launcher settings backup: {error}")
+        })?;
+        let _ = fs::remove_file(&raven_path);
+    }
 
     if !state_path.exists() {
         match fs::read(&settings) {
@@ -972,11 +1018,17 @@ fn restore_phoenix_distribution(root: &Path) -> Result<(), String> {
             ));
         }
     };
-    let local = env::var_os("LOCALAPPDATA")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
-        .ok_or_else(|| "LOCALAPPDATA is not set".to_owned())?;
-    let settings = local.join("Discord").join("launcher_settings.toml");
+    // The install Raven was configured for. Records written before
+    // `phoenix-root=` only ever pointed at Stable's `Discord` folder.
+    let settings = match install_record(root, "phoenix-root") {
+        Some(recorded) => PathBuf::from(recorded).join("launcher_settings.toml"),
+        None => env::var_os("LOCALAPPDATA")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| "LOCALAPPDATA is not set".to_owned())?
+            .join("Discord")
+            .join("launcher_settings.toml"),
+    };
     let expected = match fs::read(&raven_path) {
         Ok(expected) => expected,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1153,12 +1205,15 @@ fn redirect_phoenix_shortcuts(
     phoenix: &Path,
 ) -> Result<(), String> {
     let backup_root = install_root.join("shortcut-backups");
-    let discord_root = phoenix_root()?;
+    let discord_root = phoenix
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| "Phoenix executable is outside a Discord installation".to_owned())?;
     let script = vec![
         "$ErrorActionPreference = 'Stop'".to_owned(),
         format!("$root = {}", ps_literal(install_root)),
         "$rootPrefix = $root.TrimEnd('\\') + '\\'".to_owned(),
-        format!("$discordRoot = {}", ps_literal(&discord_root)),
+        format!("$discordRoot = {}", ps_literal(discord_root)),
         "$discordPrefix = $discordRoot.TrimEnd('\\') + '\\'".to_owned(),
         "$discordChannelRoot = Split-Path -Parent $discordRoot".to_owned(),
         "$discordStub = Join-Path $discordChannelRoot 'Discord.exe'".to_owned(),
@@ -1296,8 +1351,9 @@ fn uninstall_raven() -> Result<(), String> {
         "$appPathKey = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\Discord.exe'".to_owned(),
         "if (Test-Path $appPathKey) { $val = (Get-ItemProperty $appPathKey -ErrorAction SilentlyContinue).'(default)'; if ($val -and $val.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) { Remove-Item -Path $appPathKey -Force -ErrorAction SilentlyContinue } }".to_owned(),
         "$protoKey = 'HKCU:\\Software\\Classes\\discord\\shell\\open\\command'".to_owned(),
-        "$discordStub = Join-Path $env:LOCALAPPDATA 'Discord\\Discord.exe'".to_owned(),
-        "if (Test-Path $protoKey) { $val = (Get-ItemProperty $protoKey -ErrorAction SilentlyContinue).'(default)'; if ($val -and $val.IndexOf($rootPrefix, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and (Test-Path $discordStub)) { Set-ItemProperty -Path $protoKey -Name '(default)' -Value (\"`\"$discordStub`\" --url -- `\"%1`\"\") } }".to_owned(),
+        "$discordStub = $null".to_owned(),
+        "foreach ($name in @('Discord\\Discord.exe', 'DiscordPTB\\Discord.exe', 'DiscordCanary\\Discord.exe', 'DiscordPhoenix\\app\\Discord.exe')) { $stub = Join-Path $env:LOCALAPPDATA $name; if (Test-Path -LiteralPath $stub) { $discordStub = $stub; break } }".to_owned(),
+        "if (Test-Path $protoKey) { $val = (Get-ItemProperty $protoKey -ErrorAction SilentlyContinue).'(default)'; if ($val -and $val.IndexOf($rootPrefix, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $discordStub) { Set-ItemProperty -Path $protoKey -Name '(default)' -Value (\"`\"$discordStub`\" --url -- `\"%1`\"\") } }".to_owned(),
     ]
     .join("\n");
     if root.exists() {
@@ -1475,59 +1531,125 @@ struct PhoenixInstall {
     executable: PathBuf,
 }
 
-fn find_supported_install() -> Result<PhoenixInstall, String> {
-    let root = phoenix_root()?;
-    let builds = find_installed_builds(&root)?;
-    let (build, executable) = builds.into_iter().next().ok_or_else(|| {
-        format!(
-            "no installed Phoenix build was found under {}",
-            root.display()
-        )
-    })?;
-    if !build_is_supported(&build) {
+/// One installed Phoenix executable found on this computer.
+struct Candidate {
+    build: String,
+    executable: PathBuf,
+    /// Channel builds sit in `phoenix-<version>` and carry
+    /// `discord-packaging.json`; the standalone app does not.
+    packaged: bool,
+}
+
+fn local_app_data() -> Result<PathBuf, String> {
+    env::var_os("LOCALAPPDATA")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| "LOCALAPPDATA is not set; install Discord for this Windows user".to_owned())
+}
+
+/// Every Phoenix build installed under `local`, newest first: the
+/// `phoenix-<version>` folders of each Discord channel, and the standalone
+/// Discord Phoenix app.
+fn collect_installs(local: &Path) -> Vec<Candidate> {
+    let mut installs = Vec::new();
+    for channel in CHANNEL_ROOTS {
+        let root = local.join(channel);
+        if !root.is_dir() {
+            continue;
+        }
+        for (build, executable) in find_installed_builds(&root).unwrap_or_default() {
+            installs.push(Candidate {
+                build,
+                executable,
+                packaged: true,
+            });
+        }
+    }
+    let standalone = local.join(STANDALONE_ROOT).join("app").join("Discord.exe");
+    if standalone.is_file()
+        && let Ok(build) = windows_file_version(&standalone)
+    {
+        installs.push(Candidate {
+            build,
+            executable: standalone,
+            packaged: false,
+        });
+    }
+    installs.sort_by(|left, right| version_key(&right.build).cmp(&version_key(&left.build)));
+    installs
+}
+
+fn verify_candidate(candidate: &Candidate) -> Result<(), String> {
+    let build = candidate.build.as_str();
+    if !valid_build_version(build) {
         return Err(format!(
-            "Raven could not be installed: Phoenix {build} has not been validated with this Raven release. Raven currently supports Phoenix builds: {}. This attempt did not change any Phoenix files or shortcuts.",
-            supported_builds_text()
+            "the installed Discord Phoenix build {build:?} has no usable version number"
         ));
     }
-    if let Err(error) = verify_packaging(executable.parent().unwrap_or(Path::new("."))) {
-        return Err(format!(
-            "the latest Phoenix build could not be verified: {error}"
-        ));
+    if !candidate.packaged {
+        return Ok(());
     }
-    if executable
-        .parent()
-        .and_then(Path::file_name)
+    let directory = candidate.executable.parent().unwrap_or(Path::new("."));
+    verify_packaging(directory)?;
+    if let Some(folder_build) = directory
+        .file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.strip_prefix("phoenix-"))
-        .is_some_and(|folder_build| folder_build != build)
+        && folder_build != build
     {
         return Err(format!(
             "Phoenix folder version does not match executable version {build}. This attempt did not change any Phoenix files or shortcuts."
         ));
     }
-    Ok(PhoenixInstall { build, executable })
+    Ok(())
 }
 
+/// The newest installed Phoenix build Raven can load into. Any build version is
+/// used; a build that fails its checks is skipped in favour of the next one, so
+/// a half-finished Discord update does not stop Raven.
+fn find_phoenix_install() -> Result<PhoenixInstall, String> {
+    let local = local_app_data()?;
+    let candidates = collect_installs(&local);
+    if candidates.is_empty() {
+        return Err(format!(
+            "no installed Discord Phoenix build was found under {} (looked in Discord, DiscordPTB and DiscordCanary phoenix-<version> folders, and {STANDALONE_ROOT}\\app). Install Discord, or let its update finish, and try again.",
+            local.display()
+        ));
+    }
+    let mut first_error = None;
+    for candidate in candidates {
+        match verify_candidate(&candidate) {
+            Ok(()) => {
+                return Ok(PhoenixInstall {
+                    build: candidate.build,
+                    executable: candidate.executable,
+                });
+            }
+            Err(error) => {
+                if first_error.is_none() {
+                    first_error = Some(error);
+                }
+            }
+        }
+    }
+    Err(first_error
+        .unwrap_or_else(|| "no installed Discord Phoenix build could be verified".to_owned()))
+}
+
+/// The newest installed Phoenix executable, checked or not: the fallback for
+/// starting Discord when Raven cannot load.
 fn find_newest_phoenix() -> Result<PathBuf, String> {
-    let root = phoenix_root()?;
-    find_installed_builds(&root)?
+    let local = local_app_data()?;
+    collect_installs(&local)
         .into_iter()
         .next()
-        .map(|(_, executable)| executable)
+        .map(|candidate| candidate.executable)
         .ok_or_else(|| {
             format!(
                 "no installed Phoenix executable was found under {}",
-                root.display()
+                local.display()
             )
         })
-}
-
-fn phoenix_root() -> Result<PathBuf, String> {
-    let local = env::var_os("LOCALAPPDATA").ok_or_else(|| {
-        "LOCALAPPDATA is not set; install Phoenix for this Windows user".to_owned()
-    })?;
-    Ok(PathBuf::from(local).join("Discord"))
 }
 
 fn raven_home(executable: &Path) -> Result<PathBuf, String> {
@@ -1607,10 +1729,9 @@ fn find_installed_builds(root: &Path) -> Result<Vec<(String, PathBuf)>, String> 
 
 fn verify_packaging(directory: &Path) -> Result<(), String> {
     let file_version = inspect_phoenix_package(directory)?;
-    if !build_is_supported(&file_version) {
+    if !valid_build_version(&file_version) {
         return Err(format!(
-            "Phoenix executable reports version {file_version}; Raven supports Phoenix builds: {}",
-            supported_builds_text()
+            "Phoenix executable reports version {file_version:?}, which is not a Phoenix build version"
         ));
     }
     Ok(())
@@ -1706,7 +1827,10 @@ fn version_key(value: &str) -> Vec<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_is_supported, find_installed_builds, version_key};
+    use super::{
+        collect_installs, find_installed_builds, install_record, valid_build_version, version_key,
+        write_install_record,
+    };
     use std::{fs, time::SystemTime};
 
     #[cfg(feature = "installer")]
@@ -1735,11 +1859,76 @@ mod tests {
     }
 
     #[test]
-    fn only_validated_phoenix_builds_are_enabled() {
-        assert!(build_is_supported("2.0.101321"));
-        assert!(build_is_supported("2.0.101652"));
-        assert!(build_is_supported("2.0.101989"));
-        assert!(!build_is_supported("2.0.101990"));
+    fn any_phoenix_build_version_is_accepted() {
+        assert!(valid_build_version("2.0.101321"));
+        assert!(valid_build_version("2.0.102170"));
+        assert!(valid_build_version("2.1.0"));
+        assert!(valid_build_version("3.0.200000"));
+        assert!(valid_build_version("0.1.0.2208"));
+        assert!(!valid_build_version("2"));
+        assert!(!valid_build_version("2.0.abc"));
+        assert!(!valid_build_version("2.0.101989.1.2"));
+        assert!(!valid_build_version("2..101"));
+        assert!(!valid_build_version(""));
+        assert!(!valid_build_version("0.0.0"));
+    }
+
+    #[test]
+    fn install_record_keeps_the_phoenix_root() {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("system clock should be after UNIX epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("raven-launcher-record-{nonce}"));
+        fs::create_dir_all(&root).expect("create record fixture");
+        let phoenix = root
+            .join("DiscordPTB")
+            .join("phoenix-2.0.103000")
+            .join("Discord.exe");
+        write_install_record(
+            &root,
+            "2.0.103000",
+            &root.join("RavenBootstrap.exe"),
+            &phoenix,
+        )
+        .expect("write install record");
+        assert_eq!(
+            install_record(&root, "phoenix-build").as_deref(),
+            Some("2.0.103000")
+        );
+        assert_eq!(
+            install_record(&root, "phoenix-root"),
+            Some(root.join("DiscordPTB").to_string_lossy().into_owned())
+        );
+        fs::remove_dir_all(&root).expect("remove record fixture");
+    }
+
+    #[test]
+    fn finds_builds_in_every_channel_and_newest_first() {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("system clock should be after UNIX epoch")
+            .as_nanos();
+        let local = std::env::temp_dir().join(format!("raven-launcher-channels-{nonce}"));
+        let fixtures = [
+            local.join("Discord").join("phoenix-2.0.102170"),
+            local.join("DiscordPTB").join("phoenix-2.0.103000"),
+            local.join("DiscordCanary").join("phoenix-2.0.102900"),
+            local.join("DiscordPhoenix").join("app"),
+        ];
+        for directory in &fixtures {
+            fs::create_dir_all(directory).expect("create build fixture");
+            fs::write(directory.join("Discord.exe"), b"").expect("create executable fixture");
+        }
+        let installs = collect_installs(&local);
+        let found = installs
+            .iter()
+            .map(|candidate| candidate.build.as_str())
+            .collect::<Vec<_>>();
+        // The standalone app's fixture has no version resource, so it is skipped.
+        assert_eq!(found, ["2.0.103000", "2.0.102900", "2.0.102170"]);
+        assert!(installs.iter().all(|candidate| candidate.packaged));
+        fs::remove_dir_all(&local).expect("remove build fixture");
     }
 
     #[test]
