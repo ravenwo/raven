@@ -33,9 +33,12 @@ pub const RELEASES: &str = "https://github.com/ravenwo/raven/releases/latest/dow
 /// ([`discord_builds`]), and stable phones always do
 /// ([`Channel::android_builds`]).
 pub const DISCORD_BUILDS: &str = "https://raw.githubusercontent.com/ravenwo/raven/main/web/discord.json";
-/// The public plugin index generated from `catalog/plugins` in Raven's repo.
+/// The public plugin index generated from `catalog/plugins` in Raven's plugins
+/// repository.
 pub const PUBLIC_PLUGIN_CATALOG: &str =
-    "https://raw.githubusercontent.com/ravenwo/raven/main/catalog/index.json";
+    "https://raw.githubusercontent.com/ravenwo/plugins/main/catalog/index.json";
+/// Only plugins served from Raven's official plugins repository are listed.
+const OFFICIAL_PLUGIN_SOURCE: &str = "https://raw.githubusercontent.com/ravenwo/plugins/";
 const BUNDLED_PLUGIN_CATALOG: &str = include_str!("../../../plugins/catalog.json");
 
 /// Where `bundle-plugins.ts` reads the version from the loader the site ships.
@@ -622,14 +625,7 @@ pub fn fetch_catalog() {
             .and_then(|body| crate::repos::parse_index(PUBLIC_PLUGIN_CATALOG, &body))
             .map(|mut items| {
                 let bundled = bundled_plugin_names();
-                items.retain(|item| {
-                    item.download.as_ref().is_some_and(|download| {
-                        download.sha256.is_some()
-                            && download
-                                .url
-                                .starts_with("https://raw.githubusercontent.com/ravenwo/raven/")
-                    }) && !bundled.contains(&item.name)
-                });
+                items.retain(|item| official_catalog_item(item) && !bundled.contains(&item.name));
                 for item in &mut items {
                     item.repo = None;
                 }
@@ -645,6 +641,14 @@ pub fn fetch_catalog() {
         };
         crate::refresh_settings();
     });
+}
+
+/// Whether the official catalog lists `item`: it names a SHA-256 and its
+/// download lives in Raven's plugins repository.
+fn official_catalog_item(item: &Listed) -> bool {
+    item.download.as_ref().is_some_and(|download| {
+        download.sha256.is_some() && download.url.starts_with(OFFICIAL_PLUGIN_SOURCE)
+    })
 }
 
 fn bundled_plugin_names() -> BTreeSet<String> {
@@ -1833,6 +1837,39 @@ mod tests {
             .development_note()
             .unwrap();
         assert!(note.contains("/src/target/libraven.so"), "{note}");
+    }
+
+    #[test]
+    fn official_catalog_lists_only_plugins_from_the_plugins_repository() {
+        let item = |url: &str, sha256: Option<&str>| Listed {
+            name: "demo".to_owned(),
+            description: "demo".to_owned(),
+            warning: None,
+            platform: crate::PluginPlatform::All,
+            format: Format::Js,
+            repo: None,
+            download: Some(crate::repos::Download {
+                url: url.to_owned(),
+                sha256: sha256.map(str::to_owned),
+            }),
+        };
+        let official =
+            "https://raw.githubusercontent.com/ravenwo/plugins/main/catalog/plugins/demo/index.js";
+        assert!(official_catalog_item(&item(official, Some("abc"))));
+        assert!(!official_catalog_item(&item(official, None)));
+        assert!(!official_catalog_item(&item(
+            "https://raw.githubusercontent.com/ravenwo/raven/main/catalog/plugins/demo/index.js",
+            Some("abc")
+        )));
+        assert!(!official_catalog_item(&Listed {
+            name: "demo".to_owned(),
+            description: String::new(),
+            warning: None,
+            platform: crate::PluginPlatform::All,
+            format: Format::Js,
+            repo: None,
+            download: None,
+        }));
     }
 
     #[test]

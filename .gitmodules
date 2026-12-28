@@ -1,0 +1,3 @@
+[submodule "plugins-wasm"]
+	path = plugins-wasm
+	url = https://github.com/ravenwo/plugins.git

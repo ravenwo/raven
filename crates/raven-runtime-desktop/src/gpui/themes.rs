@@ -34,7 +34,7 @@ use super::{
 use crate::{
     gpui_theme::{self, ThemeFile},
     looks::{self, Owner},
-    mana_theme,
+    mana_theme, theme_catalog,
 };
 
 /// What the last action did, shown above the themes until the next one.
@@ -754,7 +754,8 @@ const fn node(key: u32, kind: PageKind) -> PageNode {
     }
 }
 
-/// The import buttons and the last action's result, then a card per theme.
+/// The import buttons and the last action's result, then a card per theme,
+/// then the themes the catalog offers.
 pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
     let supported = mana_theme::is_supported();
     let root = b.push_div(root, toolbar(b, supported));
@@ -763,7 +764,7 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
         .into_iter()
         .map(|theme| card(b, theme, active.as_deref(), supported))
         .collect();
-    b.push_div(
+    let root = b.push_div(
         root,
         grid(
             b,
@@ -771,7 +772,108 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
             cards,
             "Import a .theme.css file or link, or put one in the themes folder.",
         ),
-    )
+    );
+    b.push_div(root, catalog_section(b))
+}
+
+/// The themes published in Raven's themes repository, with an Install
+/// button on each.
+fn catalog_section(b: &Builder) -> RawDiv {
+    let catalog = theme_catalog::catalog();
+    if matches!(catalog, theme_catalog::Catalog::Unfetched) {
+        theme_catalog::fetch_catalog();
+    }
+    match catalog {
+        theme_catalog::Catalog::Unfetched | theme_catalog::Catalog::Loading => {
+            let mut card = b.card(8.0, 14.0, 8.0, 0.18);
+            card = b.push_div(
+                card,
+                b.text_block(
+                    "Fetching Theme Catalog...",
+                    "Themes from Raven's themes repository appear here.",
+                ),
+            );
+            card
+        }
+        theme_catalog::Catalog::Failed(err) => {
+            let mut card = b.card(8.0, 14.0, 8.0, 0.22);
+            card = b.push_div(
+                card,
+                b.action_row(
+                    "raven-theme-catalog-retry",
+                    "Could not reach the theme catalog",
+                    &err,
+                    "Retry",
+                    BtnVariant::Primary,
+                    BtnSize::Small,
+                    Action::RefreshThemeCatalog,
+                ),
+            );
+            card
+        }
+        theme_catalog::Catalog::Loaded(themes) => {
+            let dir = looks::themes_dir();
+            let cards = themes
+                .iter()
+                .map(|theme| catalog_card(b, theme, dir.join(&theme.file).is_file()))
+                .collect();
+            grid(
+                b,
+                "Theme Catalog",
+                cards,
+                "No themes are in the catalog yet.",
+            )
+        }
+    }
+}
+
+/// A catalog theme's card: its name, description, author, version and file,
+/// with an Install button.
+fn catalog_card(b: &Builder, theme: &theme_catalog::CatalogTheme, installed: bool) -> RawDiv {
+    let mut desc = theme.description.trim().to_owned();
+    for part in [
+        (!theme.author.trim().is_empty()).then(|| format!("by {}", theme.author.trim())),
+        (!theme.version.trim().is_empty()).then(|| format!("v{}", theme.version.trim())),
+    ]
+    .into_iter()
+    .flatten()
+    .chain([theme.file.clone()])
+    {
+        if !desc.is_empty() {
+            desc.push_str(" · ");
+        }
+        desc.push_str(&part);
+    }
+    let text = card_text(b, &theme.name, &desc, None);
+    let mut controls = b.h_row(8.0, false);
+    controls = b.push_button(
+        controls,
+        &format!("raven-theme-cat-{}", theme.file),
+        if installed { "Reinstall" } else { "Install" },
+        if installed {
+            BtnVariant::Secondary
+        } else {
+            BtnVariant::Primary
+        },
+        BtnSize::Small,
+        Action::InstallTheme(theme.file.clone()),
+    );
+    frame(b, text, controls)
+}
+
+/// Installs catalog theme `file`: downloads it off the UI thread, checks it,
+/// and saves it in the themes folder.
+pub(super) fn install_from_catalog(file: String) {
+    std::thread::spawn(move || {
+        let themes = match theme_catalog::catalog() {
+            theme_catalog::Catalog::Loaded(themes) => themes,
+            _ => Vec::new(),
+        };
+        let Some(theme) = themes.into_iter().find(|theme| theme.file == file) else {
+            return report(Err(format!("{file} is no longer in the theme catalog")));
+        };
+        report(theme_catalog::install(&theme));
+    });
 }
 
 /// What the switches do, the import and folder buttons, and the last

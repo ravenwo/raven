@@ -12,6 +12,19 @@ $ErrorActionPreference = "Stop"
 $repository = Split-Path -Parent $PSScriptRoot
 Push-Location $repository
 try {
+    $plugins = Join-Path $repository "plugins-wasm"
+    if (-not (Test-Path -LiteralPath (Join-Path $plugins "Cargo.toml"))) {
+        $git = Get-Command git -ErrorAction SilentlyContinue
+        if (-not $git) {
+            throw "The plugins-wasm folder is missing. Clone the repository with git and run: git submodule update --init --recursive"
+        }
+        Write-Output "Fetching the Raven plugins submodule..."
+        & $git.Source -C $repository submodule update --init --recursive
+        if ($LASTEXITCODE -ne 0) {
+            throw "Could not fetch the plugins-wasm submodule from https://github.com/ravenwo/plugins.git."
+        }
+    }
+
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     if (-not (Test-Path -LiteralPath $vswhere)) {
         throw "Visual Studio Build Tools with the x64 C++ workload is required."
@@ -107,7 +120,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $repository "target\release\RavenBootstrap.exe") -Destination $payload -Force
     Copy-Item -LiteralPath (Join-Path $repository "target\release\raven_loader.dll") -Destination $payload -Force
     $wasmDirs = Get-ChildItem -LiteralPath (Join-Path $repository "plugins-wasm") -Directory |
-        Where-Object { $_.Name -notin @("target", "out") } |
+        Where-Object { $_.Name -notin @("target", "out") -and (Test-Path -LiteralPath (Join-Path $_.FullName "Cargo.toml")) } |
         ForEach-Object { "plugins-wasm\$($_.Name)" }
     if ($wasmDirs) {
         & (Join-Path $repository "target\release\raven-plugin-pack.exe") @wasmDirs --out $payloadPlugins

@@ -9,9 +9,9 @@
 ## Features
 
 - **Native Phoenix Runtime** — Hooks directly into Discord Phoenix at launch via `raven_loader.dll` without patching Phoenix executables.
-- **WebAssembly Plugin System** — Sandboxed plugins compiled to WebAssembly (`wasm32-wasip1`) using a typed WIT interface (`raven-sdk`), plus a separate **Plugin Catalog** synced from GitHub.
+- **WebAssembly Plugin System** — Sandboxed plugins compiled to WebAssembly (`wasm32-wasip1`) using a typed WIT interface (`raven-sdk`). Plugin sources and the **Plugin Catalog** live in [`ravenwo/plugins`](https://github.com/ravenwo/plugins).
 - **Integrated Settings UI** — Native GPUI-rendered **Raven Settings** modal inside Discord Phoenix for managing plugins, catalog entries, themes, and updates.
-- **Custom Themes** — Loads and validates CSS themes from the local themes directory.
+- **Custom Themes** — Loads and validates CSS themes from the local themes directory, with ready-made themes from [`ravenwo/themes`](https://github.com/ravenwo/themes) listed in the Themes tab.
 - **One-Time Windows Installer & Short-Lived Launcher** — `RavenInstaller.exe` detects Discord Phoenix automatically, installs/updates/repairs Raven, redirects Discord shortcuts and `discord://` protocol launches, and uninstalls cleanly. `RavenBootstrap.exe` starts Phoenix with Raven attached and exits immediately with no background service or window.
 
 ---
@@ -48,6 +48,10 @@ Raven runs inside Discord Phoenix. It loads into any Discord Phoenix build versi
 
 To remove Raven and restore your original Discord shortcuts, run `RavenInstaller.exe` and click **Uninstall Raven**.
 
+### Plugins and Themes
+
+All plugins live in [`ravenwo/plugins`](https://github.com/ravenwo/plugins) and all themes live in [`ravenwo/themes`](https://github.com/ravenwo/themes). To add a plugin or a theme, or to fix one, open a pull request in those repositories; you do not need to change this app repository. Raven's **Plugin Catalog** and **Theme Catalog** read their `index.json` files.
+
 ---
 
 ## Repository Layout
@@ -65,7 +69,7 @@ To remove Raven and restore your original Discord shortcuts, run `RavenInstaller
 | `crates/raven-themes` | CSS theme parser and validator |
 | `crates/raven-sdk` & `crates/raven-sdk-macros` | Rust SDK and procedural macros for Raven Wasm plugins |
 | `crates/raven-plugin-pack` | WebAssembly plugin host and WIT bindings |
-| `plugins-wasm/` | Bundled WebAssembly plugins |
+| `plugins-wasm/` | Bundled WebAssembly plugins, a git submodule of [`ravenwo/plugins`](https://github.com/ravenwo/plugins) |
 | `wit/` | WIT interface definitions for Raven plugins |
 | `installer/` | Windows release build script (`build-windows.ps1`) |
 
@@ -80,6 +84,16 @@ To remove Raven and restore your original Discord shortcuts, run `RavenInstaller
   rustup target add wasm32-wasip1
   ```
 - Windows 10/11 (x64) with MSVC build tools
+
+### Get the Plugin Sources
+
+`plugins-wasm/` is a git submodule with the plugins from [`ravenwo/plugins`](https://github.com/ravenwo/plugins). A fresh clone needs it before a build:
+
+```powershell
+git submodule update --init --recursive
+```
+
+`installer\build-windows.ps1` fetches the submodule by itself when it is missing.
 
 ### Build Installer
 
@@ -109,5 +123,7 @@ cargo test --workspace
 
 ## Contributing & License
 
+- **Plugins:** See [`ravenwo/plugins`](https://github.com/ravenwo/plugins)
+- **Themes:** See [`ravenwo/themes`](https://github.com/ravenwo/themes)
 - **Contributing:** See [CONTRIBUTING.md](CONTRIBUTING.md)
 - **License:** See [LICENSE](LICENSE)

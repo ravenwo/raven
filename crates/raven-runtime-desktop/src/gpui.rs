@@ -641,6 +641,9 @@ enum Action {
     ToggleTheme(String),
     ImportThemeFile,
     ImportThemeUrl,
+    /// Installs a theme from the Theme Catalog, by its file name.
+    InstallTheme(String),
+    RefreshThemeCatalog,
     DeleteTheme(String),
     /// Opens a theme's file in the system's text editor.
     EditTheme(String),
@@ -847,6 +850,11 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
         }
         Action::ImportThemeFile => themes::import_file(),
         Action::ImportThemeUrl => themes::import_url(),
+        Action::InstallTheme(file) => themes::install_from_catalog(file),
+        Action::RefreshThemeCatalog => {
+            crate::theme_catalog::fetch_catalog();
+            crate::settings::refresh();
+        }
         Action::DeleteTheme(file) => themes::confirm_delete(file),
         Action::EditTheme(file) => themes::edit(file),
         Action::ThemeSettings(file) => themes::open_settings(file),

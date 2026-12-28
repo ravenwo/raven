@@ -3,7 +3,6 @@
 **/target/
 work/
 outputs/
-plugins-wasm/out/
 logs/
 .env
 .env.*
