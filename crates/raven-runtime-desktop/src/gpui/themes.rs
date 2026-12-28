@@ -908,6 +908,12 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
             BtnVariant::Secondary,
             Action::OpenThemesFolder,
         ),
+        (
+            "raven-theme-catalog-refresh",
+            "Refresh Catalog",
+            BtnVariant::Secondary,
+            Action::RefreshThemeCatalog,
+        ),
     ] {
         actions = b.push_button(actions, id, label, variant, BtnSize::Small, action);
     }

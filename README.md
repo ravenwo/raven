@@ -52,6 +52,8 @@ To remove Raven and restore your original Discord shortcuts, run `RavenInstaller
 
 All plugins live in [`ravenwo/plugins`](https://github.com/ravenwo/plugins) and all themes live in [`ravenwo/themes`](https://github.com/ravenwo/themes). To add a plugin or a theme, or to fix one, open a pull request in those repositories; you do not need to change this app repository. Raven's **Plugin Catalog** and **Theme Catalog** read their `index.json` files.
 
+To bring a merged plugin change into Raven, move the `plugins-wasm` submodule to the new commit in the plugins repository (`git submodule update --remote plugins-wasm`) and commit it before the next build. Theme changes need no app commit because Raven reads the theme catalog from `main`.
+
 ---
 
 ## Repository Layout

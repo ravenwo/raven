@@ -852,7 +852,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
         Action::ImportThemeUrl => themes::import_url(),
         Action::InstallTheme(file) => themes::install_from_catalog(file),
         Action::RefreshThemeCatalog => {
-            crate::theme_catalog::fetch_catalog();
+            crate::theme_catalog::refresh_catalog();
             crate::settings::refresh();
         }
         Action::DeleteTheme(file) => themes::confirm_delete(file),

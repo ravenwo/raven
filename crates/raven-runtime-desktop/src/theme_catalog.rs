@@ -57,6 +57,13 @@ pub fn catalog() -> Catalog {
         .clone()
 }
 
+/// Fetches the theme catalog again, so themes added since the last fetch
+/// show after it loads.
+pub fn refresh_catalog() {
+    *CATALOG.lock().unwrap_or_else(PoisonError::into_inner) = Catalog::Unfetched;
+    fetch_catalog();
+}
+
 /// Fetches the theme catalog in the background, unless it is loaded or on
 /// its way. A failed fetch is retried on the next call.
 pub fn fetch_catalog() {
@@ -226,5 +233,20 @@ mod tests {
     #[test]
     fn accepts_an_empty_catalog() {
         assert_eq!(parse(br#"{"schema":1,"themes":[]}"#).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn catalog_theme_names_import_unchanged() {
+        // The themes repository keeps file names in the same form Raven's
+        // importer gives a theme, so an installed theme keeps its catalog name.
+        let css = "/**\n * @name Midnight\n * @author Raven\n * @description Dark\n * @version 1.0.0\n **/\n:root { --bg-primary: #16181d; --accent: #4c8dff; }";
+        for file in [
+            "midnight.theme.css",
+            "soft-night.theme.css",
+            "daybreak.theme.css",
+        ] {
+            let imported = raven_themes::import::prepare(file, css.as_bytes()).expect("imports");
+            assert_eq!(imported.file, file);
+        }
     }
 }
