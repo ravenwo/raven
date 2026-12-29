@@ -200,11 +200,14 @@ test("YouTube content script hides ads and clears them when the ad ends", () => 
   assert.equal(page.messages.length, 3);
   assert.deepEqual(plain(page.messages[2]), { type: "raven:now-playing", report: { state: "Ad" } });
   page.classSet.delete("ad-showing");
+  for (let index = 0; index < 6; index += 1) {
+    page.intervals[0].fn();
+    assert.equal(page.messages.at(-1).report.state, "Idle");
+  }
+  assert.equal(page.messages.length, 9);
   page.intervals[0].fn();
-  assert.equal(page.messages.length, 4);
-  assert.equal(page.messages[3].report.state, "Idle");
   page.intervals[0].fn();
-  assert.equal(page.messages.length, 4);
+  assert.equal(page.messages.length, 9);
 });
 
 test("YouTube content script detects ads from the player API and the music bar", () => {

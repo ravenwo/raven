@@ -3,6 +3,7 @@
   if (!api || !api.runtime || typeof api.runtime.sendMessage !== "function") return;
   let started = false;
   let last = "";
+  let idleLeft = 0;
 
   function classHasAd(node) {
     if (!node || !node.classList || typeof node.classList.contains !== "function") return false;
@@ -99,11 +100,13 @@
     if (!state) return;
     if (state === "Ad") {
       last = "Ad";
+      idleLeft = 6;
       send("Ad");
       return;
     }
-    if (last !== "Idle") {
+    if (last !== "Idle" || idleLeft > 0) {
       last = "Idle";
+      if (idleLeft > 0) idleLeft -= 1;
       send("Idle");
     }
   }
