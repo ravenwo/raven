@@ -41,7 +41,7 @@ jobs:
           node-version: 22
       - name: Test and build the Raven Web extension
         run: |
-          node --test browser-extension/tests/
+          (cd browser-extension && node --test)
           node browser-extension/scripts/build.mjs \
             --out dist/browser-extension \
             --version "${{ needs.version.outputs.version }}"
@@ -54,7 +54,7 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
         with:
