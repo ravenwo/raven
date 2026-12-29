@@ -1,4 +1,5 @@
 pub mod aliases;
+pub mod catalog;
 pub mod color;
 pub mod css;
 pub mod elements;

@@ -1,3 +1,4 @@
+pub mod catalog;
 mod live;
 pub mod looks;
 mod tables;
@@ -57,7 +58,31 @@ fn config_path(home: &Path) -> PathBuf {
    home.join("themes.json")
 }
 
+const BUNDLED_THEMES: [(&str, &str); 1] = [(
+   "liquid-glass.theme.css",
+   include_str!("../../../../themes/liquid-glass.theme.css"),
+)];
+
+fn seed_bundled(home: &Path) {
+   let dir = themes_dir(home);
+   if let Err(err) = std::fs::create_dir_all(&dir) {
+      log::warn!("themes: creating {}: {err}", dir.display());
+      return;
+   }
+   for (file, css) in BUNDLED_THEMES {
+      let path = dir.join(file);
+      if path.try_exists().unwrap_or(false) {
+         continue;
+      }
+      match std::fs::write(&path, css) {
+         Ok(()) => log::info!("themes: added the bundled {file}"),
+         Err(err) => log::warn!("themes: writing {}: {err}", path.display()),
+      }
+   }
+}
+
 pub fn start(image: &'static Image<'static>, home: &Path) {
+   seed_bundled(home);
    let began = Instant::now();
    let found = Tables::find(image);
    let located = began.elapsed();
@@ -80,6 +105,21 @@ pub fn start(image: &'static Image<'static>, home: &Path) {
       Err(off) => log::warn!("themes: off, {off}"),
    }
    let _ = TABLES.set(result);
+}
+
+#[cfg(test)]
+mod tests {
+   use super::*;
+
+   #[test]
+   fn bundled_themes_are_valid_and_paint() {
+      for (file, css) in BUNDLED_THEMES {
+         let spec = ThemeSpec::parse_css(css);
+         assert_eq!(spec.meta.name, "Liquid Glass", "{file}");
+         assert!(raven_themes::valid_theme_file(file), "{file}");
+         assert!(spec.is_active(), "{file} sets no colors");
+      }
+   }
 }
 
 fn ready() -> Result<&'static Tables, Off> {

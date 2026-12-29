@@ -17,6 +17,26 @@ const REMOTE_URL_ENV: &str = "RAVEN_BADGES_URL";
 const CACHE_FILE: &str = "remote-badges.json";
 const REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 
+pub const FOUNDER_BADGE_URL: &str =
+    "https://raw.githubusercontent.com/ravenwo/raven/main/assets/raven-founder-badge.png";
+pub const STAFF_BADGE_URL: &str =
+    "https://raw.githubusercontent.com/ravenwo/raven/main/assets/raven-staff-badge.png";
+pub const SUPPORTER_BADGE_URL: &str =
+    "https://raw.githubusercontent.com/ravenwo/raven/main/assets/raven-supporter-badge.png";
+
+#[must_use]
+pub fn custom_badge_url(uri: &str) -> Option<&'static str> {
+    if uri.contains("/badge-icons/phx_r_founder") {
+        Some(FOUNDER_BADGE_URL)
+    } else if uri.contains("/badge-icons/phx_r_staff") {
+        Some(STAFF_BADGE_URL)
+    } else if uri.contains("/badge-icons/phx_r_supporter") {
+        Some(SUPPORTER_BADGE_URL)
+    } else {
+        None
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum BadgeKind {
     Founder,
@@ -92,9 +112,9 @@ impl BadgeKind {
     #[must_use]
     pub const fn icon_url(self) -> &'static str {
         match self {
-            Self::Founder => "https://cdn.discordapp.com/badge-icons/phx_r_founder_v4.png",
-            Self::Staff => "https://cdn.discordapp.com/badge-icons/phx_r_staff_v4.png",
-            Self::Supporter => "https://cdn.discordapp.com/badge-icons/phx_r_supporter_v4.png",
+            Self::Founder => FOUNDER_BADGE_URL,
+            Self::Staff => STAFF_BADGE_URL,
+            Self::Supporter => SUPPORTER_BADGE_URL,
         }
     }
 }
@@ -463,6 +483,31 @@ mod tests {
     use super::*;
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn custom_badge_icons_resolve_to_the_repository_art() {
+        for (kind, marker, file) in [
+            (BadgeKind::Founder, "phx_r_founder_v4", "raven-founder-badge.png"),
+            (BadgeKind::Staff, "phx_r_staff_v4", "raven-staff-badge.png"),
+            (BadgeKind::Supporter, "phx_r_supporter_v4", "raven-supporter-badge.png"),
+        ] {
+            let cdn = format!("https://cdn.discordapp.com/badge-icons/{marker}.png");
+            assert_eq!(custom_badge_url(&cdn), Some(kind.icon_url()));
+            assert!(kind.icon_url().ends_with(file));
+            assert_eq!(
+                custom_badge_url(&format!("{cdn}?size=64")),
+                Some(kind.icon_url())
+            );
+        }
+        assert_eq!(
+            custom_badge_url("https://cdn.discordapp.com/badge-icons/phx_u_6162.png"),
+            None
+        );
+        assert_eq!(
+            custom_badge_url("https://cdn.discordapp.com/badge-icons/discord.png"),
+            None
+        );
+    }
 
     #[test]
     fn parses_valid_config_and_rejects_invalid_entries() {

@@ -205,8 +205,10 @@ fn press(pressed: Press) {
          #[cfg(target_os = "android")]
          crate::discord_update::start();
       },
+      Press::OpenThemes => crate::themes::catalog::fetch_catalog(),
+      Press::CatalogTheme(index) => install_catalog_theme(index),
+      Press::RefreshCatalog => crate::themes::catalog::refresh_catalog(),
       Press::OpenMain
-      | Press::OpenThemes
       | Press::OpenConsole
       | Press::OpenPlugin(_)
       | Press::OpenTheme(_)
@@ -275,6 +277,20 @@ fn delete_theme(index: usize) {
       return;
    };
    theme_status(crate::themes::looks::delete(&theme.file));
+}
+
+fn install_catalog_theme(index: usize) {
+   use crate::themes::catalog::{
+      self,
+      Catalog,
+   };
+   let Catalog::Loaded(themes) = catalog::catalog() else {
+      return;
+   };
+   let Some(theme) = themes.get(index).cloned() else {
+      return;
+   };
+   theme_status(catalog::install(&theme));
 }
 
 fn theme_status(result: Result<String, String>) {

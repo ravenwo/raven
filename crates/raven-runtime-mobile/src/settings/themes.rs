@@ -12,8 +12,13 @@ use crate::{
    settings::{
       Field,
       ICON_FILE,
+      ICON_RELOAD,
       ICON_THEMES,
       Press,
+      cards::{
+         label,
+         pill,
+      },
       console::log_line,
       rows::{
          InputKind,
@@ -26,11 +31,16 @@ use crate::{
          text_field,
          value_row,
       },
+      theme::Color,
       tree::Tree,
    },
    themes::{
       self,
       Health,
+      catalog::{
+         self,
+         Catalog,
+      },
       looks,
    },
 };
@@ -65,6 +75,7 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
          .collect()
    };
    sections.push(section("Themes", rows));
+   sections.push(catalog_section());
    sections.push(section("Import from a link", vec![text_field(
       Field::ThemeUrl,
       Some(ICON_LINK),
@@ -86,6 +97,110 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
       sections.push(section("", vec![line]));
    }
    sections
+}
+
+fn catalog_section() -> Tree {
+   match catalog::catalog() {
+      Catalog::Unfetched | Catalog::Loading => section(
+         "Theme Catalog",
+         vec![button_row(
+            "Loading the Theme Catalog...",
+            ICON_THEMES,
+            None,
+            false,
+         )],
+      ),
+      Catalog::Failed(err) => section(
+         "Theme Catalog",
+         vec![
+            error_line(&format!("The Theme Catalog did not load: {err}")),
+            button_row("Retry", ICON_RELOAD, Some(Press::RefreshCatalog), false),
+         ],
+      ),
+      Catalog::Loaded(themes) => {
+         if themes.is_empty() {
+            return section(
+               "Theme Catalog",
+               vec![button_row(
+                  "No themes for mobile yet",
+                  ICON_THEMES,
+                  None,
+                  false,
+               )],
+            );
+         }
+         let installed = looks::list();
+         let rows = themes
+            .iter()
+            .enumerate()
+            .map(|(index, theme)| {
+               let present = installed.iter().any(|other| other.file == theme.file);
+               let mut parts = Vec::new();
+               if !theme.description.trim().is_empty() {
+                  parts.push(theme.description.trim().to_owned());
+               }
+               let mut byline = Vec::new();
+               if !theme.author.trim().is_empty() {
+                  byline.push(format!("by {}", theme.author.trim()));
+               }
+               if !theme.version.trim().is_empty() {
+                  byline.push(format!("v{}", theme.version.trim()));
+               }
+               if !byline.is_empty() {
+                  parts.push(byline.join(" "));
+               }
+               let subtitle = parts.join(" \u{00B7} ");
+               let subtitle = if subtitle.is_empty() {
+                  theme.file.clone()
+               } else {
+                  subtitle
+               };
+               catalog_row(
+                  &theme.name,
+                  &subtitle,
+                  present,
+                  Press::CatalogTheme(index),
+               )
+            })
+            .collect();
+         section("Theme Catalog", rows)
+      },
+   }
+}
+
+fn catalog_row(title: &str, subtitle: &str, installed: bool, press: Press) -> Tree {
+   let mut root = switch_row(
+      Some(ICON_THEMES),
+      title,
+      Some(subtitle),
+      false,
+      press,
+      press,
+   );
+   root.press = Some(press);
+   root.set(Prop::ACCESSIBILITY_CHECKED, None);
+   root.set(Prop::ON, None);
+   root.set(Prop::ROLE, None);
+   if let Some(slot) = root
+      .kids
+      .first_mut()
+      .and_then(|row| row.kids.get_mut(2))
+   {
+      *slot = if installed {
+         label("Installed", 14.0, 600, Color::Muted.argb())
+      } else {
+         pill("Install", press)
+      };
+   }
+   root
+}
+
+fn error_line(message: &str) -> Tree {
+   let mut line = log_line(&[(message.to_owned(), Color::Error.argb())]);
+   line.set(Prop::FONT_FAMILY, None);
+   line.set(Prop::FONT_SIZE, Some(Value::F64(14.0)));
+   line.set(Prop::LINE_HEIGHT, Some(Value::F64(18.0)));
+   line
 }
 
 pub fn theme_page(index: usize) -> (String, Vec<Tree>) {

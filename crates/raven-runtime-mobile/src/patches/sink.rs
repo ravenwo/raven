@@ -11,7 +11,10 @@ use std::{
 };
 
 use memchr::memmem;
-use raven_runtime::permissions::badge_target;
+use raven_runtime::{
+   badges::custom_badge_url,
+   permissions::badge_target,
+};
 use raven_ui_mobile::{
    Op,
    Prop,
@@ -102,6 +105,11 @@ fn unwrap_badge_uris(ops: &mut [Op]) -> bool {
          let Value::Str(uri) = value else {
             continue;
          };
+         if let Some(url) = custom_badge_url(uri) {
+            *uri = url.to_owned();
+            unwrapped = true;
+            continue;
+         }
          let Some(pos) = uri.find(MARKER) else {
             continue;
          };
@@ -150,7 +158,7 @@ impl Sink for PatchSink {
    fn ops(&self, batch: &[u8]) -> Action {
       let active = ACTIVE.load(Ordering::Acquire);
       let debug = raven_runtime::remote::enabled();
-      let has_badge_uri = memmem::find(batch, b"/badge-icons/phx_u_").is_some();
+      let has_badge_uri = memmem::find(batch, b"/badge-icons/phx_").is_some();
       let no_haptics = crate::bridge::haptics_disabled();
       if !active && !GUARDING.load(Ordering::Acquire) && !has_badge_uri && !no_haptics {
          let root = ROOT_ID.load(Ordering::Acquire);

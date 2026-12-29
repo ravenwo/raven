@@ -350,6 +350,26 @@ fn alias_rows_target_painted_slots_with_the_evidence_they_claim() {
 }
 
 #[test]
+fn liquid_glass_paints_mobile_surfaces() {
+    let map = map();
+    let painted = map.paint(&[css(include_str!("../../../themes/liquid-glass.theme.css"))]);
+    let written: Vec<usize> = painted
+        .coverage
+        .iter()
+        .map(|coverage| coverage.written)
+        .collect();
+    assert!(
+        written.iter().all(|&count| count > 0),
+        "liquid glass left a base unpainted: {written:?}"
+    );
+    assert!(painted.tables != *map.stock());
+    let dark = color(&painted, Base::Midnight, "background_base_low");
+    assert!(dark.r < 40, "dark backdrop: {dark:?}");
+    let light = color(&painted, Base::Light, "background_base_low");
+    assert!(light.r > 200, "light backdrop: {light:?}");
+}
+
+#[test]
 fn raw_aliases_are_sorted_for_binary_search() {
     assert!(RAW_ALIASES.windows(2).all(|pair| pair[0].0 < pair[1].0));
 }

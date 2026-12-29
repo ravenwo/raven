@@ -100,6 +100,8 @@ enum Press {
    DeleteTheme(usize),
    ThemeParam(usize, usize, usize),
    PickTheme,
+   CatalogTheme(usize),
+   RefreshCatalog,
    ToggleRemoteShell,
    ToggleChannel,
    ToggleHideInstalled,

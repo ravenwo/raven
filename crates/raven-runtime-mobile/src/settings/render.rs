@@ -249,6 +249,8 @@ impl Settings {
             | Press::ApplyUpdate
             | Press::Listed(_)
             | Press::StartDiscordUpdate
+            | Press::CatalogTheme(_)
+            | Press::RefreshCatalog
             | Press::ThemeParam(..),
          )
          | Job::Picked(_)
