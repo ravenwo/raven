@@ -1,7 +1,3 @@
-//! Validated built-in plugin metadata and local enablement settings.
-//!
-//! The persisted shape is shared with Raven's in-client plugin runtime.
-
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeSet, HashSet},
@@ -35,7 +31,6 @@ pub struct PluginCatalog {
 }
 
 impl PluginCatalog {
-    /// Parses and validates the plugin catalog embedded in this Raven build.
     pub fn embedded() -> Result<Self, String> {
         let catalog: Self = serde_json::from_str(CATALOG_JSON)
             .map_err(|error| format!("could not parse Raven plugin catalog: {error}"))?;
@@ -43,7 +38,6 @@ impl PluginCatalog {
         Ok(catalog)
     }
 
-    /// Parses a catalog string. Kept public for tools that validate generated catalogs.
     pub fn parse(source: &str) -> Result<Self, String> {
         let catalog: Self = serde_json::from_str(source)
             .map_err(|error| format!("could not parse Raven plugin catalog: {error}"))?;
@@ -99,7 +93,6 @@ pub struct PluginSettings {
 }
 
 impl PluginSettings {
-    /// Loads persisted overrides. The runtime applies each plugin's declared default.
     pub fn load(path: &Path, _catalog: &PluginCatalog) -> Result<Self, String> {
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
@@ -149,7 +142,6 @@ impl PluginSettings {
             .map(|plugin| plugin.id.as_str())
     }
 
-    /// Changes the saved preference for a catalog plugin and reports whether it changed.
     pub fn set_enabled(
         &mut self,
         catalog: &PluginCatalog,
@@ -172,12 +164,10 @@ impl PluginSettings {
         Ok(changed)
     }
 
-    /// Removes saved enablement and settings for a plugin that is no longer in Raven.
     pub fn clear_plugin_state(&mut self, id: &str) -> bool {
         self.enabled.remove(id) | self.disabled.remove(id) | self.settings.remove(id).is_some()
     }
 
-    /// Writes through a same-directory temporary file before replacing settings.
     pub fn save(&self, path: &Path) -> Result<(), String> {
         let parent = path
             .parent()

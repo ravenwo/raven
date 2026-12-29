@@ -1,5 +1,3 @@
-//! Message author and text colors that plugins ask for.
-
 use raven_ui_mobile::{
    Op,
    Prop,
@@ -17,8 +15,6 @@ use crate::patches::{
 };
 
 impl Patches {
-   /// Colors the author and text of `message`, or gives them back Phoenix's
-   /// colors.
    pub fn set_tint(&mut self, message: &str, tint: Option<i64>, out: &mut Vec<Op>) {
       let old = match tint {
          Some(color) => self.tints.insert(message.to_owned(), color),
@@ -45,7 +41,6 @@ impl Patches {
       }
    }
 
-   /// The message whose author or content text `id` is.
    pub fn text_message(&self, id: i32) -> Option<String> {
       let own = self.mirror.accessibility_id(id).and_then(|aid| {
          match message_part(aid) {
@@ -77,8 +72,6 @@ impl Patches {
 
 const SPANS: Prop = Prop::named("spans");
 
-/// `props` with their text and every span in `color`. An update (`all` off)
-/// only recolors what it sets.
 pub fn recolored(props: &Props, color: i64, all: bool) -> Props {
    let mut props = props.clone();
    let key = Prop::COLOR.key();

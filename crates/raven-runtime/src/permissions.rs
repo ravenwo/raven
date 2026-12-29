@@ -1,11 +1,3 @@
-//! What a plugin's `// @permissions` line lets it reach, like
-//! `// @permissions gateway discord`. A plugin's `phoenix` object leaves out
-//! what it did not declare.
-//!
-//! Images Discord draws reach the network too, so an icon a plugin draws, and
-//! a URL host a hook adds to what Discord renders, must be Discord's own unless
-//! the plugin holds `http`.
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -28,32 +20,17 @@ pub enum PermissionError {
     Unknown(String),
 }
 
-/// One thing a plugin reaches.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Permission {
-    /// Every gateway event and the message cache.
     Gateway,
-    /// Changing or dropping gateway events before Discord handles them.
     Rewrite,
-    /// Changing or dropping the gateway frames the client sends, like presence
-    /// and voice state.
     GatewaySend,
-    /// Discord API reads as the user, and seeing the client's own requests.
     DiscordRead,
-    /// Discord API writes as the user, and changing the client's requests and
-    /// their responses.
     DiscordWrite,
-    /// `raven.fetch` to any host, and images and links from any host.
     Http,
-    /// Reading and rewriting message and composer text.
     Messages,
-    /// Host modules and the raw view tree. Implies the rest but `Native`.
     Hooks,
-    /// `raven.native` and the plugin's own native library, which reaches
-    /// anything. Granted only once the user accepts it (`crate::native`).
     Native,
-    /// Shows an activity of the plugin's choosing on the profile through
-    /// Discord's local rich presence endpoint.
     Presence,
 }
 
@@ -129,7 +106,6 @@ impl FromStr for Permission {
 }
 
 pub enum Permissions {
-    /// The debug shell's prompt, which reaches everything.
     Console,
     Declared(BTreeSet<Permission>),
 }
@@ -158,7 +134,6 @@ impl FromStr for Permissions {
     }
 }
 
-/// Hosts any plugin may point Discord at, since they reach only Discord.
 fn discord_host(host: &str) -> bool {
     [
         "discord.com",
@@ -175,11 +150,8 @@ fn discord_host(host: &str) -> bool {
     })
 }
 
-/// The mobile sink draws `…/badge-icons/phx_u_<hex>.png` from the URL the hex
-/// spells, so a badge path counts as that URL.
 const BADGE: &str = "phx_u_";
 
-/// The `https://` URL `hex` spells.
 #[must_use]
 pub fn badge_target(hex: &str) -> Option<String> {
     if hex.is_empty() || !hex.len().is_multiple_of(2) {
@@ -201,12 +173,9 @@ pub fn badge_target(hex: &str) -> Option<String> {
         .filter(|url| url.starts_with("https://"))
 }
 
-/// A host a client could connect to for a URL.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum UrlHost {
     Named(String),
-    /// Brackets, percent escapes or other bytes a host name lacks, which a
-    /// client may decode into any host.
     Unreadable,
 }
 
@@ -219,10 +188,6 @@ impl fmt::Display for UrlHost {
     }
 }
 
-/// The hosts after `http:` or `https:`. `OkHttp` ends the authority at `\` and
-/// takes the last `@`, `java.net.URL` reads past `\` and takes the first,
-/// WHATWG drops tabs and newlines, and the message linkifier stops at
-/// whitespace, so each reading counts.
 fn readings(rest: &str) -> BTreeSet<UrlHost> {
     let rest = rest.trim_start_matches(['/', '\\', '\t', '\n', '\r']);
     let wide = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
@@ -255,7 +220,6 @@ fn readings(rest: &str) -> BTreeSet<UrlHost> {
     found
 }
 
-/// The hosts `url` reaches when it is an `http(s)` URL.
 #[must_use]
 pub fn url_hosts(url: &str) -> Option<BTreeSet<UrlHost>> {
     let (scheme, rest) = url.split_once(':')?;
@@ -265,8 +229,6 @@ pub fn url_hosts(url: &str) -> Option<BTreeSet<UrlHost>> {
     Some(readings(rest)).filter(|found| !found.is_empty())
 }
 
-/// Whether `url` starts `http://` or `https://`. Discord reads any other text
-/// it draws as an image as a path to one of its own assets.
 #[must_use]
 pub fn web_url(url: &str) -> bool {
     ["http://", "https://"].iter().any(|scheme| {
@@ -275,7 +237,6 @@ pub fn web_url(url: &str) -> bool {
     })
 }
 
-/// The first host name `url` reaches, for messages.
 #[must_use]
 pub fn url_host(url: &str) -> Option<String> {
     url_hosts(url)?.into_iter().find_map(|host| match host {
@@ -284,15 +245,10 @@ pub fn url_host(url: &str) -> Option<String> {
     })
 }
 
-/// The sentence punctuation a link in text does not end in.
 const CLOSING: [char; 13] = [
     '.', ',', '!', '?', ';', ':', ']', ')', '>', '"', '\'', '*', '~',
 ];
 
-/// Whether `url` is `original` with query pairs dropped, as tracker stripping
-/// leaves it. Which pairs go is still a choice an attacker's link offers. So
-/// is a `/ref=` end of the path, which Amazon tracks with. A path that lost its
-/// whole query has also lost the [`CLOSING`] it ended in to [`Links::plain`].
 fn trimmed(original: &str, url: &str) -> bool {
     fn split(text: &str) -> (&str, &str, Option<&str>) {
         let (rest, fragment) = text
@@ -319,14 +275,10 @@ fn trimmed(original: &str, url: &str) -> bool {
         .all(|kept| pairs.any(|pair| pair == kept))
 }
 
-/// The `http(s)` URLs in a text, keyed by how the text spells them up to the
-/// next whitespace, with the hosts each reaches. JSON is read string by
-/// string, so escapes cannot hide a URL.
 #[derive(Default)]
 pub struct Links(BTreeMap<String, BTreeSet<UrlHost>>);
 
 impl Links {
-    /// Links in the effective JSON value, excluding overwritten object members.
     pub(crate) fn in_payload(text: &str) -> Self {
         let mut links = Self::default();
         if let Ok(value) = serde_json::from_str::<serde_json::Value>(text)
@@ -388,7 +340,6 @@ impl Links {
     }
 }
 
-/// Feeds every string in a JSON document, keys included, to [`Links::plain`].
 struct Strings<'links>(&'links mut Links);
 
 impl<'de> DeserializeSeed<'de> for Strings<'_> {
@@ -445,7 +396,6 @@ impl<'de> Visitor<'de> for Strings<'_> {
 }
 
 impl Permissions {
-    /// What the plugin declared. The console declares nothing.
     #[must_use]
     pub fn declared(&self) -> Vec<Permission> {
         match self {
@@ -465,32 +415,24 @@ impl Permissions {
         }
     }
 
-    /// Whether the plugin may fetch `url`, an `http(s)` URL.
     #[must_use]
     pub fn fetch(&self, url: &str) -> bool {
         self.allows(Permission::Http) && url_hosts(url).is_some()
     }
 
-    /// Whether the plugin may point Discord at `host`.
     #[must_use]
     pub fn host(&self, host: &str) -> bool {
         discord_host(host) || self.allows(Permission::Http)
     }
 
-    /// The first host in `found` the plugin may not point Discord at.
     fn refused<'found>(&self, found: &'found BTreeSet<UrlHost>) -> Option<&'found UrlHost> {
         found.iter().find(|host| match host {
             UrlHost::Named(name) => !self.host(name),
             UrlHost::Unreadable => !self.allows(Permission::Http),
         })
     }
-    /// Whether the plugin may draw an image from `uri`. Names like
-    /// `res://ic_mana_id` and inline SVG paths load nothing.
     #[must_use]
     pub fn image(&self, uri: &str) -> bool {
-        // URL parsers drop leading C0 controls and spaces, and tabs and
-        // newlines anywhere in a URL, so `\u{1}h\nttps://` is still a web
-        // image, and its hosts are read from the same cleaned string.
         let cleaned = uri
             .trim_start_matches(|c: char| c <= ' ' || c.is_whitespace())
             .replace(['\t', '\n', '\r'], "");
@@ -506,17 +448,12 @@ impl Permissions {
         !links.0.is_empty() && links.0.values().all(|found| self.refused(found).is_none())
     }
 
-    /// Whether the plugin may open `url` in the browser: Discord's own links,
-    /// or any web link with `http`.
     #[must_use]
     pub fn link(&self, url: &str) -> bool {
         url.starts_with("discord://")
             || url_hosts(url).is_some_and(|found| self.refused(&found).is_none())
     }
 
-    /// The first host a URL in `after` reaches that the plugin may not point
-    /// Discord at, unless `before` spelled the same URL or one it trims down to,
-    /// or `seen` vouches for it.
     #[must_use]
     pub fn added(
         &self,
@@ -531,15 +468,11 @@ impl Permissions {
         })
     }
 
-    /// Whether the plugin may point Discord at any host, so [`Self::added`]
-    /// never refuses it and its rewrites need no scan.
     #[must_use]
     pub fn points_anywhere(&self) -> bool {
         self.allows(Permission::Http)
     }
 
-    /// The first host a URL in `links` reaches that the plugin may not point
-    /// Discord at, among the URLs `known` does not vouch for.
     #[must_use]
     pub fn foreign(&self, links: &Links, known: impl Fn(&str) -> bool) -> Option<UrlHost> {
         links
@@ -550,8 +483,6 @@ impl Permissions {
             .cloned()
     }
 
-    /// What `newer` declares that this does not, so an update cannot widen
-    /// what a plugin reaches unasked.
     #[must_use]
     pub fn widened(&self, newer: &Self) -> Vec<Permission> {
         newer
@@ -583,15 +514,11 @@ mod tests {
         let none = Permissions::Declared(BTreeSet::new());
         assert!(none.image("res://ic_mana_id"));
         assert!(!none.image("https://example.org/cover.png"));
-        // URL parsers drop tabs and newlines anywhere in a URL.
         assert!(!none.image("h\nttps://example.org/cover.png"));
         assert!(!none.image("ht\ttp://example.org/cover.png"));
         assert!(!none.image("/\r\n/example.org/cover.png"));
-        // They also drop leading C0 controls and spaces.
         assert!(!none.image("\u{1}https://example.org/cover.png"));
         assert!(!none.image("\u{1f} //example.org/cover.png"));
-        // The hosts are read from the same string the scheme is, so a Discord
-        // link later on doesn't vouch for a split one before it.
         assert!(!none.image("h\nttps://example.org/cover.png#https://discord.com/"));
         let http = Permissions::Declared(BTreeSet::from([Permission::Http]));
         assert!(http.image("https://example.org/cover.png"));

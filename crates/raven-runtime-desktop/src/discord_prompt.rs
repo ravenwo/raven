@@ -1,10 +1,3 @@
-//! Brings the pinned Discord build (`discord_update`) in. With updates on it
-//! downloads by itself, since the launcher keeps the loader it has until that
-//! build is staged, and the restart installs both. With updates off a Discord
-//! dialog offers it once per pinned build: Later leaves it to the Updater
-//! tab's row, and only a newer pin asks again. Either download shows its bar
-//! in that row, and a dialog asks for the restart once the build is ready.
-
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     thread,
@@ -18,32 +11,20 @@ use crate::{
     notices::{self, Notice},
 };
 
-/// In Raven's home, the last pinned build the user was offered. The OS
-/// notification that asked before kept `discord-update.prompted`, and could
-/// go unseen, so the dialog keeps its own record.
 const PROMPTED: &str = "discord-update.asked";
 const WHERE: &str = "User Settings -> Raven -> Updater";
-/// How long a start's dialog waits for Discord's window to draw.
 const WINDOW_WAIT: Duration = Duration::from_secs(60);
-/// How long a dialog stays open unanswered before it counts as closed.
 const ANSWER_WAIT: Duration = Duration::from_hours(24);
 
-/// Set while a download a dialog started runs, so its outcome shows in a
-/// dialog too.
 static FOLLOWING: AtomicBool = AtomicBool::new(false);
 
-/// What became of a dialog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer {
-    /// The button at this index was pressed.
     Pressed(usize),
-    /// It was closed without a press.
     Closed,
-    /// Discord drew no dialog in time.
     NotShown,
 }
 
-/// Waits up to [`WINDOW_WAIT`] for Discord's window to draw dialogs.
 fn window_ready() -> bool {
     let until = Instant::now() + WINDOW_WAIT;
     while !(modal::hooked() && modal::window_seen()) {
@@ -55,8 +36,6 @@ fn window_ready() -> bool {
     true
 }
 
-/// Asks in a Discord dialog once Discord's window draws. Blocks, so it runs
-/// off Discord's threads.
 pub fn ask(title: &str, body: &str, buttons: &[&str]) -> Answer {
     if !window_ready() {
         return Answer::NotShown;
@@ -82,15 +61,10 @@ pub fn ask(title: &str, body: &str, buttons: &[&str]) -> Answer {
     usize::try_from(index).map_or(Answer::Closed, Answer::Pressed)
 }
 
-/// Shows the outcome of the download about to start in dialogs, for one
-/// started from a dialog or a banner.
 pub fn follow() {
     FOLLOWING.store(true, Ordering::Relaxed);
 }
 
-/// Downloads `distro` for the Raven update waiting on it, and asks for the
-/// restart once it is ready. A start that finds it still missing downloads it
-/// again.
 pub fn fetch(distro: Distro) {
     log::info!(
         "discord update: downloading Discord {} for Raven",
@@ -102,8 +76,6 @@ pub fn fetch(distro: Distro) {
     }
 }
 
-/// Offers `distro` unless it or a newer build was offered before. Blocks
-/// until it is answered.
 pub fn offer(distro: &Distro) {
     let title = format!("Discord update for Raven {RAVEN}");
     let body = format!(
@@ -112,8 +84,6 @@ pub fn offer(distro: &Distro) {
         distro.version,
         mb(distro.size)
     );
-    // Recorded only once a dialog can draw, so a start that shows none asks
-    // again next time.
     if !window_ready() || !once_per_pin(PROMPTED, &distro.version) {
         return;
     }
@@ -131,7 +101,6 @@ pub fn offer(distro: &Distro) {
     }
 }
 
-/// Follows a download a dialog started, as `discord_update` moves it along.
 pub fn changed(state: &State) {
     if !FOLLOWING.load(Ordering::Relaxed) {
         return;
@@ -140,7 +109,6 @@ pub fn changed(state: &State) {
         State::Ready(label) => {
             FOLLOWING.store(false, Ordering::Relaxed);
             let title = format!("{label} is ready");
-            // Asking blocks, and this runs on the download's thread.
             thread::spawn(move || {
                 let body = if raven_runtime::update::found()
                     .is_some_and(|found| found.loader.is_some())
@@ -166,14 +134,11 @@ pub fn changed(state: &State) {
             FOLLOWING.store(false, Ordering::Relaxed);
             banner("Discord update failed", err);
         }
-        // Canceled from the Updater row, which offers it again.
         State::Available(_) => FOLLOWING.store(false, Ordering::Relaxed),
         _ => {}
     }
 }
 
-/// A banner inside Discord that stays until closed, or the OS's plain
-/// notification before banners can draw.
 fn banner(title: &str, body: &str) {
     let notice = Notice {
         duration: None,

@@ -1,7 +1,3 @@
-//! Canonical sRGB/HSLA color types, CSS color parsing, and WCAG contrast
-//! helpers.
-
-/// 8-bit sRGB color with alpha.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Color {
     pub r: u8,
@@ -10,7 +6,6 @@ pub struct Color {
     pub a: u8,
 }
 
-/// Hue, saturation, lightness, alpha, each normalized to `0.0..=1.0`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Hsla {
@@ -20,7 +15,6 @@ pub struct Hsla {
     pub a: f32,
 }
 
-/// Clamps to `0.0..=1.0`, treating `NaN` as `0.0`.
 #[must_use]
 pub const fn clamp01(v: f32) -> f32 {
     if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }
@@ -28,7 +22,6 @@ pub const fn clamp01(v: f32) -> f32 {
 
 fn channel_to_u8(v: f32) -> u8 {
     let scaled = (clamp01(v) * 255.0).round();
-    // `scaled` is guaranteed finite in `0.0..=255.0`.
     #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     {
         scaled as u8
@@ -50,27 +43,22 @@ impl Color {
         Self { r, g, b, a }
     }
 
-    /// Packs channels as `0xRRGGBBAA`.
     #[must_use]
     pub const fn to_rgba_u32(self) -> u32 {
         u32::from_be_bytes([self.r, self.g, self.b, self.a])
     }
 
-    /// Unpacks `0xRRGGBBAA`.
     #[must_use]
     pub const fn from_rgba_u32(packed: u32) -> Self {
         let [r, g, b, a] = packed.to_be_bytes();
         Self { r, g, b, a }
     }
 
-    /// Packs channels as `0xAARRGGBB`, the order the mobile bridge carries
-    /// colors in.
     #[must_use]
     pub const fn to_argb_u32(self) -> u32 {
         u32::from_be_bytes([self.a, self.r, self.g, self.b])
     }
 
-    /// Unpacks `0xAARRGGBB`.
     #[must_use]
     pub const fn from_argb_u32(packed: u32) -> Self {
         let [a, r, g, b] = packed.to_be_bytes();
@@ -147,7 +135,6 @@ impl Color {
         )
     }
 
-    /// Shifts HSL lightness by `delta` (positive brightens, negative darkens).
     #[must_use]
     pub fn shift_lightness(self, delta: f32) -> Self {
         let mut hsla = self.to_hsla();
@@ -155,7 +142,6 @@ impl Color {
         Self::from_hsla(hsla)
     }
 
-    /// Linear sRGB blend from `self` toward `other` by `t` in `0.0..=1.0`.
     #[must_use]
     pub fn mix(self, other: Self, t: f32) -> Self {
         let t = clamp01(t);
@@ -172,7 +158,6 @@ impl Color {
         )
     }
 
-    /// WCAG 2.1 relative luminance in `0.0..=1.0`.
     #[must_use]
     pub fn relative_luminance(self) -> f32 {
         let linear = |channel: u8| -> f32 {
@@ -189,7 +174,6 @@ impl Color {
         )
     }
 
-    /// WCAG 2.1 contrast ratio in `1.0..=21.0`.
     #[must_use]
     pub fn contrast_ratio(self, other: Self) -> f32 {
         let l1 = self.relative_luminance();
@@ -198,7 +182,6 @@ impl Color {
         (hi + 0.05) / (lo + 0.05)
     }
 
-    /// Picks white or dark ink, whichever gives higher WCAG contrast on `self`.
     #[must_use]
     pub fn readable_foreground(self) -> Self {
         if self.contrast_ratio(Self::WHITE) >= self.contrast_ratio(Self::DARK_INK) {
@@ -244,7 +227,6 @@ pub fn rgb_to_hsla(r: f32, g: f32, b: f32, a: f32) -> Hsla {
     }
 }
 
-/// Parses a leading finite number and its trailing unit slice.
 pub(crate) fn parse_number(s: &str) -> Option<(f32, &str)> {
     let end = s
         .char_indices()
@@ -325,22 +307,11 @@ fn named_css_color(name: &str) -> Option<Color> {
     Some(Color::rgb(rgb.0, rgb.1, rgb.2))
 }
 
-/// Parses `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb[a]()`, `hsl[a]()`,
-/// `oklch()`, `color-mix(in hsl, ...)`, `transparent`, common CSS named
-/// colors, and bare channel triplets.
-///
-/// Bare triplets (`37, 172, 232`) are the `BetterDiscord` convention for
-/// vars later spliced into `rgba(var(--accent), 0.5)`; accent vars are
-/// also picked directly, so they must parse as colors themselves.
 #[must_use]
 pub fn parse_css_color(raw: &str) -> Option<Color> {
     parse_css_color_inner(raw, 0)
 }
 
-/// Maximum `color-mix` nesting accepted while parsing one value. Imported
-/// themes are untrusted input: without a budget, thousands of nested mixes
-/// inside the 1 MiB import cap exhaust the stack (each level also keeps a
-/// lowercase copy alive).
 const MAX_COLOR_NEST: usize = 8;
 
 fn parse_css_color_inner(raw: &str, depth: usize) -> Option<Color> {
@@ -366,7 +337,6 @@ fn parse_css_color_inner(raw: &str, depth: usize) -> Option<Color> {
         let [r, g, b, a] = u32::from_str_radix(&expanded, 16).ok()?.to_be_bytes();
         return Some(Color::rgba(r, g, b, a));
     }
-    // Bare triplet, see the note above: exactly three unitless integers.
     if lower.contains(',') {
         let parts: Vec<&str> = lower.split(',').map(str::trim).collect();
         if parts.len() == 3 {
@@ -427,7 +397,6 @@ fn parse_css_color_inner(raw: &str, depth: usize) -> Option<Color> {
     None
 }
 
-/// Parses `oklch(<light> <chroma> <hue> [/ <alpha>]?)`.
 fn parse_oklch(text: &str) -> Option<Color> {
     let args = color_args(text)?;
     if args.len() < 3 || !matches!(args[0].1, "" | "%") || !args[1].1.is_empty() || args[1].0 < 0.0
@@ -455,8 +424,6 @@ fn parse_oklch(text: &str) -> Option<Color> {
     ))
 }
 
-/// Converts OKLCH to sRGB, clamping out-of-gamut channels (full CSS gamut
-/// mapping is out of scope for theme variables).
 fn oklch_to_color(light: f32, chroma: f32, turns: f32, alpha: f32) -> Color {
     let angle = turns * std::f32::consts::TAU;
     let (sin, cos) = angle.sin_cos();
@@ -499,7 +466,6 @@ fn oklch_to_color(light: f32, chroma: f32, turns: f32, alpha: f32) -> Color {
     )
 }
 
-/// Splits on commas outside parentheses.
 fn split_top_level_commas(text: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut depth = 0usize;
@@ -519,8 +485,6 @@ fn split_top_level_commas(text: &str) -> Vec<&str> {
     parts
 }
 
-/// Evaluates `color-mix(in hsl, <color> [<pct>]?, <color> [<pct>]?)` with
-/// literal color operands. Other interpolation spaces are rejected.
 fn color_mix_hsl(text: &str, depth: usize) -> Option<Color> {
     if depth >= MAX_COLOR_NEST {
         return None;
@@ -555,9 +519,6 @@ fn color_mix_hsl(text: &str, depth: usize) -> Option<Color> {
     let w2 = p2 / sum;
     let c1 = first.to_hsla();
     let c2 = second.to_hsla();
-    // Saturation and lightness interpolate alpha-premultiplied (CSS Color 4
-    // 13.5); hue does not, and exact 180-degree differences keep their sign
-    // (13.6.1 adjusts only differences strictly beyond 180).
     let (s1, s2) = (c1.s * c1.a, c2.s * c2.a);
     let (l1, l2) = (c1.l * c1.a, c2.l * c2.a);
     let hue = if c1.s <= 1.0e-6 {
@@ -590,10 +551,7 @@ fn color_mix_hsl(text: &str, depth: usize) -> Option<Color> {
     }))
 }
 
-/// One `color-mix` operand: a literal color and its optional percentage.
 fn color_mix_operand(part: &str, depth: usize) -> Option<(Color, Option<f32>)> {
-    // A percentage suffix commits to that split: retrying the whole operand
-    // after a failed head re-evaluates nested mixes exponentially.
     if let Some((head, tail)) = part.rsplit_once(char::is_whitespace)
         && let Some((pct, "%")) = parse_number(tail.trim())
     {

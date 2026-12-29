@@ -1,6 +1,3 @@
-//! Wasm plugins' pages: their node trees as views on a plugin full-screen
-//! page, swapped in place when the tree changes.
-
 use std::{
    collections::HashMap,
    sync::{
@@ -61,13 +58,10 @@ const DANGER: i64 = 0xFFDA_373C;
 const FILL: i64 = 0xFF4E_5058;
 const LINE: i64 = 0x33F6_F6F7;
 
-/// Phone page ids for wasm pages, clear of the ones JS pages count up from.
 const FIRST_PAGE: u32 = 1 << 31;
 
-/// The wasm host's page behind a phone page id.
 struct Shown {
    id:  u64,
-   /// The profile tab and profile a tab's page is drawn on.
    tab: Option<(ContributionId, Place)>,
 }
 
@@ -100,7 +94,6 @@ pub fn open(id: u64, page: &PageSpec) {
    });
 }
 
-/// Draws wasm page `id` as profile tab `tab`'s page on `user`'s profile.
 pub fn show_tab(tab: ContributionId, user: u64, id: u64, page: &PageSpec) {
    let phone = next_page();
    let place = Place::User(Some(user.to_string()));
@@ -145,8 +138,6 @@ pub fn close(id: u64) {
    }
 }
 
-/// Whether phone page `page` belongs to a wasm plugin, telling it the user
-/// closed the page when it does.
 pub fn closed(page: u32) -> bool {
    if page < FIRST_PAGE {
       return false;
@@ -158,7 +149,6 @@ pub fn closed(page: u32) -> bool {
    true
 }
 
-/// Sends a press, a toggle or typing on phone page `page` to its plugin.
 pub fn event(page: u32, event: PageEvent) {
    let id = pages().get(&page).map(|shown| shown.id);
    if let Some(id) = id {
@@ -204,8 +194,6 @@ fn label(text: &str, size: f64, weight: i32, color: i64) -> Draft {
    )
 }
 
-/// A label inside something pressable, which a selectable text would take
-/// the press from.
 fn caption(text: &str, size: f64, weight: i32, color: i64) -> Draft {
    let mut caption = label(text, size, weight, color);
    caption.set(Prop::SELECTABLE, None);
@@ -220,14 +208,8 @@ fn pressable(mut draft: Draft, label: &str, press: Handler) -> Draft {
    draft
 }
 
-/// Room under a dialog's footer for the system navigation bar, which the page
-/// scrolls under.
 const UNDER_FOOTER: f32 = 48.0;
 
-/// A control: picks as settings rows with a check on the pick, and a
-/// checkbox as one row checked while it is. Phoenix has no settings row like
-/// the others, so the runtime refuses them on phones before a page can hold
-/// one.
 fn control(page: u32, node: &PageNode) -> Draft {
    match &node.kind {
       PageKind::Select { entries, selected } | PageKind::Radio { entries, selected } => {
@@ -244,8 +226,6 @@ fn control(page: u32, node: &PageNode) -> Draft {
    }
 }
 
-/// What phone page `phone` shows: the page's tree, under a dialog's subtitle
-/// and over its footer.
 fn body(phone: u32, page: &PageSpec) -> Draft {
    let root = draft(phone, &page.root);
    let Some(dialog) = &page.dialog else {
@@ -280,7 +260,6 @@ fn body(phone: u32, page: &PageSpec) -> Draft {
    )
 }
 
-/// `node` as views on phone page `page`.
 pub fn draft(page: u32, node: &PageNode) -> Draft {
    let kids = || node.children.iter().map(|child| draft(page, child)).collect();
    match &node.kind {
@@ -371,12 +350,10 @@ pub fn draft(page: u32, node: &PageNode) -> Draft {
             Vec::new(),
          )
       },
-      // Picks, checkboxes and the controls only desktop draws.
       _ => control(page, node),
    }
 }
 
-/// A captured layout of Phoenix's settings in the theme's colors.
 fn template(node: &raven_ui_mobile::Node) -> Draft {
    let mut draft = Draft::from_node(node);
    template_props(&mut draft.props);
@@ -384,8 +361,6 @@ fn template(node: &raven_ui_mobile::Node) -> Draft {
    draft
 }
 
-/// The entries as rows of Phoenix's settings with a check on the pick, the
-/// way plugin select settings draw a select.
 fn select(page: u32, key: u32, entries: &[SelectEntry], selected: Option<&str>) -> Draft {
    group(entries.iter().map(|entry| {
       let on = selected == Some(entry.value.as_str());
@@ -397,7 +372,6 @@ fn select(page: u32, key: u32, entries: &[SelectEntry], selected: Option<&str>) 
    }))
 }
 
-/// `rows` in one of Phoenix's settings groups, a divider between each two.
 fn group(rows: impl Iterator<Item = Draft>) -> Draft {
    let layouts = templates();
    let mut group = template(&layouts.group);
@@ -410,10 +384,7 @@ fn group(rows: impl Iterator<Item = Draft>) -> Draft {
    group
 }
 
-/// A row of Phoenix's settings showing `label`, with a check when `on`, as
-/// its selects and multi-selects draw an option.
 fn check_row(label: &str, on: bool, press: Handler) -> Draft {
-   // `root > row > [icon, label, chevron wrap > chevron]`
    let mut row = template(&templates().button_row);
    row.props.retain(|(prop, _)| !is_radius(*prop));
    if let Some(inner) = row.kids.first_mut()
@@ -596,7 +567,6 @@ fn toggle(page: u32, key: u32, text: &str, on: bool) -> Draft {
    row
 }
 
-/// Phoenix's search box without its icon, `root > frame > row > input`.
 fn input(page: u32, key: u32, text: &str, placeholder: &str, multiline: bool) -> Draft {
    let mut root = Draft::from_node(&templates().input);
    let Some(row) = root

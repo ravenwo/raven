@@ -1,6 +1,3 @@
-//! How many quick reactions the message hover bar shows, for the
-//! `quick-reactions-<n>` tweak.
-
 use std::sync::OnceLock;
 
 use raven_runtime::Tweak;
@@ -30,15 +27,11 @@ pub fn ready() -> bool {
     TAKE.get().is_some()
 }
 
-/// Shows `count` quick reactions, or Phoenix's own number for `None`. False
-/// when the take was not found, no longer holds a count, or is not writable.
 pub fn set(count: Option<u8>) -> bool {
     let (Some(&at), Some(state)) = (TAKE.get(), raven_runtime::state()) else {
         return false;
     };
     let count = count.unwrap_or(reactions::SHIPPED).clamp(1, MOST);
-    // The address can come from the locator cache, so check it still holds a
-    // count this module could have written.
     let code = state
         .image
         .read(at, 4)
@@ -51,9 +44,6 @@ pub fn set(count: Option<u8>) -> bool {
     if held == count {
         return true;
     }
-    // SAFETY: the four bytes at `at` are the take's `imm32` or `movz` (checked
-    // above), one aligned word on arm64, and old and new counts differ only in
-    // the immediate, so a thread running the take sees either whole count.
     match unsafe {
         state
             .image

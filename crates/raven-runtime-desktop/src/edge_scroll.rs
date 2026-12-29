@@ -1,7 +1,3 @@
-//! Scrolls a page's code box sideways while a drag that started in it runs
-//! past its left or right edge, as editors do, from GPUI's scroll handle and a
-//! mouse-move listener ([`raven_sigs::locate::scroll`]).
-
 use std::{
     collections::HashMap,
     ffi::c_void,
@@ -22,7 +18,6 @@ use crate::{
 type ScrollNewFn = unsafe extern "C" fn() -> usize;
 type SetOffsetFn = unsafe extern "C" fn(*const usize, f32, f32);
 
-/// What a code box needs to scroll itself while a drag runs past its sides.
 #[derive(Clone, Copy)]
 struct Edges {
     handle: ScrollHandle,
@@ -57,14 +52,10 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
     }
 }
 
-/// How near a code box's side a drag starts scrolling it, in pixels.
 const EDGE: f32 = 24.0;
-/// Scroll speed in pixels per second: the slowest at the edge, how much
-/// faster each pixel past it goes, and the fastest.
 const SLOWEST: f32 = 400.0;
 const PER_PIXEL: f32 = 40.0;
 const FASTEST: f32 = 4000.0;
-/// The longest step a late frame may take, so a stall does not jump.
 const LONGEST_STEP_MS: u64 = 50;
 
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
@@ -73,22 +64,14 @@ fn now_ms() -> u64 {
     u64::try_from(START.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// One code box's scroll handle and the drag over it. Leaked: the listener
-/// holds it for as long as GPUI keeps the box's listener.
 struct Edge {
-    /// The `ScrollHandle`'s `Rc`, one reference ours for good.
     handle: usize,
     page: AtomicU64,
-    /// A drag that started inside the box holds the left button.
     dragged: AtomicBool,
-    /// `f32` bits: pixels per second to reveal, positive to the right.
     speed: AtomicU32,
-    /// When the last step ran, in [`now_ms`].
     stepped: AtomicU64,
 }
 
-/// Per box id, so GPUI's element state, which copies the handle's offset once,
-/// keeps reading the same handle.
 static BOXES: LazyLock<Mutex<HashMap<String, &'static Edge>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
@@ -104,9 +87,6 @@ static MOVE_VTBL: RcFnVtbl = RcFnVtbl {
 
 const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
 
-/// Tracks `div`, the code box `id` on page `page`, with its own scroll handle,
-/// steps it by the speed a drag past its side set, and listens for the drag.
-/// Runs each frame the box is built, on the UI thread.
 pub fn attach(div: &mut RawDiv, id: &str, page: u64) {
     let Some(edges) = EDGES.get() else {
         return;
@@ -120,7 +100,6 @@ pub fn attach(div: &mut RawDiv, id: &str, page: u64) {
         .unwrap_or_else(PoisonError::into_inner)
         .entry(id.to_owned())
         .or_insert_with(|| {
-            // SAFETY: `sigs` checked `new` takes nothing and returns the `Rc`.
             let handle = unsafe { std::mem::transmute::<usize, ScrollNewFn>(layout.new)() };
             Box::leak(Box::new(Edge {
                 handle,
@@ -130,8 +109,6 @@ pub fn attach(div: &mut RawDiv, id: &str, page: u64) {
                 stepped: AtomicU64::new(0),
             }))
         });
-    // SAFETY: `set_offset` takes the address of a `ScrollHandle`, here our
-    // copy of its `Rc` pointer; the offset cell is free between frames.
     let set_offset = |x: f32, y: f32| unsafe {
         std::mem::transmute::<usize, SetOffsetFn>(layout.set_offset)(&raw const edge.handle, x, y);
     };
@@ -147,9 +124,6 @@ pub fn attach(div: &mut RawDiv, id: &str, page: u64) {
     let now = now_ms();
     let elapsed = now.saturating_sub(edge.stepped.swap(now, Ordering::Relaxed));
     if speed != 0.0 {
-        // SAFETY: the handle's `offset` is a live `Rc<RefCell<Point>>` and
-        // `max_offset` a `Size` in the handle, both decoded by `sigs`; the cell
-        // is read only when nothing borrows it.
         let point = unsafe {
             let handle = std::ptr::with_exposed_provenance::<u8>(edge.handle);
             let cell = handle
@@ -169,7 +143,6 @@ pub fn attach(div: &mut RawDiv, id: &str, page: u64) {
             #[expect(clippy::cast_precision_loss, reason = "at most LONGEST_STEP_MS")]
             let seconds = elapsed.min(LONGEST_STEP_MS) as f32 / 1000.0;
             let next = speed.mul_add(-seconds, x).clamp(-max.max(0.0), 0.0);
-            // Stop at either end, since every step asks for the next frame.
             if (next - x).abs() < f32::EPSILON && seconds > 0.0 {
                 edge.speed.store(0, Ordering::Relaxed);
             } else {
@@ -178,10 +151,6 @@ pub fn attach(div: &mut RawDiv, id: &str, page: u64) {
             }
         }
     }
-    // SAFETY: `interactivity` is the div's live `Interactivity`, whose
-    // `tracked_scroll_handle` starts empty and takes one counted reference;
-    // `push` was located for its mouse-move listeners, and `edge` lives
-    // forever.
     unsafe {
         let strong = std::ptr::with_exposed_provenance_mut::<usize>(edge.handle);
         strong.write(strong.read() + 1);
@@ -198,8 +167,6 @@ pub fn attach(div: &mut RawDiv, id: &str, page: u64) {
     }
 }
 
-/// A mouse move anywhere in the window: while a drag that started in the box
-/// runs past one of its sides, sets how fast the box scrolls that way.
 unsafe fn on_move(
     data: *const Edge,
     event: *const u8,
@@ -213,9 +180,6 @@ unsafe fn on_move(
             return;
         };
         let moves = edges.moves;
-        // SAFETY: `data` is the leaked `Edge` this listener was pushed with,
-        // and GPUI passes the live event and the box's hitbox, read at the
-        // offsets `sigs` decoded.
         let (edge, [x, y], held, [left, top, width, height]) = unsafe {
             (
                 &*data,
@@ -263,8 +227,6 @@ unsafe fn on_move(
             #[cfg(any(x86_desktop, target_os = "macos"))]
             {
                 let window = window.cast_mut();
-                // SAFETY: GPUI supplies the live Window and App. Its animation
-                // scheduler requires a current render entity, which input may lack.
                 let requested = unsafe {
                     crate::redraw::read_current_view(window).is_some()
                         && crate::modal::request_animation_frame(window, app.cast())

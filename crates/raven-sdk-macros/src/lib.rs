@@ -1,27 +1,3 @@
-//! `#[raven_sdk::plugin(..)]` on a plugin's `impl Plugin` sets up the crate:
-//!
-//! - its world, `raven:plugin/base` plus one `with-*` world per grant, so the
-//!   component imports exactly the interfaces its grants allow, and an export
-//!   for each handler the `impl` implements
-//! - the bindings for that world, through `wit_bindgen::generate!`
-//! - the `raven:manifest` custom section the host reads its metadata from
-//! - the `Plugin` trait the `impl` fills in
-//!
-//! ```ignore
-//! struct ClearUrls;
-//!
-//! #[raven_sdk::plugin(
-//!    tags: Hook,
-//!    grants: [rewrite, messages],
-//!    description: "Removes tracking parameters from links",
-//!    version: "0.2.0",
-//!    author: "amaanq",
-//! )]
-//! impl Plugin for ClearUrls {
-//!    fn send(tag: Hook, text: String, _place: Place) -> Verdict { ... }
-//! }
-//! ```
-
 mod json;
 mod settings;
 
@@ -42,7 +18,6 @@ use syn::{
    punctuated::Punctuated,
 };
 
-/// What a grant adds to the plugin's world.
 #[derive(Clone, Copy)]
 enum Grant {
    Gateway,
@@ -93,7 +68,6 @@ impl Grant {
    }
 }
 
-/// The `raven:manifest` section's JSON.
 #[derive(Default, Serialize)]
 #[serde(rename_all = "kebab-case")]
 struct Manifest {
@@ -107,15 +81,12 @@ struct Manifest {
    platform:    Option<Vec<String>>,
    #[serde(skip_serializing_if = "Option::is_none")]
    enabled:     Option<bool>,
-   /// Shown on the site before installing.
    #[serde(skip_serializing_if = "Option::is_none")]
    warning:     Option<String>,
-   /// Kept off the site and out of updates, for dev builds.
    #[serde(skip_serializing_if = "std::ops::Not::not")]
    unlisted:    bool,
    #[serde(skip_serializing_if = "Option::is_none")]
    min_raven: Option<String>,
-   /// Offers a restart after its switch or settings change.
    #[serde(skip_serializing_if = "std::ops::Not::not")]
    restart:     bool,
 }
@@ -123,11 +94,8 @@ struct Manifest {
 struct Plugin {
    grants:   Vec<Grant>,
    manifest: Manifest,
-   /// The type implementing the generated `Plugin` trait, from the `impl`.
    ty:       Option<syn::Path>,
-   /// What the plugin's handlers receive in place of the raw `u32` tag.
    tags:     Option<syn::Path>,
-   /// A `#[derive(Settings)]` struct the settings page comes from.
    settings: Option<Ident>,
 }
 
@@ -191,8 +159,6 @@ impl Parse for Plugin {
    }
 }
 
-/// One handler interface: the `Plugin` methods it forwards to, which put it in
-/// the plugin's world when the plugin implements any of them.
 struct Handler {
    export:  &'static str,
    grant:   Option<(&'static str, bool)>,
@@ -272,7 +238,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          let key = quote::format_ident!("{settings}Key");
          (
             quote! {
-               /// `settings` holds every setting as it is now.
                async fn setting_changed(_key: #key, _settings: #settings) {}
             },
             quote! {
@@ -326,17 +291,14 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
             ) {
             }
 
-            /// What a decorator draws for item `id`.
             fn render(_tag: Tag, _id: u64) -> Option<#imports::ui::Rendered> {
                None
             }
 
-            /// Whether a `conditional` message action shows for `message`.
             fn action_visible(_tag: Tag, _message: &#imports::entities::Message) -> bool {
                true
             }
 
-            /// `child` is the index of the submenu row pressed, if one was.
             async fn message_action(
                _tag: Tag,
                _child: Option<u32>,
@@ -344,7 +306,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
             ) {
             }
 
-            /// What a double tap on `message` starts, if this plugin decides it.
             fn double_tapped(
                _tag: Tag,
                _message: &#imports::entities::Message,
@@ -399,7 +360,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          grant:   None,
          methods: &["message_clicked"],
          items:   quote! {
-            /// Whether this plugin takes a click on `message` from Discord.
             fn message_clicked(_tag: Tag, _message: &#imports::entities::Message) -> bool {
                false
             }
@@ -418,8 +378,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          grant:   None,
          methods: &["menu_action_visible", "menu_children", "menu_action"],
          items:   quote! {
-            /// Whether a `conditional` menu row shows for the person, channel
-            /// or server the menu is on.
             fn menu_action_visible(
                _tag: Tag,
                _target: #imports::ui::MenuTarget,
@@ -428,9 +386,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
                true
             }
 
-            /// The rows of a menu row's submenu, asked as it opens, so a label
-            /// can say what pressing it will do for this person, channel or
-            /// server. An empty list keeps the rows the plugin registered.
             fn menu_children(
                _tag: Tag,
                _target: #imports::ui::MenuTarget,
@@ -439,8 +394,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
                Vec::new()
             }
 
-            /// A press on a row added with `add_menu_action`, on the thing the
-            /// menu is on.
             async fn menu_action(
                _tag: Tag,
                _child: Option<u32>,
@@ -490,7 +443,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          grant:   None,
          methods: &["gif_action"],
          items:   quote! {
-            /// A press on this plugin's row in the GIF picker's menu.
             async fn gif_action(_tag: Tag, _gif: #imports::ui::PickedGif) {}
          },
          forward: quote! {
@@ -509,8 +461,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          grant:   None,
          methods: &["voice_join_requested"],
          items:   quote! {
-            /// The user picked voice channel `channel` to join, before Discord
-            /// connects. `Drop` cancels the join.
             fn voice_join_requested(
                _tag: Tag,
                _channel: u64,
@@ -537,10 +487,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          grant:   None,
          methods: &["account_switched"],
          items:   quote! {
-            /// Another signed-in account came to the front, `user`. Desktop
-            /// keeps every account connected, so a switch sends no READY. By
-            /// now `current_user` names `user` and Discord requests go out as
-            /// it.
             async fn account_switched(_user: u64) {}
          },
          forward: quote! {
@@ -584,9 +530,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          grant:   None,
          methods: &["command_with"],
          items:   quote! {
-            /// A command registered with `commands::declare`, run with its
-            /// parameters' values in declared order. Without it, such a
-            /// command reaches `command` with the values as one line.
             async fn command_with(
                _tag: Tag,
                _arguments: Vec<#imports::commands::Argument>,
@@ -615,9 +558,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          grant:   None,
          methods: &["suggestions"],
          items:   quote! {
-            /// Values for a parameter marked with `Command::suggest`, while
-            /// `typed` is in it and the other parameters hold `arguments`.
-            /// Discord lists the first 25.
             async fn suggestions(
                _tag: Tag,
                _parameter: String,
@@ -650,11 +590,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          grant:   None,
          methods: &["invoked"],
          items:   quote! {
-            /// A command registered with `commands::declare_command`, run
-            /// with its subcommand's path and its options' values, and one
-            /// registered with `commands::declare` when `command_with` is
-            /// missing. Without it such a command reaches `command_with`, or
-            /// else `command` with the path and values as one line.
             async fn invoked(
                _tag: Tag,
                _invocation: #imports::commands::Invocation,
@@ -683,10 +618,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          grant:   None,
          methods: &["option_suggestions"],
          items:   quote! {
-            /// Values for an option marked `autocomplete` while `typed` is in
-            /// it. `invocation` holds the subcommand's path and the other
-            /// options' values. The host prefers it to `suggestions`, and
-            /// Discord lists the first 25.
             async fn option_suggestions(
                _tag: Tag,
                _invocation: #imports::commands::Invocation,
@@ -764,8 +695,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          grant:   Some(("gateway_send", gateway_send)),
          methods: &["gateway_send"],
          items:   quote! {
-            /// A frame the client is about to send, with an opcode
-            /// `gateway_send::intercept` hooked. `d` is its `d` as JSON. Desktop only.
             fn gateway_send(
                _tag: Tag,
                _op: u32,
@@ -880,7 +809,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
                #handlers::messages_handler::Verdict::Keep
             }
 
-            /// Text for the message box in place of Discord's own pick.
             fn emoji_picked(
                _tag: Tag,
                _emoji: u64,
@@ -889,7 +817,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
                None
             }
 
-            /// Whether this plugin takes the pick, so Discord sends nothing.
             fn sticker_picked(_tag: Tag, _sticker: u64, _place: #imports::types::Place) -> bool {
                false
             }
@@ -1043,14 +970,10 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
          generate_all,
       });
 
-      // Smallest allocator measured that stays flat on a fragmented heap
-      // (lol_alloc's free list ran 2.4x slower per hook after churn).
       #[global_allocator]
       static Raven_ALLOCATOR: ::raven_sdk::talc::wasm::WasmDynamicTalc =
          ::raven_sdk::talc::wasm::new_wasm_dynamic_allocator();
 
-      // Lets `init` pass host errors up with `?`. The derived `Debug` would
-      // add about 10 KB of formatting code to the plugin.
       #(
          impl From<#errors> for String {
             fn from(err: #errors) -> Self {
@@ -1063,8 +986,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
       #json_traits
       #named_endpoints
 
-      /// An optional text option without choices, bounds or suggestions, to
-      /// fill in with `..Default::default()`.
       impl Default for #imports::commands::CommandOption {
          fn default() -> Self {
             Self {
@@ -1087,19 +1008,13 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
       #[used]
       static Raven_MANIFEST: [u8; #length] = *#bytes;
 
-      /// What handlers get as `tag`, a `#[derive(raven_sdk::Tag)]` enum when
-      /// the plugin passes `tags`. A tag outside it gets the handler's
-      /// do-nothing answer.
       type Tag = #tags;
 
-      /// The calls the host makes into the plugin. Only handlers the plugin
-      /// implements are exported, and their partners default to doing nothing.
       trait Plugin {
          async fn init() -> Result<(), String> {
             Ok(())
          }
 
-         /// Runs what `host::defer(tag, id)` asked for.
          async fn deferred(_tag: Tag, _id: u64) {}
 
          #(#items)*
@@ -1109,7 +1024,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
 
       impl #handlers::lifecycle::Guest for RavenExports {
          async fn init() -> Result<(), String> {
-            // `plugin-pack --dev` sets the cfg. Release builds abort on panic before any hook runs.
             #[allow(unexpected_cfgs)]
             {
                #[cfg(raven_dev)]
@@ -1135,8 +1049,6 @@ fn expand(plugin: Plugin, implemented: &[String]) -> syn::Result<proc_macro2::To
    })
 }
 
-/// Turns a fieldless enum into the `tags` type `plugin` takes, numbering its
-/// variants from 0 in order.
 #[proc_macro_derive(Tag)]
 pub fn tag(input: TokenStream) -> TokenStream {
    let input = parse_macro_input!(input as syn::DeriveInput);
@@ -1184,12 +1096,6 @@ pub fn tag(input: TokenStream) -> TokenStream {
    .into()
 }
 
-/// A plugin's settings page as a struct.
-///
-/// `bool` fields are switches, `String` fields text (`multiline` or
-/// `secret`), `f64` numbers, and `#[derive(Choice)]` enums selects. Each field
-/// takes `#[setting(key = "..", title = "..", description = "..", default =
-/// ..)]`, and the key is where the value is saved.
 #[proc_macro_derive(Settings, attributes(setting))]
 pub fn derive_settings(input: TokenStream) -> TokenStream {
    let input = parse_macro_input!(input as syn::DeriveInput);
@@ -1198,8 +1104,6 @@ pub fn derive_settings(input: TokenStream) -> TokenStream {
       .into()
 }
 
-/// The options of a select setting, each `#[choice(value = "..", label =
-/// "..")]`.
 #[proc_macro_derive(Choice, attributes(choice))]
 pub fn derive_choice(input: TokenStream) -> TokenStream {
    let input = parse_macro_input!(input as syn::DeriveInput);
@@ -1208,9 +1112,6 @@ pub fn derive_choice(input: TokenStream) -> TokenStream {
       .into()
 }
 
-/// Reads a struct of named fields, or a unit enum from a string, out of JSON
-/// the host parsed. Fields take `#[json(rename = "..")]` and `#[json(default)]`,
-/// and missing `Option` fields read as None.
 #[proc_macro_derive(FromJson, attributes(json))]
 pub fn derive_from_json(input: TokenStream) -> TokenStream {
    let input = parse_macro_input!(input as syn::DeriveInput);
@@ -1219,8 +1120,6 @@ pub fn derive_from_json(input: TokenStream) -> TokenStream {
       .into()
 }
 
-/// Writes a struct of named fields as a JSON object, or a unit enum as a
-/// string. Fields take `#[json(rename = "..")]` and `#[json(skip_if_none)]`.
 #[proc_macro_derive(ToJson, attributes(json))]
 pub fn derive_to_json(input: TokenStream) -> TokenStream {
    let input = parse_macro_input!(input as syn::DeriveInput);

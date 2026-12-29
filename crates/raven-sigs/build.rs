@@ -1,7 +1,3 @@
-//! Hashes the locators' sources, and the decoders in `raven-hook` they read
-//! code through, into `PHOENIX_SIGS_SOURCE`, so a saved locator result is only
-//! reused by the code that found it.
-
 use std::{
     fs,
     path::{Path, PathBuf},

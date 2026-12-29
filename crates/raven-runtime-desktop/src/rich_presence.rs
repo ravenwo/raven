@@ -1,7 +1,3 @@
-//! Rich presence through Discord's own local RPC endpoint. The endpoint runs
-//! in this process, so only a pipe whose server is this process is used, and
-//! Discord publishes the activity itself.
-
 use std::{
     collections::BTreeMap,
     sync::{
@@ -66,9 +62,6 @@ impl Pipe {
         }
     }
 
-    /// Drops the answers to earlier commands. Returns false when a frame was
-    /// cut short, which leaves the stream misaligned, so the caller drops the
-    /// link instead of reusing it.
     fn drain(&self) -> bool {
         while self.waiting() {
             if self
@@ -149,7 +142,6 @@ fn set_activity(link: &Link, activity: &Json) -> Result<(), PresenceRefusal> {
     Ok(())
 }
 
-/// Shows `activity` for `plugin` under `application`.
 pub fn show(plugin: &str, application: u64, activity: &Json) -> Result<(), PresenceRefusal> {
     let mut links = LINKS.lock().unwrap_or_else(PoisonError::into_inner);
     if links
@@ -174,7 +166,6 @@ pub fn show(plugin: &str, application: u64, activity: &Json) -> Result<(), Prese
     done
 }
 
-/// Clears the activity `plugin` showed, if any.
 pub fn clear(plugin: &str) {
     let link = LINKS
         .lock()

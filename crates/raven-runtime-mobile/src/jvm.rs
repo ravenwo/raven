@@ -1,9 +1,3 @@
-//! Plumbing for calling Java from any thread, shared by the UI bridge and
-//! fetches.
-//!
-//! Every call goes through [`SAVED`], the JNI table as ART had it before the
-//! bridge swapped two of its slots, so phoenix never sees its own calls.
-
 use std::{
    ffi::{
       CStr,
@@ -49,10 +43,7 @@ use jni_sys::{
 
 pub struct Table(pub JNINativeInterface__1_6);
 
-// SAFETY: a copy of ART's table holds function pointers into libart, which are
-// valid on every thread.
 unsafe impl Send for Table {}
-// SAFETY: the copy is never written after it is saved.
 unsafe impl Sync for Table {}
 
 pub static SAVED: OnceLock<Table> = OnceLock::new();
@@ -63,7 +54,6 @@ macro_rules! jni {
    };
 }
 
-/// A Java class, written once and used both to find it and in signatures.
 #[derive(Clone, Copy)]
 pub struct Class {
    slashed: &'static CStr,
@@ -79,7 +69,6 @@ impl Class {
       }
    }
 
-   /// The binary name with `.`, as `ClassLoader.loadClass` takes it.
    pub const fn dotted(self) -> &'static CStr {
       self.dotted
    }
@@ -89,17 +78,9 @@ impl Class {
       self.slashed.to_bytes()
    }
 
-   /// The class through `FindClass`, which only sees the boot and system
-   /// class loaders.
-   ///
-   /// # Safety
-   ///
-   /// `env` is the current thread's `JNIEnv`.
    pub unsafe fn find(self, env: *mut JNIEnv) -> Result<jclass, Missing> {
-      // SAFETY: forwarded from the caller, and the name is NUL-terminated.
       let class = unsafe { jni!(env, FindClass, self.slashed.as_ptr()) };
       if class.is_null() {
-         // SAFETY: forwarded from the caller.
          unsafe { clear_exception(env) };
          return Err(Missing(self.dotted.to_string_lossy().into_owned()));
       }
@@ -141,9 +122,6 @@ pub const fn join<const LEN: usize>(parts: &[&[u8]]) -> [u8; LEN] {
    out
 }
 
-/// A [`Class`] from its Java path, with `::` between packages and `.` before
-/// a nested class:
-/// `class!(android::database::sqlite::SQLiteDatabase.CursorFactory)`.
 macro_rules! class {
    (@path [$($slashed:tt)*] [$($dotted:tt)*] [$package:ident :: $($rest:tt)+]) => {
       $crate::jvm::class!(@path
@@ -172,9 +150,6 @@ pub const STRING: Class = class!(java::lang::String);
 pub const CLASS: Class = class!(java::lang::Class);
 pub const CLASS_LOADER: Class = class!(java::lang::ClassLoader);
 
-/// A JNI method descriptor as a `&'static CStr`, with primitives by their
-/// Java names and classes as [`Class`] constants:
-/// `signature!((STRING, [byte]) -> boolean)` is `c"(Ljava/lang/String;[B)Z"`.
 macro_rules! signature {
    (($($args:tt)*) -> $($ret:tt)+) => {
       $crate::jvm::signature!(@type [b"(",] [$($args)* @close $($ret)+])
@@ -221,13 +196,8 @@ macro_rules! signature {
    };
 }
 
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`.
 pub unsafe fn table(env: *mut JNIEnv) -> &'static JNINativeInterface__1_6 {
    SAVED.get().map_or_else(
-      // SAFETY: forwarded from the caller. ART's table lives for the whole
-      // process and starts with the JNI 1.6 layout.
       || unsafe { &(**env).v1_6 },
       |saved| &saved.0,
    )
@@ -242,8 +212,6 @@ pub fn vm() -> *mut JavaVM {
       return cached;
    }
 
-   // SAFETY: the names are NUL-terminated, and the symbol, when present, is
-   // JNI's `JNI_GetCreatedJavaVMs` with this signature.
    unsafe {
       let mut symbol = libc::dlsym(libc::RTLD_DEFAULT, c"JNI_GetCreatedJavaVMs".as_ptr());
       if symbol.is_null() {
@@ -270,13 +238,6 @@ pub fn vm() -> *mut JavaVM {
    }
 }
 
-/// The address of `name` in the loaded `libart.so`, read from its dynamic
-/// symbol table, or null.
-///
-/// Before Android 12 (API 31) `libnativehelper.so` is not a public library
-/// and libart lives outside the app's linker namespace, so neither `dlsym`
-/// nor `dlopen` reaches `JNI_GetCreatedJavaVMs`. `dl_iterate_phdr` still
-/// reports every loaded library, whatever its namespace.
 fn art_symbol(name: &'static [u8]) -> *mut c_void {
    struct Search {
       name:  &'static [u8],
@@ -288,10 +249,7 @@ fn art_symbol(name: &'static [u8]) -> *mut c_void {
       _size: usize,
       out: *mut c_void,
    ) -> c_int {
-      // SAFETY: the loader passes a valid record, and `out` is the Search
-      // below.
       let (info, search) = unsafe { (&*info, &mut *out.cast::<Search>()) };
-      // SAFETY: dlpi_name is NUL-terminated when present.
       if info.dlpi_name.is_null()
          || !unsafe { CStr::from_ptr(info.dlpi_name) }
             .to_bytes()
@@ -299,14 +257,11 @@ fn art_symbol(name: &'static [u8]) -> *mut c_void {
       {
          return 0;
       }
-      // SAFETY: libart stays loaded for the life of the process, and the
-      // loader reported its headers.
       search.found = unsafe { dynamic_symbol(info, search.name) };
       1
    }
 
    let mut search = Search { name, found: None };
-   // SAFETY: `visit` only touches `search` through the pointer it is handed.
    unsafe { libc::dl_iterate_phdr(Some(visit), (&raw mut search).cast()) };
    search
       .found
@@ -335,12 +290,6 @@ struct Sym {
    shndx:  u16,
 }
 
-/// Looks `name` up through the module's GNU or `SysV` hash table.
-///
-/// # Safety
-///
-/// `info` describes a loaded module whose dynamic section, hash tables, and
-/// symbol and string tables are mapped and well formed.
 unsafe fn dynamic_symbol(info: &libc::dl_phdr_info, name: &[u8]) -> Option<usize> {
    const DT_NULL: isize = 0;
    const DT_HASH: isize = 4;
@@ -352,20 +301,15 @@ unsafe fn dynamic_symbol(info: &libc::dl_phdr_info, name: &[u8]) -> Option<usize
    if info.dlpi_phdr.is_null() {
       return None;
    }
-   // SAFETY: the loader reports dlpi_phnum headers at dlpi_phdr.
    let headers =
       unsafe { std::slice::from_raw_parts(info.dlpi_phdr, usize::from(info.dlpi_phnum)) };
    let dynamic = headers
       .iter()
       .find(|header| header.p_type == libc::PT_DYNAMIC)?;
 
-   // Bionic leaves the dynamic section's addresses unrelocated, so each one
-   // is an offset from the load bias.
    let (mut sysv, mut gnu, mut strings, mut symbols) = (0, 0, 0, 0);
    let mut entry = (bias + usize::try_from(dynamic.p_vaddr).ok()?) as *const [usize; 2];
    loop {
-      // SAFETY: PT_DYNAMIC is mapped and ends with a DT_NULL entry, each one a
-      // pointer-sized tag and value.
       let [tag, value] = unsafe { entry.read() };
       match tag.cast_signed() {
          DT_NULL => break,
@@ -375,7 +319,6 @@ unsafe fn dynamic_symbol(info: &libc::dl_phdr_info, name: &[u8]) -> Option<usize
          DT_SYMTAB => symbols = bias + value,
          _ => {},
       }
-      // SAFETY: the entry just read was not DT_NULL, so another follows.
       entry = unsafe { entry.add(1) };
    }
    if strings == 0 || symbols == 0 {
@@ -383,8 +326,6 @@ unsafe fn dynamic_symbol(info: &libc::dl_phdr_info, name: &[u8]) -> Option<usize
    }
 
    let defined = |index: u32| {
-      // SAFETY: the hash table only holds indices into the symbol table, and
-      // each symbol's name is a NUL-terminated offset into the string table.
       let (symbol, symbol_name) = unsafe {
          let symbol = &*(symbols as *const Sym).add(index as usize);
          (
@@ -401,10 +342,6 @@ unsafe fn dynamic_symbol(info: &libc::dl_phdr_info, name: &[u8]) -> Option<usize
          hash.wrapping_mul(33).wrapping_add(u32::from(byte))
       });
       let table = gnu as *const u32;
-      // SAFETY: a GNU hash table is four words (bucket count, first hashed
-      // symbol, bloom word count, bloom shift), the pointer-sized bloom
-      // words, the buckets, then one chain word per hashed symbol, the last
-      // of each chain with bit 0 set.
       unsafe {
          let (bucket_count, first, bloom_words) = (*table, *table.add(1), *table.add(2));
          if bucket_count == 0 {
@@ -437,8 +374,6 @@ unsafe fn dynamic_symbol(info: &libc::dl_phdr_info, name: &[u8]) -> Option<usize
          (hash ^ ((hash & 0xF000_0000) >> 24)) & 0x0FFF_FFFF
       });
       let table = sysv as *const u32;
-      // SAFETY: a SysV hash table is the bucket count, the chain count, the
-      // buckets, then the chains, with index 0 ending a chain.
       unsafe {
          let (bucket_count, chain_count) = (*table, *table.add(1));
          if bucket_count == 0 {
@@ -457,10 +392,6 @@ unsafe fn dynamic_symbol(info: &libc::dl_phdr_info, name: &[u8]) -> Option<usize
    None
 }
 
-/// Runs `work` where JNI can run: inline on a thread's own stack, otherwise on
-/// the `phoenix-jni` thread. ART kills the process, past every signal
-/// handler, when Java is entered from a stack it doesn't know, such as the
-/// fiber stack wasmtime runs host imports on. None when `work` panicked.
 pub fn on_thread_stack<R: Send>(work: impl FnOnce() -> R + Send) -> Option<R> {
    type Job = Box<dyn FnOnce() + Send>;
    static JOBS: Mutex<Option<mpsc::Sender<Job>>> = Mutex::new(None);
@@ -472,8 +403,6 @@ pub fn on_thread_stack<R: Send>(work: impl FnOnce() -> R + Send) -> Option<R> {
    let job: Box<dyn FnOnce() + Send + '_> = Box::new(move || {
       let _ = done.send(work());
    });
-   // SAFETY: `recv` below returns only after the job ran or was dropped, so
-   // nothing it borrows is used after this call returns.
    let job = unsafe { mem::transmute::<Box<dyn FnOnce() + Send + '_>, Job>(job) };
    {
       let mut jobs = JOBS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -497,7 +426,6 @@ pub fn on_thread_stack<R: Send>(work: impl FnOnce() -> R + Send) -> Option<R> {
    result.recv().ok()
 }
 
-/// Whether the stack pointer is inside this thread's own stack.
 fn on_own_stack() -> bool {
    thread_local! {
       static BOUNDS: Option<(usize, usize)> = bounds().or_else(|| {
@@ -507,8 +435,6 @@ fn on_own_stack() -> bool {
       });
    }
    fn bounds() -> Option<(usize, usize)> {
-      // SAFETY: `attr` is written by `pthread_getattr_np` before it's read,
-      // and destroyed once.
       unsafe {
          let mut attr = mem::zeroed::<libc::pthread_attr_t>();
          if libc::pthread_getattr_np(libc::pthread_self(), &raw mut attr) != 0 {
@@ -525,9 +451,6 @@ fn on_own_stack() -> bool {
    BOUNDS.with(|bounds| bounds.is_some_and(|(low, high)| (low..high).contains(&here)))
 }
 
-/// The current thread's `JNIEnv`, attaching the thread if needed. Attached
-/// threads stay attached. None on a stack ART doesn't know, see
-/// [`on_thread_stack`].
 pub fn env() -> Option<*mut JNIEnv> {
    if !on_own_stack() {
       log::error!("jni: called off the thread's stack, wrap the call in on_thread_stack");
@@ -538,8 +461,6 @@ pub fn env() -> Option<*mut JNIEnv> {
       return None;
    }
    let mut env = ptr::null_mut();
-   // SAFETY: `vm` is the process's live JavaVM, and both calls only write
-   // `env`.
    unsafe {
       if ((**vm).v1_2.GetEnv)(vm, &raw mut env, JNI_VERSION_1_6) == JNI_OK {
          return Some(env.cast());
@@ -549,11 +470,7 @@ pub fn env() -> Option<*mut JNIEnv> {
    }
 }
 
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`.
 pub unsafe fn clear_exception(env: *mut JNIEnv) -> bool {
-   // SAFETY: forwarded from the caller.
    unsafe {
       let pending = jni!(env, ExceptionCheck);
       if pending {
@@ -563,16 +480,10 @@ pub unsafe fn clear_exception(env: *mut JNIEnv) -> bool {
    }
 }
 
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`, and `array` is null or a live
-/// `byte[]`.
 pub unsafe fn read_bytes(env: *mut JNIEnv, array: jbyteArray, limit: Option<jsize>) -> Vec<u8> {
    if array.is_null() {
       return Vec::new();
    }
-   // SAFETY: forwarded from the caller. The region stays within the array's
-   // length and the buffer's.
    unsafe {
       let mut len = jni!(env, GetArrayLength, array).max(0);
       if let Some(limit) = limit
@@ -593,11 +504,6 @@ pub unsafe fn read_bytes(env: *mut JNIEnv, array: jbyteArray, limit: Option<jsiz
    }
 }
 
-/// A new local `byte[]` holding `bytes`, and its length.
-///
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`.
 pub unsafe fn new_bytes(env: *mut JNIEnv, bytes: &[u8]) -> Option<(jbyteArray, jsize)> {
    let Ok(len) = jsize::try_from(bytes.len()) else {
       log::warn!(
@@ -606,7 +512,6 @@ pub unsafe fn new_bytes(env: *mut JNIEnv, bytes: &[u8]) -> Option<(jbyteArray, j
       );
       return None;
    };
-   // SAFETY: forwarded from the caller. The region covers exactly `bytes`.
    unsafe {
       let array = jni!(env, NewByteArray, len);
       if array.is_null() {
@@ -626,16 +531,10 @@ pub unsafe fn new_bytes(env: *mut JNIEnv, bytes: &[u8]) -> Option<(jbyteArray, j
    }
 }
 
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`, and `string` is null or a live
-/// `String`.
 pub unsafe fn read_string(env: *mut JNIEnv, string: jstring) -> Option<String> {
    if string.is_null() {
       return None;
    }
-   // SAFETY: forwarded from the caller. The chars are NUL-terminated modified
-   // UTF-8 and released after the copy.
    unsafe {
       let chars = jni!(env, GetStringUTFChars, string, ptr::null_mut());
       if chars.is_null() {
@@ -648,7 +547,6 @@ pub unsafe fn read_string(env: *mut JNIEnv, string: jstring) -> Option<String> {
    }
 }
 
-/// Why a JNI call could not run.
 #[derive(Debug, flub::Error)]
 pub enum JniError {
    #[error("no Java VM is running in this process")]
@@ -689,8 +587,6 @@ impl From<Missing> for raven_runtime::store::StoreError {
    }
 }
 
-/// A class or method this process does not have, which a calling JNI would
-/// abort the app on.
 #[derive(Debug, flub::Error)]
 #[error("this app has no {0}")]
 pub struct Missing(String);
@@ -701,30 +597,22 @@ impl From<Missing> for String {
    }
 }
 
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`, and `class` a live class.
 pub unsafe fn method(
    env: *mut JNIEnv,
    class: jclass,
    name: &CStr,
    signature: &CStr,
 ) -> Result<jmethodID, Missing> {
-   // SAFETY: forwarded from the caller, and both strings are NUL-terminated.
    let method = unsafe { jni!(env, GetMethodID, class, name.as_ptr(), signature.as_ptr()) };
    checked_method(env, method, name, signature)
 }
 
-/// # Safety
-///
-/// As [`method`].
 pub unsafe fn static_method(
    env: *mut JNIEnv,
    class: jclass,
    name: &CStr,
    signature: &CStr,
 ) -> Result<jmethodID, Missing> {
-   // SAFETY: forwarded from the caller, and both strings are NUL-terminated.
    let method = unsafe {
       jni!(
          env,
@@ -746,8 +634,6 @@ fn checked_method(
    if !method.is_null() {
       return Ok(method);
    }
-   // SAFETY: `env` is the caller's, and the failed lookup left a
-   // `NoSuchMethodError` pending.
    unsafe { clear_exception(env) };
    Err(Missing(format!(
       "method {}{}",
@@ -756,12 +642,7 @@ fn checked_method(
    )))
 }
 
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`.
 pub unsafe fn take_exception(env: *mut JNIEnv) -> Option<String> {
-   // SAFETY: forwarded from the caller. The exception is cleared before
-   // `toString` runs, as JNI requires.
    unsafe {
       let thrown = jni!(env, ExceptionOccurred);
       jni!(env, ExceptionClear);

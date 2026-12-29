@@ -1,6 +1,3 @@
-//! `phoenix.ui` contributions, sheets, banners and the clipboard, and the
-//! `ctx` object plugin callbacks receive.
-
 use std::collections::HashMap;
 
 use raven_runtime::{
@@ -51,20 +48,14 @@ use crate::{
    },
 };
 
-/// A contribution's plugin callbacks. `evaluate` is `render`, or `visible`
-/// for a message action.
 pub struct Callbacks<'js> {
    pub plugin: String,
    target:     Target,
    press:      Option<Function<'js>>,
    evaluate:   Option<Function<'js>>,
-   /// A profile tab's page callbacks, by profile, as `Block` handlers index
-   /// them.
    pub pages:  HashMap<Place, Vec<Function<'js>>>,
 }
 
-/// Asks contribution `id` what it shows at `place`. A promise answers
-/// later through [`patches::evaluated`], and this returns `None`.
 pub fn ui_evaluate(
    engine: &Engine,
    id: ContributionId,
@@ -157,8 +148,6 @@ pub fn ui_press(engine: &Engine, id: ContributionId, context: &UiContext) {
    });
 }
 
-/// Runs the tap callback for in-app notification banner `id` and cleans it
-/// up.
 pub fn banner_press(engine: &Engine, id: u32) {
    engine.with(|ctx| {
       let Some((plugin, handler)) = ctx
@@ -173,7 +162,6 @@ pub fn banner_press(engine: &Engine, id: u32) {
    });
 }
 
-/// Drops the tap callback for a dismissed in-app notification banner.
 pub fn banner_closed(engine: &Engine, id: u32) {
    engine.with(|ctx| {
       if let Some(registry) = ctx.userdata::<Mobile<'_>>() {
@@ -182,7 +170,6 @@ pub fn banner_closed(engine: &Engine, id: u32) {
    });
 }
 
-/// The `ctx` a plugin callback receives.
 pub fn context_object<'js>(ctx: &Ctx<'js>, context: &UiContext) -> rquickjs::Result<Object<'js>> {
    let object = Object::new(ctx.clone())?;
    object.set("channelId", context.channel_id.clone())?;
@@ -217,7 +204,6 @@ pub fn context_object<'js>(ctx: &Ctx<'js>, context: &UiContext) -> rquickjs::Res
    Ok(object)
 }
 
-/// A `render` or `visible` result as the patches draw it.
 fn outcome_of(ctx: &Ctx<'_>, plugin: &str, target: Target, value: Option<&Value<'_>>) -> Outcome {
    if target == Target::Action {
       return Outcome::Shown(value.is_some_and(|value| {
@@ -258,7 +244,6 @@ fn outcome_of(ctx: &Ctx<'_>, plugin: &str, target: Target, value: Option<&Value<
                .unwrap_or_default(),
             color: argb("color"),
             tint:  argb("tint"),
-            // Phoenix's images take no SVG, so only icons with a `uri` draw.
             icons: object
                .get::<_, Option<Vec<Object<'_>>>>("icons")
                .ok()
@@ -280,9 +265,6 @@ fn outcome_of(ctx: &Ctx<'_>, plugin: &str, target: Target, value: Option<&Value<
    Outcome::Text(rendered)
 }
 
-/// A function that undoes a registration, with `update` to redraw it. For a
-/// message accessory or profile tab, `update(id)` redraws one message or
-/// profile.
 pub fn remover<'js>(
    ctx: &Ctx<'js>,
    remove: impl Fn(&Ctx<'js>) + 'js,
@@ -344,8 +326,6 @@ pub fn remover<'js>(
    Ok(function)
 }
 
-/// `phoenix.ui`, the UI patch targets.
-/// `phoenix.ui`, with the raw view tree only when `tree` grants it.
 pub fn ui_object<'js>(ctx: &Ctx<'js>, plugin: &str, tree: bool) -> rquickjs::Result<Object<'js>> {
    let ui = Object::new(ctx.clone())?;
    for (method, target) in [
@@ -384,12 +364,10 @@ pub fn ui_object<'js>(ctx: &Ctx<'js>, plugin: &str, tree: bool) -> rquickjs::Res
          remover(&ctx, move |_| crate::bridge::enable_haptics(handle), None)
       })?,
    )?;
-   // Go Live is Desktop Phoenix only.
    ui.set(
       "unlockStreamQuality",
       Function::new(ctx.clone(), |ctx: Ctx<'js>| remover(&ctx, |_| {}, None))?,
    )?;
-   // The account row's buttons are drawn on Desktop Phoenix only.
    ui.set(
       "addAccountButton",
       Function::new(ctx.clone(), |ctx: Ctx<'js>| -> rquickjs::Result<Function<'js>> {
@@ -398,7 +376,6 @@ pub fn ui_object<'js>(ctx: &Ctx<'js>, plugin: &str, tree: bool) -> rquickjs::Res
          Ok(handle)
       })?,
    )?;
-   // The user area panel is drawn on Desktop Phoenix only.
    ui.set(
       "addUserPanel",
       Function::new(ctx.clone(), |ctx: Ctx<'js>| -> rquickjs::Result<Function<'js>> {
@@ -482,8 +459,6 @@ fn not_drawn() -> String {
    "Phoenix's view tree is not up yet".to_owned()
 }
 
-/// `phoenix.ui.importFont` and `setDefaultFont`, for Android's default text
-/// face, and `restart` to apply one everywhere.
 #[cfg(target_os = "android")]
 fn add_fonts<'js>(ctx: &Ctx<'js>, plugin: &str, ui: &Object<'js>) -> rquickjs::Result<()> {
    let owner = plugin.to_owned();

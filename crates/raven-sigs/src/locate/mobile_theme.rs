@@ -1,11 +1,3 @@
-//! Phoenix mobile's theme colors.
-//!
-//! Each base theme's colors are one const table of RGBA slots, reached through
-//! a pointer table with one word per base. The guest resolves a theme into a
-//! thread-local cell that keeps the table pointer it picked, and refreshes it
-//! only when the theme changes, so a theme swap repoints the pointer table and
-//! the cell's static template before the guest's first render.
-
 use std::{collections::HashMap, ops::Range};
 
 use raven_hook::{arm64::Insn, image::Image};
@@ -17,40 +9,23 @@ use crate::{
     one,
 };
 
-/// Bytes in one color slot: red, green, blue and alpha as `f32` in `0..=1`.
 pub const SLOT: usize = 16;
 
-/// Base themes, one color table each: on 359201 dark, light, midnight and
-/// darker, in that order.
 pub const BASES: usize = 4;
 
-/// Slots of a table checked before its size is known, enough to tell color
-/// tables from other pointer arrays.
 const PROBE_SLOTS: usize = 16;
 
-/// Where Phoenix mobile keeps its theme colors. Addresses are in the image's
-/// space, offsets are bytes.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ColorTables {
-    /// The pointer table every theme lookup and every derived theme copies
-    /// from.
     pub table: PointerTable,
-    /// Bytes in one color table, [`SLOT`] per slot.
     pub size: usize,
-    /// The pointer in the theme cell's static template, which seeds the cell.
     pub template: Template,
     pub cell: ThemeCell,
-    /// `(name, offset into a color table)` for every slot the binary names,
-    /// sorted by offset.
     pub names: Vec<(String, usize)>,
-    /// Other pointer tables over byte-identical color tables (iOS 358.0 has
-    /// one), to repoint with [`ColorTables::table`].
     pub mirrors: Vec<PointerTable>,
 }
 
 impl ColorTables {
-    /// Each base's stock colors as red, green, blue and alpha, or `None` when
-    /// a table is not mapped in `image`.
     #[must_use]
     pub fn stock(&self, image: &Image<'_>) -> Option<[Vec<[f32; 4]>; BASES]> {
         let [a, b, c, d] = self.table.blobs.map(|blob| {
@@ -71,32 +46,20 @@ impl ColorTables {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PointerTable {
-    /// The first of [`BASES`] pointer words, indexed by base theme.
     pub at: usize,
-    /// What the words hold at rest: each base's const color table.
     pub blobs: [usize; BASES],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Template {
-    /// The word holding the template's color table pointer.
     pub slot: usize,
-    /// The base theme whose table it points at.
     pub base: usize,
 }
 
-/// The thread-local theme cell: a borrow flag, the theme key, and the table
-/// the key resolved to, read as `colors + (tag << 4)` (tag 1 is an `Arc` of a
-/// derived table).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeCell {
-    /// The `LocalKey`: its first word is the getter, which returns the cell
-    /// when called with a null argument.
     pub key: usize,
-    /// The getter as the key stores it (bit 0 set for Thumb code).
     pub getter: usize,
-    /// Byte offsets into the cell. Saturation and contrast are the two key
-    /// bytes that hold 100 in the template, named in offset order.
     pub base: usize,
     pub saturation: usize,
     pub contrast: usize,
@@ -104,19 +67,6 @@ pub struct ThemeCell {
     pub colors: usize,
 }
 
-/// The color tables and theme cell of an Android `libapp.so` or iOS
-/// `PhoenixFatClient`.
-///
-/// - The pointer table is the one 4-word array of pointers to distinct color
-///   tables that code copies a table out of with `memcpy(dst, T[base], SIZE)`,
-///   which gives the size.
-/// - The cell comes from the accessor, the function that loads the table and
-///   first calls the cell compare with the `LocalKey`. The compare reads the
-///   cell's three key bytes, its tag and its table pointer.
-/// - The template is the one record in data with that layout whose pointer is
-///   one of the tables, its tag 0, one key byte that base and the other two
-///   100.
-/// - Names come from the guest's own `{name, len, getter}` record tables.
 pub fn color_tables(ix: &Index<'_>) -> Found<ColorTables> {
     if !matches!(ix.isa, Isa::Aarch64 | Isa::Thumb2) {
         return Err("mobile color tables are arm code".to_owned());
@@ -165,9 +115,6 @@ pub fn color_tables(ix: &Index<'_>) -> Found<ColorTables> {
     })
 }
 
-/// From the first function the unwind tables list to the end of the last.
-/// The index's own functions can't tell: on armv7 it adds leaves at call
-/// targets inside `.rodata`.
 fn code_span(ix: &Index<'_>) -> Range<usize> {
     let listed = ix.image.functions();
     let start = listed.first().map_or(0, |&(start, _)| start);
@@ -175,8 +122,6 @@ fn code_span(ix: &Index<'_>) -> Range<usize> {
     start..end
 }
 
-/// Whether `at..at + len` lies in read-only data: a segment that is never
-/// written, outside the code, as ELF maps `.rodata` with it.
 fn read_only(ix: &Index<'_>, code: &Range<usize>, at: usize, len: usize) -> bool {
     let Some(end) = at.checked_add(len) else {
         return false;
@@ -191,7 +136,6 @@ fn read_only(ix: &Index<'_>, code: &Range<usize>, at: usize, len: usize) -> bool
         && (end <= code.start || code.end <= at)
 }
 
-/// Whether the `len` bytes at `at` are all `f32` in `0..=1`.
 fn unit_floats(ix: &Index<'_>, at: usize, len: usize) -> bool {
     ix.image.read(at, len).is_some_and(|bytes| {
         bytes
@@ -202,8 +146,6 @@ fn unit_floats(ix: &Index<'_>, at: usize, len: usize) -> bool {
     })
 }
 
-/// Every [`BASES`]-word array in data of distinct pointers to read-only
-/// color slots that open with the same slot.
 fn pointer_tables(ix: &Index<'_>, code: &Range<usize>) -> Vec<PointerTable> {
     let image = ix.image;
     let width = image.pointer_width;
@@ -211,7 +153,6 @@ fn pointer_tables(ix: &Index<'_>, code: &Range<usize>) -> Vec<PointerTable> {
     let blob = |at: usize| read_only(ix, code, at, probe) && unit_floats(ix, at, probe);
     let mut found = Vec::new();
     for segment in image.segments.iter().filter(|segment| !segment.executable) {
-        // The last BASES words, and how many of them in a row point at colors.
         let (mut blobs, mut run) = ([0; BASES], 0);
         for (index, at) in words(&segment.bytes, width).enumerate() {
             blobs.rotate_left(1);
@@ -233,8 +174,6 @@ fn pointer_tables(ix: &Index<'_>, code: &Range<usize>) -> Vec<PointerTable> {
     found
 }
 
-/// The `width`-byte little-endian words of `bytes`, a word too wide for this
-/// host read as 0.
 fn words(bytes: &[u8], width: usize) -> impl Iterator<Item = usize> + '_ {
     bytes.chunks_exact(width).map(move |word| {
         let mut raw = [0u8; 8];
@@ -243,9 +182,6 @@ fn words(bytes: &[u8], width: usize) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
-/// The `n` in every `memcpy(dst, T[i], n)` in code that loads `table`: a
-/// call whose second argument is a word loaded from `table` by index and
-/// whose third is an immediate.
 fn copy_sizes(ix: &Index<'_>, table: usize) -> Vec<usize> {
     let (Some(src), Some(len)) = (ix.isa.arg(1), ix.isa.arg(2)) else {
         return Vec::new();
@@ -275,8 +211,6 @@ fn copy_sizes(ix: &Index<'_>, table: usize) -> Vec<usize> {
     sizes
 }
 
-/// `(reg, base, scale)` of a pointer-wide `ldr reg, [base, index, lsl
-/// #log2(scale)]`.
 fn indexed_word(ix: &Index<'_>, step: &Step) -> Option<(Reg, Reg, usize)> {
     match step.op {
         Op::LoadIndexed {
@@ -291,8 +225,6 @@ fn indexed_word(ix: &Index<'_>, step: &Step) -> Option<(Reg, Reg, usize)> {
     }
 }
 
-/// Whether every table of `table` holds `size` bytes of colors in read-only
-/// data and no two are the same.
 fn check_tables(
     ix: &Index<'_>,
     code: &Range<usize>,
@@ -316,7 +248,6 @@ fn check_tables(
     Ok(())
 }
 
-/// Whether `other`'s tables hold `table`'s colors, base for base.
 fn same_colors(
     ix: &Index<'_>,
     code: &Range<usize>,
@@ -334,8 +265,6 @@ fn same_colors(
         })
 }
 
-/// The cell's layout as its compare function reads it, before the template
-/// tells the base byte from the other two.
 #[derive(Clone, Copy, Debug)]
 struct Layout {
     key: usize,
@@ -345,8 +274,6 @@ struct Layout {
     colors: usize,
 }
 
-/// The `LocalKey` and the cell layout, from the accessor: the function that
-/// loads `table` and first calls the cell compare with the key.
 fn cell_layout(ix: &Index<'_>, table: &PointerTable) -> Found<Layout> {
     let width = ix.image.pointer_width;
     let key = ix.isa.arg(0).ok_or("no first argument register")?;
@@ -393,17 +320,12 @@ fn cell_layout(ix: &Index<'_>, table: &PointerTable) -> Found<Layout> {
     })
 }
 
-/// The cell's three key bytes, its tag and its table pointer, as the
-/// compare function at `compare` reads them through the cell its first call
-/// (the `LocalKey` getter) returns.
 fn compare_reads(
     ix: &Index<'_>,
     compare: usize,
     width: usize,
 ) -> Found<([usize; 3], usize, usize)> {
     let mut steps = ix.func(compare)?.steps();
-    // A pre- or post-indexed arm64 load the shared decoder leaves whole moves
-    // its base by an amount not worth decoding here.
     for step in &mut steps {
         if let Native::Arm64(Insn::Writeback { rn, .. }) = step.native {
             step.writes |= 1 << rn;
@@ -459,15 +381,11 @@ fn compare_reads(
         found.dedup();
         found
     };
-    // The pointer comes back in the second return register, after the tag.
     let colors = one("cell colors pointer", &words(&|_, reg| reg == 1))?;
     let tag = one("cell tag", &words(&|offset, _| offset < colors))?;
     Ok((bytes, tag, colors))
 }
 
-/// The template's pointer word and the cell layout it settles: the one
-/// record in data, laid out as `layout`, whose pointer is a table of `table`,
-/// whose tag is 0, and whose key bytes are that table's base and twice 100.
 fn template(
     ix: &Index<'_>,
     table: &PointerTable,
@@ -532,16 +450,12 @@ fn template(
     ))
 }
 
-/// A `{name, len, getter}` record in data.
 struct Record {
     at: usize,
     name: String,
     getter: usize,
 }
 
-/// Every slot name in the guest's name tables: runs of evenly spaced
-/// `{name, len, getter}` records whose getters mostly return a slot of a
-/// `size`-byte table. Inside such a run every getter must.
 fn names(ix: &Index<'_>, size: usize) -> Found<Vec<(String, usize)>> {
     let records = records(ix);
     let slot =
@@ -590,7 +504,6 @@ fn names(ix: &Index<'_>, size: usize) -> Found<Vec<(String, usize)>> {
     Ok(names)
 }
 
-/// Every `{ptr, len, fn}` in data whose string is a `snake_case` name, sorted.
 fn records(ix: &Index<'_>) -> Vec<Record> {
     let image = ix.image;
     let width = image.pointer_width;
@@ -626,8 +539,6 @@ fn records(ix: &Index<'_>) -> Vec<Record> {
     found
 }
 
-/// The field offset a one-block getter `fn(&Colors) -> &Color` adds to its
-/// argument, following one tail jump.
 fn getter_offset(ix: &Index<'_>, getter: usize) -> Option<usize> {
     match ix.isa {
         Isa::Aarch64 => arm64_getter(ix, getter),
@@ -642,12 +553,10 @@ fn arm64_getter(ix: &Index<'_>, mut at: usize) -> Option<usize> {
     for _ in 0..2 {
         let word = |n: usize| at.checked_add(4 * n).and_then(|at| ix.image.read_u32(at));
         let (first, second) = (word(0)?, word(1)?);
-        // `add x0, x0, #imm{, lsl #12}; ret`
         if first & 0xFF80_03FF == 0x9100_0000 && second == RET {
             let imm = ((first >> 10) & 0xFFF) as usize;
             return Some(if first & 1 << 22 != 0 { imm << 12 } else { imm });
         }
-        // `mov wN, #imm{, lsl #16}; add x0, x0, xN; ret`
         if first & 0x7F80_0000 == 0x5280_0000
             && second == 0x8B00_0000 | (first & 0x1F) << 16
             && word(2)? == RET
@@ -655,7 +564,6 @@ fn arm64_getter(ix: &Index<'_>, mut at: usize) -> Option<usize> {
             let shift = 16 * ((first >> 21) & 3);
             return Some((((first >> 5) & 0xFFFF) as usize) << shift);
         }
-        // `b target`
         if first & 0xFC00_0000 == 0x1400_0000 {
             let words = (((first & 0x03FF_FFFF) << 6).cast_signed() >> 6) as isize;
             at = at.checked_add_signed(words * 4)?;
@@ -674,7 +582,6 @@ fn thumb_getter(ix: &Index<'_>, at: usize) -> Option<usize> {
             .map(|bytes| u32::from(u16::from_le_bytes([bytes[0], bytes[1]])))
     };
     let first = half(0)?;
-    // `adds r0, #imm8; bx lr`
     if first & 0xFF00 == 0x3000 && half(1)? == BX_LR {
         return Some((first & 0xFF) as usize);
     }
@@ -682,15 +589,12 @@ fn thumb_getter(ix: &Index<'_>, at: usize) -> Option<usize> {
     let imm12 = ((first >> 10) & 1) << 11 | ((second >> 12) & 7) << 8 | (second & 0xFF);
     let (rd, rn) = ((second >> 8) & 0xF, first & 0xF);
     let wide_to_r0 = second & 0x8000 == 0 && rd == 0 && rn == 0;
-    // `add.w r0, r0, #const; bx lr`
     if first & 0xFBE0 == 0xF100 && wide_to_r0 && half(2)? == BX_LR {
         return Some(thumb::expand(imm12) as usize);
     }
-    // `addw r0, r0, #imm12; bx lr`
     if first & 0xFBF0 == 0xF200 && wide_to_r0 && half(2)? == BX_LR {
         return Some(imm12 as usize);
     }
-    // `movw rN, #imm16; add r0, rN; bx lr`
     if first & 0xFBF0 == 0xF240 && second & 0x8000 == 0 {
         let reg = (second >> 8) & 0xF;
         let imm16 = (first & 0xF) << 12 | imm12;
@@ -709,7 +613,6 @@ mod tests {
 
     use super::*;
 
-    /// An image of one code segment holding `code` at 0x1000.
     fn code(code: &[u8], width: usize) -> Image<'static> {
         Image {
             path: "test".to_owned(),
@@ -731,7 +634,6 @@ mod tests {
         }
     }
 
-    /// The slot the getter at the start of `bytes` returns.
     fn offset_of(isa: Isa, bytes: &[u8]) -> Option<usize> {
         let (width, thumb) = if isa == Isa::Thumb2 { (4, 1) } else { (8, 0) };
         let image = code(bytes, width);
@@ -750,43 +652,35 @@ mod tests {
 
     #[test]
     fn arm64_getters_give_their_slot() {
-        // add x0, x0, #0xa0; ret
         assert_eq!(
             offset_of(Isa::Aarch64, &arm64(&[0x9102_8000, RET])),
             Some(0xA0)
         );
-        // mov w8, #0x10c0; add x0, x0, x8; ret
         assert_eq!(
             offset_of(Isa::Aarch64, &arm64(&[0x5282_1808, 0x8B08_0000, RET])),
             Some(0x10C0)
         );
-        // b +8 to the getter.
         assert_eq!(
             offset_of(Isa::Aarch64, &arm64(&[0x1400_0002, 0, 0x9102_8000, RET])),
             Some(0xA0)
         );
-        // add x0, x1, #0xa0 reads another register.
         assert_eq!(offset_of(Isa::Aarch64, &arm64(&[0x9102_8020, RET])), None);
     }
 
     #[test]
     fn thumb_getters_give_their_slot() {
-        // adds r0, #0xa0; bx lr
         assert_eq!(
             offset_of(Isa::Thumb2, &thumb(&[0x30A0, 0x4770])),
             Some(0xA0)
         );
-        // add.w r0, r0, #0x160; bx lr
         assert_eq!(
             offset_of(Isa::Thumb2, &thumb(&[0xF500, 0x70B0, 0x4770])),
             Some(0x160)
         );
-        // movw r1, #0x10c0; add r0, r1; bx lr
         assert_eq!(
             offset_of(Isa::Thumb2, &thumb(&[0xF241, 0x01C0, 0x4408, 0x4770])),
             Some(0x10C0)
         );
-        // adds r1, #0xa0 changes another register.
         assert_eq!(offset_of(Isa::Thumb2, &thumb(&[0x31A0, 0x4770])), None);
     }
 }

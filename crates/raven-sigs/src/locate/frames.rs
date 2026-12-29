@@ -1,7 +1,3 @@
-//! What keeps GPUI presenting every display refresh, for libraries that draw
-//! under its frames and animate: Phoenix's damage switch and
-//! `gpui::Window::present` with its `needs_present` cell.
-
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,32 +7,21 @@ use crate::{
     one,
 };
 
-/// Where GPUI decides whether a window draws again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowFrames {
-    /// The byte holding Phoenix's `DISCORD_GPUI_DAMAGE` setting (see
-    /// [`damage_switch`]).
     pub damage_switch: usize,
-    /// `gpui::Window::present(&self)`, which hands the window's last scene to
-    /// the renderer again without laying anything out.
     pub present: usize,
-    /// Byte offset in `Window` of the `Rc<Cell<bool>>` that `present` clears.
-    /// GPUI presents again on its next frame request while it is set.
     pub needs_present: usize,
 }
 
-/// rax, rcx, rdx and r8 to r11, which a Win64 call may change.
 const WIN64_VOLATILE: u32 = 0b1111_0000_0111;
-/// The same plus rsi and rdi for System V.
 const SYSV_VOLATILE: u32 = 0b1111_1100_0111;
 const RCX: Reg = 1;
 const RDX: Reg = 2;
 const RSI: Reg = 6;
 const RDI: Reg = 7;
-/// Where an `Rc`'s value starts, after its strong and weak counts.
 const RC_VALUE: isize = 16;
 
-/// Locates [`WindowFrames`], on x86-64 Windows and Linux.
 pub fn window_frames(ix: &Index<'_>) -> Found<WindowFrames> {
     let Isa::X86_64 { win64 } = ix.isa else {
         return Err("window frames are located on x86-64 only".to_owned());
@@ -53,8 +38,6 @@ pub fn window_frames(ix: &Index<'_>) -> Found<WindowFrames> {
     })
 }
 
-/// The registers `Window::present` gets `self` and passes a field in, and
-/// those a call may change.
 #[derive(Clone, Copy)]
 struct CallConv {
     this: Reg,
@@ -80,11 +63,6 @@ impl CallConv {
     }
 }
 
-/// The byte where Phoenix keeps its `DISCORD_GPUI_DAMAGE` variable once read:
-/// 0 until then, 1 for `off`, 2 for on and 3 for `verify`. With damage
-/// tracking on, GPUI redraws only what changed and skips frames where nothing
-/// did; `off` redraws every frame in full. The function reading the variable
-/// loads that byte and no other global, and touches it only as a byte.
 fn damage_switch(ix: &Index<'_>) -> Found<usize> {
     use iced_x86::{Decoder, DecoderOptions};
 
@@ -105,7 +83,6 @@ fn damage_switch(ix: &Index<'_>) -> Found<usize> {
     globals.sort_unstable();
     globals.dedup();
     let switch = one("damage switch", &globals)?;
-    // The draw hook writes it as a `u8`.
     let byte = |step: &Step| {
         ix.image
             .read(step.at, usize::from(step.len))
@@ -126,15 +103,7 @@ fn damage_switch(ix: &Index<'_>) -> Found<usize> {
     Ok(switch)
 }
 
-/// `Window::present` reaches the renderer `draw` through `dyn PlatformWindow`:
-/// the window's `draw` method calls the function that calls `draw` on
-/// Windows, and a few more on Linux, where the X11 and Wayland windows go
-/// through Discord's own renderer layers first. `present` is the function
-/// that loads that method from a vtable, with the scene in the second
-/// argument, and then clears a `Cell<bool>` behind a field of the window,
-/// which is `needs_present`.
 fn window_present(ix: &Index<'_>, draw: &Func<'_>, conv: CallConv) -> Found<(usize, usize)> {
-    /// How far above `draw` the window's method may be.
     const LEVELS: usize = 4;
     let mut up = Vec::new();
     let mut level = draw.callers();
@@ -149,7 +118,6 @@ fn window_present(ix: &Index<'_>, draw: &Func<'_>, conv: CallConv) -> Found<(usi
     one("Window::present", &presents(ix, &slots, conv))
 }
 
-/// The offsets in their vtables of the methods starting at `starts`.
 fn vtable_slots(ix: &Index<'_>, starts: impl IntoIterator<Item = usize>) -> Vec<isize> {
     let mut slots = starts
         .into_iter()
@@ -161,8 +129,6 @@ fn vtable_slots(ix: &Index<'_>, starts: impl IntoIterator<Item = usize>) -> Vec<
     slots
 }
 
-/// The vtable offset `step` reads a method from: a load the call then goes
-/// through, as on Windows, or `call [reg + slot]` itself, as on Linux.
 fn slot_call(ix: &Index<'_>, step: &Step) -> Option<isize> {
     use iced_x86::{Decoder, DecoderOptions, FlowControl, OpKind, Register};
 
@@ -185,7 +151,6 @@ fn slot_call(ix: &Index<'_>, step: &Step) -> Option<isize> {
     isize::try_from(call.memory_displacement64().cast_signed()).ok()
 }
 
-/// The offset of an 8-byte load, the vtable slot when a call follows.
 const fn loaded_slot(step: &Step) -> Option<isize> {
     match step.op {
         Op::Load {
@@ -195,10 +160,7 @@ const fn loaded_slot(step: &Step) -> Option<isize> {
     }
 }
 
-/// Functions that call a `slots` method with a field of `self` and then
-/// clear an `Rc<Cell<bool>>` field, with that field's offset.
 fn presents(ix: &Index<'_>, slots: &[isize], conv: CallConv) -> Vec<(usize, usize)> {
-    // Build 2498 clears `needs_present` about 80 steps in.
     const HEAD: usize = 128;
     let shaped = |head: &[Step]| {
         head.iter()
@@ -229,10 +191,6 @@ fn presents(ix: &Index<'_>, slots: &[isize], conv: CallConv) -> Vec<(usize, usiz
     found
 }
 
-/// The field of `self` holding the `Rc<Cell<bool>>` that `steps` set to
-/// false after calling a `slots` method with a field of `self` still in its
-/// second argument. The call goes through the slot itself or through the
-/// register the slot was loaded into.
 fn cleared_cell(
     steps: &[Step],
     slots: &[isize],
@@ -241,10 +199,8 @@ fn cleared_cell(
 ) -> Option<usize> {
     let mut holders = 1u32 << conv.this;
     let mut argument = false;
-    // The register holding a `slots` method, until it is written.
     let mut method = None::<Reg>;
     let mut called = false;
-    // The field of `self` each register was loaded from.
     let mut fields = [None::<isize>; 16];
     for step in steps {
         let held = |reg: Reg| holders & 1 << reg != 0;
@@ -304,12 +260,6 @@ fn cleared_cell(
     None
 }
 
-/// Offset of `slot` in the Rust vtable holding it: the distance to its
-/// `[drop, size, align]` header. Between the two sit methods, nulls for those
-/// a trait object can't call and the vtables of supertraits, none of which is
-/// an alignment. So going back from `slot`, the first word that could be one
-/// ends the only possible header, and a word that is neither means `slot`
-/// isn't in a vtable.
 fn vtable_offset(ix: &Index<'_>, slot: usize) -> Option<isize> {
     const WORDS: usize = 256;
     let image = &ix.image;

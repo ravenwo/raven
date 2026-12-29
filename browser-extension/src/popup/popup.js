@@ -1,5 +1,3 @@
-// Raven Web popup: pick a theme, paste custom CSS, and turn the theme on/off.
-
 import { LIQUID_GLASS_SWATCHES, THEME_CATALOG_URL } from "../common/theme.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
@@ -188,7 +186,6 @@ async function loadCatalog() {
     await api.storage.local.set({ catalog: state.catalog });
     render();
   } catch {
-    // Offline: the built-in theme and any cached catalog still work.
   }
 }
 

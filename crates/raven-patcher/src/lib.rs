@@ -1,17 +1,3 @@
-//! Patches Discord's split APKs so Phoenix starts with phoenix inside it, for
-//! the command line and, built to wasm, the site.
-//!
-//! - The base split's launcher always picks Phoenix.
-//! - The host library's access gate returns true, and its `DT_NEEDED`
-//!   `liblog.so` becomes the loader.
-//! - The loader, the libraries it needs and the plugin bundle land next to the
-//!   host library in its ABI split.
-//! - [`Gate::Stock`] skips the patches above for Discord as it ships, which
-//!   still installs from one merged APK.
-//! - Output is signed with phoenix's key, either split by split for `adb
-//!   install-multiple` or merged into one APK, which is what a browser download
-//!   can install.
-
 mod arsc;
 mod bytes;
 mod dex;
@@ -64,7 +50,6 @@ use crate::{
 
 const FONT_RESOLVER: &str = "assets/raven/font-resolver-v1.json";
 
-/// Finds the Android text renderer's Java font caches in the installed APK.
 pub fn font_resolver(apk: &[u8]) -> Result<Option<FontResolver>, Error> {
    let records = zip::read(apk)?;
    if let Some(record) = records.iter().find(|record| record.name == FONT_RESOLVER)
@@ -86,8 +71,6 @@ fn scan_font_resolver(apk: &[u8], records: &[Record]) -> Result<Option<FontResol
    Ok(None)
 }
 
-/// Where one split's search for the font resolver stands. Any failure ends it
-/// without one, since the resolver is optional.
 enum FontSearch {
    Looking,
    Found(FontResolver),
@@ -95,8 +78,6 @@ enum FontSearch {
 }
 
 impl FontSearch {
-   /// The resolver as an APK entry. The same DEX files go into the signed APK,
-   /// so the runtime can read it directly instead of discovering it at launch.
    fn into_entry<'a>(self) -> Result<Option<Entry<'a>>, Error> {
       if let Self::Found(resolver) = self
          && let Ok(bytes) = serde_json::to_vec(&resolver)
@@ -107,9 +88,6 @@ impl FontSearch {
    }
 }
 
-/// Inflates and parses one dex once for both searches: `font` and, unless
-/// `launcher_found`, the launcher, returned patched when this dex holds it.
-/// Only the launcher's failures fail the patch.
 fn patch_dex_with(
    load: impl FnOnce() -> Result<Vec<u8>, Error>,
    launcher_found: bool,
@@ -147,11 +125,6 @@ fn patch_dex(
    patch_dex_with(|| entry.data().map(Cow::into_owned), launcher_found, font)
 }
 
-/// The numbers Phoenix's host name table gives `names` in `apk`.
-///
-/// `apk` is the base APK or one merged from the splits, and a name the build
-/// lacks gets `None`. Host calls, events and their fields go by these numbers,
-/// which a Discord build can renumber.
 pub fn host_names(apk: &[u8], names: &[&str]) -> Result<Vec<Option<u16>>, Error> {
    let mut numbers = vec![None; names.len()];
    for record in zip::read(apk)?
@@ -170,7 +143,6 @@ fn is_dex(name: &str) -> bool {
       .is_some()
 }
 
-/// The package, versionCode and text label in `apk`'s manifest.
 pub fn manifest_info(apk: &[u8]) -> Result<manifest::Info, Error> {
    let record = zip::read(apk)?
       .into_iter()
@@ -179,13 +151,10 @@ pub fn manifest_info(apk: &[u8]) -> Result<manifest::Info, Error> {
    manifest::read(&record.entry(apk).data()?)
 }
 
-/// Whether `apk` is signed with Raven's key, so an update this crate signs
-/// installs over it.
 pub fn signed_by_raven(apk: &[u8]) -> Result<bool, Error> {
    sign::by_phoenix(apk)
 }
 
-/// The loader's name in the APK.
 pub const LOADER: &str = host::INJECTED;
 
 #[derive(Debug, flub::Error)]
@@ -226,7 +195,6 @@ pub enum Error {
    Input(String),
 }
 
-/// A library to add next to the host library of the same machine.
 pub struct Library {
    name:    String,
    machine: Machine,
@@ -244,21 +212,16 @@ impl Library {
    }
 }
 
-/// Raven's plugin runtime: the loader, the libraries it needs and the
-/// plugins to bundle, by name.
 pub struct Runtime {
    pub libraries: Vec<Library>,
    pub plugins:   BTreeMap<String, Bundled>,
 }
 
-/// A plugin to bundle.
 pub enum Bundled {
    Js(String),
-   /// A component built by `plugin-pack`.
    Wasm(Vec<u8>),
 }
 
-/// The [`PLUGIN_BUNDLE`] JSON for `plugins`.
 pub(crate) fn bundle(plugins: &BTreeMap<String, Bundled>) -> Result<Vec<u8>, Error> {
    let entries = plugins
       .iter()
@@ -283,8 +246,6 @@ pub struct Frida {
 }
 
 impl Frida {
-   /// `gadget` may be gzipped, the way the site ships it. `script` comes from
-   /// [`frida::script`].
    pub fn new(gadget: Vec<u8>, script: String) -> Result<Self, Error> {
       let gadget = if gadget.starts_with(&[0x1F, 0x8B]) {
          let mut unpacked = Vec::new();
@@ -307,19 +268,13 @@ impl Frida {
    }
 }
 
-/// What the APK does with Discord's client-access gate.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Gate {
-   /// The access evaluator returns true and the launcher always picks
-   /// Phoenix.
    #[default]
    Open,
-   /// Discord as it ships, only merged and signed, so the gate and launcher
-   /// follow Discord's own rollout. It takes no runtime or Frida.
    Stock,
 }
 
-/// What goes into the APK beyond the access patches.
 #[derive(Default)]
 pub struct Payload {
    pub runtime: Option<Runtime>,
@@ -327,8 +282,6 @@ pub struct Payload {
    pub gate:    Gate,
 }
 
-/// An Android package name, which also has to fit the 127 UTF-16 units of a
-/// resource table's package name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PackageName(String);
 
@@ -370,8 +323,6 @@ impl fmt::Display for PackageName {
    }
 }
 
-/// A [`Payload`] ready to add: the loader loads the gadget when both ride
-/// along, and the plugins are serialized once. Output borrows its libraries.
 pub struct Prepared {
    gate:      Gate,
    needed:    Option<&'static str>,
@@ -399,8 +350,6 @@ impl Prepared {
       Ok(libraries)
    }
 
-   /// Store the user's official catalog selections, to be installed on the
-   /// device.
    pub fn select_plugins(
       &mut self,
       names: &std::collections::BTreeSet<String>,
@@ -479,7 +428,6 @@ struct Progress {
 }
 
 impl Progress {
-   /// A stock build patches nothing, so it has nothing to check.
    fn check(&self, gate: Gate) -> Result<(), Error> {
       if gate == Gate::Stock || (self.dex && !self.host.is_empty()) {
          return Ok(());
@@ -491,7 +439,6 @@ impl Progress {
    }
 }
 
-/// JAR signature files and the source stamp, both stale once patched.
 fn is_stale(name: &str) -> bool {
    if name == "stamp-cert-sha256" {
       return true;
@@ -506,9 +453,6 @@ fn is_stale(name: &str) -> bool {
             .any(|suffix| file.ends_with(suffix)))
 }
 
-/// One split's entries with the launcher forced in the first dex that holds
-/// it, every host library patched and the payload added next to each. A stored
-/// host library is patched in `apk` itself, which saves a 100 MB copy.
 fn patch_split<'a>(
    apk: &'a mut [u8],
    prepared: &'a Prepared,
@@ -614,8 +558,6 @@ fn patch_split<'a>(
    Ok(out)
 }
 
-/// A signed APK as parts that borrow the inputs and the [`Prepared`] payload,
-/// in file order.
 pub struct Apk<'a>(Vec<Cow<'a, [u8]>>);
 
 impl<'a> Apk<'a> {
@@ -623,21 +565,16 @@ impl<'a> Apk<'a> {
       self.0.iter().map(|part| &**part)
    }
 
-   /// The parts, borrowed where they come from the inputs or the payload.
    #[must_use]
    pub fn into_parts(self) -> Vec<Cow<'a, [u8]>> {
       self.0
    }
 }
 
-/// Swaps the loader of an APK this patcher made, one merged from the splits,
-/// for `loader` and signs it again, so the install updates in place.
 pub fn swap_loader<'a>(apk: &'a [u8], loader: &'a Library) -> Result<Apk<'a>, Error> {
    swap(apk, loader, true)
 }
 
-/// The running Android loader has already moved plugin selections and legacy
-/// bundles into app storage. The update only needs native libraries.
 pub fn swap_installed_loader<'a>(apk: &'a [u8], loader: &'a Library) -> Result<Apk<'a>, Error> {
    swap(apk, loader, false)
 }
@@ -679,8 +616,6 @@ fn signed(entries: Vec<Entry<'_>>) -> Result<Apk<'_>, Error> {
    Ok(Apk(archive.parts))
 }
 
-/// Patches and signs every split on its own, for `adb install-multiple`.
-/// Returns the signed splits by name, in input order.
 pub fn splits<'a>(
    apks: &'a mut [(String, Vec<u8>)],
    prepared: &'a Prepared,
@@ -732,11 +667,6 @@ fn role(records: &[Record]) -> Role {
    }
 }
 
-/// Patches base and the ABI split into one signed APK with the config splits'
-/// resources.
-///
-/// It installs as `package` and, with `label`, shows under that name. The
-/// splits come in any order, told apart by their contents.
 pub fn merge<'a>(
    apks: &'a mut [Vec<u8>],
    prepared: &'a Prepared,
@@ -843,11 +773,8 @@ pub fn merge<'a>(
    signed(out)
 }
 
-/// A piece of a streamed merged APK, in file order.
 pub enum MergePart<'a> {
-   /// `range` of input split `source`, unchanged.
    Copy { source: usize, range: Range<usize> },
-   /// Newly generated or patched bytes.
    Bytes(Cow<'a, [u8]>),
 }
 
@@ -926,9 +853,6 @@ where
    }
 }
 
-/// Streams a merged, signed APK from `apks` to `emit` in file order, holding
-/// only one patched file in memory at a time so a phone's browser can patch
-/// without copying every split into wasm memory.
 pub fn merge_stream<'a, S: zip::Source + ?Sized>(
    apks: &[&S],
    prepared: &'a Prepared,
@@ -1201,7 +1125,7 @@ mod plugin_update_tests {
    fn in_app_loader_update_leaves_bundled_code_out_of_the_signed_apk() {
       let mut elf = vec![0; 20];
       elf[..5].copy_from_slice(b"\x7fELF\x02");
-      elf[18] = 183; // ELF EM_AARCH64
+      elf[18] = 183;
       let loader = Library::new(LOADER, elf.clone()).unwrap();
       let path = format!("lib/arm64-v8a/{LOADER}");
       let bundle = format!("lib/arm64-v8a/{PLUGIN_BUNDLE}");

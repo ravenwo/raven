@@ -1,6 +1,3 @@
-//! Locators written once per source tree on [`Index`] queries. Each runs on
-//! every binary of its [`Family`], whatever the ISA.
-
 #[cfg(desktop_locators)]
 pub mod abi;
 #[cfg(desktop_locators)]
@@ -145,9 +142,6 @@ use crate::{
     index::{Func, Index, Isa, Native, Op, Reg, Step},
 };
 
-/// One instruction's bytes as Discord ships them and as patched. An x86 patch
-/// is one byte and an arm64 one a whole aligned instruction, so a thread at
-/// `site` runs the old or the new instruction whole.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct CodePatch {
     pub site: usize,
@@ -175,12 +169,6 @@ impl CodePatch {
     }
 }
 
-/// Writes the patched bytes in order when `on`, else the shipped ones in
-/// reverse, stopping at the first failure.
-///
-/// # Safety
-///
-/// A thread runs each patch whole, and every mix of old and new is safe.
 #[cfg(any(unix, windows))]
 pub unsafe fn apply_all(
     image: &Image<'static>,
@@ -189,7 +177,6 @@ pub unsafe fn apply_all(
 ) -> Result<(), raven_hook::Error> {
     let write = |patch: &CodePatch| {
         let bytes = if on { patch.patched } else { patch.shipped };
-        // SAFETY: forwarded from the caller.
         unsafe { image.write_code(patch.site, &bytes[..patch.len]) }
     };
     if on {
@@ -199,20 +186,13 @@ pub unsafe fn apply_all(
     }
 }
 
-/// What the island in front of a hooked call hands its detour after the
-/// callee's own arguments, and what frame slots are read from.
 #[cfg(desktop_locators)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Frame {
-    /// A register of the caller: `rbp`, which Win64 frames address their slots
-    /// from, or a callee-saved register holding a pointer the detour reads.
     Reg(#[serde(with = "register")] iced_x86::Register),
-    /// The caller's `rsp` at the call. System V frames address their slots
-    /// from it, keeping no frame pointer.
     Stack,
 }
 
-/// A register by its `iced_x86` number, for saved locator results.
 #[cfg(desktop_locators)]
 mod register {
     use iced_x86::Register;
@@ -236,7 +216,6 @@ mod register {
 
 #[cfg(desktop_locators)]
 impl Frame {
-    /// What `abi` builds address frame slots from.
     #[must_use]
     pub const fn of(abi: raven_hook::x86::Abi) -> Self {
         match abi {
@@ -245,8 +224,6 @@ impl Frame {
         }
     }
 
-    /// The island code putting this into `arg`: `mov arg, reg`, or `lea arg,
-    /// [rsp+8]`, since the call into the island pushed a return address.
     #[must_use]
     pub fn island(self, arg: iced_x86::Register) -> Vec<u8> {
         let split = |register: iced_x86::Register| {
@@ -264,7 +241,6 @@ impl Frame {
     }
 }
 
-/// The register as `disasm` prints it, like `rbp`.
 #[cfg(desktop_locators)]
 impl std::fmt::Display for Frame {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -275,8 +251,6 @@ impl std::fmt::Display for Frame {
     }
 }
 
-/// Where the type name of Mana's hosted `path` (`modal::Modal`) lies. Discord
-/// renamed the hosted components' crate from `mana_html` to `leyline`.
 #[cfg(desktop_locators)]
 pub(crate) fn hosted_type(ix: &Index<'_>, path: &str) -> Vec<usize> {
     ["mana_html", "leyline"]
@@ -285,8 +259,6 @@ pub(crate) fn hosted_type(ix: &Index<'_>, path: &str) -> Vec<usize> {
         .collect()
 }
 
-/// `(base, offset, size)` of an x86 `and [base + offset], 0`, which clears
-/// the field as a store of zero would.
 #[cfg(desktop_locators)]
 pub(crate) fn clears(ix: &Index<'_>, step: &Step) -> Option<(Reg, isize, u8)> {
     use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
@@ -302,7 +274,6 @@ pub(crate) fn clears(ix: &Index<'_>, step: &Step) -> Option<(Reg, isize, u8)> {
     Some((base, offset, u8::try_from(size).ok()?))
 }
 
-/// `(base, offset, size)` of an x86 instruction's memory destination.
 #[cfg(desktop_locators)]
 pub(crate) fn x86_memory(ix: &Index<'_>, step: &Step) -> Option<(Reg, isize, usize)> {
     use iced_x86::{Decoder, DecoderOptions, OpKind};
@@ -314,8 +285,6 @@ pub(crate) fn x86_memory(ix: &Index<'_>, step: &Step) -> Option<(Reg, isize, usi
     memory_operand(&insn)
 }
 
-/// `(base, offset, size)` of `insn`'s memory operand when it is a 64-bit
-/// register plus a displacement.
 #[cfg(desktop_locators)]
 pub(crate) fn memory_operand(insn: &iced_x86::Instruction) -> Option<(Reg, isize, usize)> {
     let base = insn.memory_base().full_register();
@@ -329,7 +298,6 @@ pub(crate) fn memory_operand(insn: &iced_x86::Instruction) -> Option<(Reg, isize
     ))
 }
 
-/// Each step's registers before it.
 #[cfg(desktop_locators)]
 pub(crate) fn regs_of(ix: &Index<'_>, steps: &[Step]) -> Vec<Regs> {
     let mut regs = Vec::with_capacity(steps.len());
@@ -337,21 +305,14 @@ pub(crate) fn regs_of(ix: &Index<'_>, steps: &[Step]) -> Vec<Regs> {
     regs
 }
 
-/// Whether `base` addresses a struct elsewhere than the stack frame.
 #[cfg(desktop_locators)]
 pub(crate) fn off_stack(ix: &Index<'_>, regs: &Regs, base: Reg) -> bool {
     base != ix.isa.sp() && !matches!(regs[usize::from(base)], Val::Stack(_))
 }
 
-/// A frame address far above any real one, which [`seeded_steps`] points an
-/// entry argument at.
 #[cfg(desktop_locators)]
 pub(crate) const ARG: isize = 1 << 40;
 
-/// `steps` behind synthetic first steps pointing each seeded register at
-/// [`ARG`] plus its offset, so that [`Val::Stack`] values past `ARG / 2` are
-/// offsets into what the seeds point into. An x86 `inc` and an arm64
-/// pre- or post-indexed access, which `Op` leaves out, move their register.
 #[cfg(desktop_locators)]
 pub(crate) fn seeded_steps(
     ix: &Index<'_>,
@@ -392,7 +353,6 @@ pub(crate) fn seeded_steps(
     steps
 }
 
-/// The offset a value [`seeded_steps`] walked stands for.
 #[cfg(desktop_locators)]
 pub(crate) const fn arg_offset(value: Val) -> Option<isize> {
     match value {
@@ -401,7 +361,6 @@ pub(crate) const fn arg_offset(value: Val) -> Option<isize> {
     }
 }
 
-/// The register an x86 `inc r64` steps, which `Op` leaves as `Op::Other`.
 #[cfg(desktop_locators)]
 fn incremented(ix: &Index<'_>, step: &Step) -> Option<Reg> {
     use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
@@ -415,19 +374,15 @@ fn incremented(ix: &Index<'_>, step: &Step) -> Option<Reg> {
         .then(|| Reg::try_from(reg.number()).ok())?
 }
 
-/// A copy of a constant length.
 #[cfg(desktop_locators)]
 #[derive(Clone, Copy)]
 pub(crate) struct Copied {
     pub step: usize,
-    /// Where it copies to.
     pub dest: Val,
     pub src: Val,
     pub len: usize,
 }
 
-/// Whether `step` is an x86 `rep movsb`, which copies `rcx` bytes from `rsi`
-/// to `rdi`.
 #[cfg(desktop_locators)]
 pub(crate) fn rep_movsb(ix: &Index<'_>, step: &Step) -> bool {
     matches!(step.native, Native::X86(iced_x86::Mnemonic::Movsb))
@@ -441,9 +396,6 @@ pub(crate) fn rep_movsb(ix: &Index<'_>, step: &Step) -> bool {
             })
 }
 
-/// Every copy of a constant length: x86 `rep movsb` (into `rdi`, `rcx`
-/// bytes), or `memcpy(dest, src, len)` through a call, a tail jump or an
-/// arm64 `br` veneer.
 #[cfg(desktop_locators)]
 pub(crate) fn copies(ix: &Index<'_>, steps: &[Step], regs: &[Regs]) -> Vec<Copied> {
     const RDI: Reg = 7;
@@ -456,8 +408,6 @@ pub(crate) fn copies(ix: &Index<'_>, steps: &[Step], regs: &[Regs]) -> Vec<Copie
         .iter()
         .enumerate()
         .filter_map(|(at, step)| {
-            // PE arm64 links `memcpy` in, and its frames keep a -2 in `x2` for
-            // the unwinder's state slot across calls.
             if ix.image.format == raven_hook::image::Format::Pe
                 && matches!(step.native, Native::Arm64(_))
                 && let Op::Call(target) | Op::Jump(target) = step.op
@@ -484,12 +434,9 @@ pub(crate) fn copies(ix: &Index<'_>, steps: &[Step], regs: &[Regs]) -> Vec<Copie
         .collect()
 }
 
-/// Binaries built from one Rust tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Family {
-    /// `libdiscord/desktop`: Windows, Linux and macOS Desktop Phoenix.
     Desktop,
-    /// `libdiscord/crates` behind the wasm host: Android and iOS.
     Mobile,
 }
 
@@ -500,7 +447,6 @@ const DESKTOP: &[Family] = &[Family::Desktop];
 const MOBILE: &[Family] = &[Family::Mobile];
 const ALL: &[Family] = &[Family::Desktop, Family::Mobile];
 
-/// A locator, the families it reads, and what it found as text.
 pub struct Locator {
     pub name: &'static str,
     pub families: &'static [Family],
@@ -515,7 +461,6 @@ const fn redraw_desktop(ix: &Index<'_>) -> bool {
         || matches!((ix.isa, ix.image.format), (Isa::Aarch64, Format::MachO))
 }
 
-/// Where element rules run: the targets their locators are checked on.
 #[cfg(desktop_locators)]
 #[must_use]
 pub const fn elements_target(isa: Isa, format: raven_hook::image::Format) -> bool {
@@ -528,7 +473,6 @@ pub const fn elements_target(isa: Isa, format: raven_hook::image::Format) -> boo
     )
 }
 
-/// `found` as text where element rules run, and a note elsewhere.
 #[cfg(desktop_locators)]
 fn on_elements_target(ix: &Index<'_>, found: impl FnOnce() -> Found<String>) -> Found<String> {
     if elements_target(ix.isa, ix.image.format) {
@@ -898,8 +842,6 @@ pub const LOCATORS: &[Locator] = &[
                 return Ok("Linux arm64 not supported yet".to_owned());
             }
             let item = menu::message_context_menu(ix)?.layout.size;
-            // The runtime hooks whichever menus it finds, but a new build
-            // that loses one should still miss here.
             let menus = menu::target_menus(ix, item)?;
             for (what, menu) in [
                 ("person", &menus.user),
@@ -1032,7 +974,6 @@ pub const LOCATORS: &[Locator] = &[
     Locator {
         name: "video fallbacks",
         families: DESKTOP,
-        // Only Linux builds have the playback allowlist.
         run: |ix| {
             if ix.image.format == raven_hook::image::Format::Elf {
                 video::video_fallbacks(ix).map(|found| format!("{found:x?}"))
@@ -1166,7 +1107,6 @@ pub const LOCATORS: &[Locator] = &[
     Locator {
         name: "selectable text",
         families: DESKTOP,
-        // The layouts are read off x86-64 `movups` copies.
         run: |ix| {
             if ix.isa == crate::index::Isa::Aarch64 {
                 Ok("arm64 not supported yet".to_owned())
@@ -1406,7 +1346,6 @@ pub const LOCATORS: &[Locator] = &[
         name: "GPUI unit actions",
         families: DESKTOP,
         run: |ix| {
-            // GPUI's own, which every build registers.
             const NO_ACTION: &str = "zed::NoAction";
             let found = gpui_action::actions(ix)?;
             found
@@ -2063,29 +2002,12 @@ pub const LOCATORS: &[Locator] = &[
     },
 ];
 
-/// GPUI's `TextSystem::resolve_font(&self, font: &Font) -> FontId`, the one
-/// caller of the cold path that panics with `"failed to resolve font"`. Every
-/// font passes through it before GPUI's caches.
 pub fn resolve_font<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     ix.literal(b"failed to resolve font")
         .callers()
         .one("resolve_font")
 }
 
-/// GPUI's `TextSystem::add_fonts(&self, fonts: Vec<Cow<'static, [u8]>>) ->
-/// anyhow::Result<()>`.
-///
-/// It is called as `(text_system, &mut fonts) -> error or null`, on the
-/// `TextSystem` [`resolve_font`] takes. Discord calls it with each font file
-/// it ships and logs the error. Before any other call it hands
-/// the `Vec` on, by the same pointer, to the first method of the
-/// `Arc<dyn PlatformTextSystem>` the `TextSystem` starts with, `[vtable +
-/// 0x18]`; then it clears its font caches.
-///
-/// The callee owns the `Vec` (`cap, ptr, len`) and frees its buffer. On Linux
-/// 2498 it keeps each `Cow` (`cap` or `1 << 63` when borrowed, `ptr, len`)
-/// behind an `Arc` without copying, so a borrowed file must outlive the
-/// process.
 #[cfg(desktop_locators)]
 pub fn add_fonts(ix: &Index<'_>) -> Found<usize> {
     let found = ix
@@ -2100,10 +2022,6 @@ pub fn add_fonts(ix: &Index<'_>) -> Found<usize> {
     crate::only(found, "TextSystem::add_fonts")
 }
 
-/// Whether `func`'s first call goes through `[[this + 8] + 0x18]`, the first
-/// method of the `Arc<dyn _>` at `this`, with its second argument untouched.
-/// x86-64 Linux calls through the slot itself, Windows loads it for its
-/// control flow guard.
 #[cfg(desktop_locators)]
 fn hands_on_to_platform(ix: &Index<'_>, func: &Func<'_>) -> bool {
     const HEAD: usize = 32;
@@ -2160,7 +2078,6 @@ fn hands_on_to_platform(ix: &Index<'_>, func: &Func<'_>) -> bool {
             .all(|step| step.writes & 1 << fonts == 0)
 }
 
-/// GPUI's Windows restart script.
 #[cfg(desktop_locators)]
 pub const WINDOWS_RESTART_SCRIPT: &str = r#"
             $pidToWaitFor = $env:ZED_RESTART_PID
@@ -2216,7 +2133,6 @@ pub struct WindowsRestartScript {
     pub gpui: bool,
 }
 
-/// Where [`WINDOWS_RESTART_SCRIPT`] sits, read from the image alone.
 #[cfg(desktop_locators)]
 pub fn windows_restart_script(image: &Image<'_>) -> Found<WindowsRestartScript> {
     let hits = image.find_data(WINDOWS_RESTART_SCRIPT.as_bytes());
@@ -2241,7 +2157,6 @@ const GATE_PAGE: [&[u8]; 2] = [
     b"access gate shown blocked",
 ];
 
-/// The `ClientAccessGate` read the runtime makes answer "no gate".
 pub fn access_gate<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     const STUB: usize = 64;
 
@@ -2298,22 +2213,12 @@ fn inlined_read<'ix>(ix: &'ix Index<'ix>, page: &Func<'ix>) -> Found<Func<'ix>> 
     crate::one("access gate read", &reads)
 }
 
-/// `mov w0, #2; ret`, the access read answering "no gate".
 pub const NO_GATE: [u8; 8] = [0x40, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6];
 
-/// `mov w0, #0; ret`, an arm64 `bool` function answering false.
 pub const RETURN_FALSE: [u8; 8] = [0x00, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6];
 
-/// `xor eax, eax; ret`, an x86-64 `bool` function answering false.
 pub const X86_RETURN_FALSE: [u8; 3] = [0x31, 0xC0, 0xC3];
 
-/// `client_access::enforced`, which drops every message alert while it is true.
-///
-/// On arm64 it is the first call of macOS's access read; Linux's read does not
-/// call it, so there it is found by shape. In a frame it runs `ldr r, [x0];
-/// add x0, r, #state; bl read; ldrb f, [x0, #flag]; mov o, #1; bic w0, o, f;
-/// ret`. Linux outlines the `add` and a `b read` into a stub reached through a
-/// veneer, and macOS 2498 outlines the `ldr` with them.
 pub fn access_enforced<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     const OPEN: usize = 3;
     const MOST: usize = 0x40;
@@ -2327,8 +2232,6 @@ pub fn access_enforced<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     {
         return Ok(first);
     }
-    // `ldr r, [x0]`, or the call of the stub holding it, in the frame's first
-    // instructions keeps the scan short.
     let opens = |step: &Step| {
         matches!(step.op, Op::Call(_))
             || matches!(step.op, Op::Load { base, offset: 0, size: 8, .. } if base == this)
@@ -2338,12 +2241,8 @@ pub fn access_enforced<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
         .one("client_access::enforced")
 }
 
-/// Whether `steps` answer the inverse of a flag of the state `this` leads to.
 fn enforced_shape(ix: &Index<'_>, steps: &[Step], this: Reg) -> bool {
     const STUB: usize = 3;
-    // A stub ending in `b read` is spelled out to read like the inline frame.
-    // Unlike `Func::flat_steps`, a leaf ending in `ret` stays a call: macOS's
-    // read itself is three instructions.
     let steps = steps
         .iter()
         .flat_map(|step| {
@@ -2384,7 +2283,6 @@ fn enforced_shape(ix: &Index<'_>, steps: &[Step], this: Reg) -> bool {
             ] if *reg == this && *base == state => rest,
             _ => return false,
         };
-        // The frame's `ldp` and the `ret` follow the `bic`.
         let [flag, one, bic, tail @ ..] = rest else {
             return false;
         };
@@ -2411,14 +2309,6 @@ fn enforced_shape(ix: &Index<'_>, steps: &[Step], this: Reg) -> bool {
     })
 }
 
-/// The branches on `client_access::enforced`'s flag where 2.0.101557 inlines
-/// it, each patched to take its not-enforced path.
-///
-/// Every inlined copy sets the read's argument (`add x0, state, #k`, or on
-/// macOS x86-64 a move of an outlined stub's answer), calls the read, then
-/// tests the flag byte of the read's answer and branches. The
-/// copies sit in `client_access.rs` and its callers, which also read the same
-/// flag elsewhere for other gates, so all must share the read and the flag.
 #[cfg(desktop_locators)]
 pub fn access_enforced_inline(ix: &Index<'_>) -> Found<Vec<CodePatch>> {
     let this = ix.isa.arg(0).ok_or("no first argument register")?;
@@ -2458,9 +2348,6 @@ pub fn access_enforced_inline(ix: &Index<'_>) -> Found<Vec<CodePatch>> {
         .collect()
 }
 
-/// The flag offset, the branch and whether its target is the not-enforced
-/// path, when `steps` open with a test of the flag byte the read returned.
-/// x86 Linux may set a result register between the read and the test.
 #[cfg(desktop_locators)]
 fn flag_branch(ix: &Index<'_>, steps: &[Step]) -> Option<(isize, Step, bool)> {
     let ret = ix.isa.ret();
@@ -2515,8 +2402,6 @@ fn flag_branch(ix: &Index<'_>, steps: &[Step]) -> Option<(isize, Step, bool)> {
     })
 }
 
-/// Rewrites `branch` so it always takes the not-enforced path. A `cmp` with 0
-/// never overflows, so x86's `jo` there is never taken.
 #[cfg(desktop_locators)]
 fn enforced_branch_patch(ix: &Index<'_>, branch: Step, taken: bool) -> Found<CodePatch> {
     let Op::Branch(target) = branch.op else {
@@ -2540,14 +2425,9 @@ fn enforced_branch_patch(ix: &Index<'_>, branch: Step, taken: bool) -> Found<Cod
     }
 }
 
-/// `client_access::enforced` on x86-64, found by shape.
 #[cfg(desktop_locators)]
 fn x86_access_enforced<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     const ENFORCED: usize = 9;
-    // Linux and Windows open with `push rax` (Windows 2.0.100825 with `sub rsp,
-    // 0x28`), macOS with `push rbp; mov rbp, rsp`. The `mov eax, state` or
-    // `mov this, [this]` after that keeps the scan of every function to three
-    // decodes.
     fn body<'st>(ix: &Index<'_>, head: &'st [Step]) -> &'st [Step] {
         match x86_frame(ix, head) {
             0 => head.get(1..).unwrap_or_default(),
@@ -2582,7 +2462,6 @@ fn x86_access_enforced<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     .one("client_access::enforced")
 }
 
-/// The length of an x86 `push rbp; mov rbp, rsp` opening `head`, or 0.
 pub(crate) fn x86_frame(ix: &Index<'_>, head: &[Step]) -> usize {
     match head {
         [
@@ -2601,10 +2480,6 @@ pub(crate) fn x86_frame(ix: &Index<'_>, head: &[Step]) -> usize {
     }
 }
 
-/// Whether `body` is x86 `enforced` past its opening push or `sub rsp`:
-/// `mov eax, state; add rax, [this]; mov this, rax`, or on 2.0.100825 with a
-/// small offset `mov this, [this]; add this, state`, then `call read; mov al,
-/// [rax + flag]; xor al, 1; pop; ret`.
 #[cfg(desktop_locators)]
 fn x86_enforced_shape(ix: &Index<'_>, body: &[Step], this: Reg) -> bool {
     use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
@@ -2664,7 +2539,6 @@ fn x86_enforced_shape(ix: &Index<'_>, body: &[Step], this: Reg) -> bool {
     })
 }
 
-/// `b target` at `site`.
 #[cfg(desktop_locators)]
 pub(crate) fn arm64_b(site: usize, target: usize) -> Found<u32> {
     const B: u32 = 0x1400_0000;
@@ -2679,8 +2553,6 @@ pub(crate) fn arm64_b(site: usize, target: usize) -> Found<u32> {
     Ok(B | offset)
 }
 
-/// GPUI's `LinuxPlatform::primary_display` and `displays`, the slot before
-/// it in the `Platform` vtable.
 #[cfg(desktop_locators)]
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct LinuxPrimaryDisplay {
@@ -2688,14 +2560,6 @@ pub struct LinuxPrimaryDisplay {
     pub displays: usize,
 }
 
-/// Locates [`LinuxPrimaryDisplay`] on Linux arm64 and x86-64.
-///
-/// `primary_display(&self) -> Option<Rc<dyn PlatformDisplay>>` borrows the
-/// platform's `RefCell` and matches its client: `ldr f, [x0, #borrow]; mov x,
-/// #i64::MAX; cmp; b.hs; ldr k, [x0, #client]; add f, f, #1; str f, [x0,
-/// #borrow]; cmp k, #2; b.ne` (x86 compares the client in place). It returns
-/// in registers, never touching `x8` on arm64, and sits in the `Platform`
-/// vtable right after `displays`.
 #[cfg(desktop_locators)]
 pub fn linux_primary_display(ix: &Index<'_>) -> Found<LinuxPrimaryDisplay> {
     const HEAD: usize = 16;
@@ -2721,8 +2585,6 @@ pub fn linux_primary_display(ix: &Index<'_>) -> Found<LinuxPrimaryDisplay> {
             let [at] = slots[..] else {
                 return None;
             };
-            // `displays` borrows the same `RefCell`, and returns its `Vec` through
-            // the slot: empty, it is `{cap: 0, ptr: 8, len: 0}` there.
             let displays = code_at(at - 8)?;
             let displays_fn = ix.func(displays).ok()?;
             let returns_vec = returns_empty_vec(&displays_fn.steps(), slot);
@@ -2737,9 +2599,6 @@ pub fn linux_primary_display(ix: &Index<'_>) -> Found<LinuxPrimaryDisplay> {
     crate::one("Linux primary_display", &found)
 }
 
-/// Whether `steps` store an empty `Vec` of 8-aligned items through `slot` or
-/// a copy of it: `mov w, #8; str xzr, [slot, #16]; stp xzr, w, [slot]` on
-/// arm64, three immediate stores of 0, 8 and 0 on x86, in any order.
 #[cfg(desktop_locators)]
 fn returns_empty_vec(steps: &[Step], slot: Reg) -> bool {
     const ZERO: Reg = 31;
@@ -2779,9 +2638,6 @@ fn returns_empty_vec(steps: &[Step], slot: Reg) -> bool {
     })
 }
 
-/// The `RefCell` borrow flags `head` checks at `this`: `(step, flag register,
-/// offset)` for each `ldr flag, [this, #offset]` next to an `i64::MAX` it is
-/// compared with, loaded after the flag on arm64 and before it on x86.
 #[cfg(desktop_locators)]
 fn borrow_checks(head: &[Step], this: Reg) -> impl Iterator<Item = (usize, Reg, isize)> + '_ {
     head.iter().enumerate().filter_map(move |(at, step)| {
@@ -2801,9 +2657,6 @@ fn borrow_checks(head: &[Step], this: Reg) -> impl Iterator<Item = (usize, Reg, 
     })
 }
 
-/// The borrow flag's offset when `head` borrows a `RefCell` at `this` and
-/// compares the word after the flag with 2, without reading a return slot
-/// other than `this`.
 #[cfg(desktop_locators)]
 fn borrows_and_matches(head: &[Step], this: Reg, slot: Reg) -> Option<isize> {
     if slot != this
@@ -2844,32 +2697,14 @@ fn borrows_and_matches(head: &[Step], this: Reg, slot: Reg) -> Option<isize> {
    })
 }
 
-/// GPUI's Wayland frame scheduling, which [`wayland_frame`] locates.
-///
-/// Each `WaylandWindow` is `{state, callbacks, status, ping, requested}`:
-/// `status` an `Rc<Cell<u8>>` (7 idle, 5 requested, 1 in flight, 2 again),
-/// `ping` the calloop `Ping` whose callback calls [`Self::frame`] on every
-/// requested window, and `requested` an `Rc<Cell<Option<Instant>>>`.
 #[cfg(desktop_locators)]
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct WaylandFrame {
-    /// `WaylandWindowStatePtr::frame(&window, requested, force)`, which hands
-    /// the window's `request_frame` callback `state + force_render` as its
-    /// `force_render`.
     pub frame: usize,
     pub force_render: usize,
-    /// calloop's `Ping::ping(&ping)`, safe from any thread.
     pub ping: usize,
 }
 
-/// Locates [`WaylandFrame`] on Linux arm64 and x86-64.
-///
-/// Both functions take the 5-word `WaylandWindow`. `frame` opens `ldr s, [x0,
-/// #0x10]; mov m, #1; strb m, [s, #0x10]` (an immediate store on x86) and
-/// loads the state and callbacks from the first two words, then reads
-/// `force_render` with its first byte load off the state. `request_frame`
-/// moves `status` from idle 7 to requested 5 and tail calls
-/// `Ping::ping(&self.ping)`, through a GOT slot on x86.
 #[cfg(desktop_locators)]
 pub fn wayland_frame(ix: &Index<'_>) -> Found<WaylandFrame> {
     const HEAD: usize = 80;
@@ -2954,9 +2789,6 @@ pub fn wayland_frame(ix: &Index<'_>) -> Found<WaylandFrame> {
     })
 }
 
-/// Where `steps` store 1 to the cell of `status`, loaded from `this + 0x10`,
-/// as `frame` does to mark its window in flight. Newer x86 builds check other
-/// window state first, so the mark sits behind a branch.
 #[cfg(desktop_locators)]
 fn marks_in_flight(steps: &[Step], regs: &[Regs]) -> Option<usize> {
     const STATUS: isize = 0x10;
@@ -3000,10 +2832,6 @@ fn marks_in_flight(steps: &[Step], regs: &[Regs]) -> Option<usize> {
     })
 }
 
-/// `force_render`'s offset in the window state: `frame`'s first byte load off
-/// it after the in-flight mark. The state's fields sit past 4 KiB, reached
-/// through `add r, state, #n`, so each register's offset from the state is
-/// followed in instruction order.
 #[cfg(desktop_locators)]
 fn force_render(ix: &Index<'_>, head: &[Step], this: Reg) -> Option<usize> {
     let steps = seeded_steps(ix, head.to_vec(), &[(this, 0)]);
@@ -3032,8 +2860,6 @@ fn force_render(ix: &Index<'_>, head: &[Step], this: Reg) -> Option<usize> {
         })?
 }
 
-/// Whether `steps` reach their last with `&self.ping` (`self + 0x18`) in the
-/// first argument.
 #[cfg(desktop_locators)]
 fn passes_ping(ix: &Index<'_>, steps: &[Step], this: Reg) -> bool {
     const PING: isize = 0x18;
@@ -3043,37 +2869,24 @@ fn passes_ping(ix: &Index<'_>, steps: &[Step], this: Reg) -> bool {
         .is_some_and(|regs| arg_offset(regs[usize::from(this)]) == Some(PING))
 }
 
-/// `libdiscord_media::fetch`, the function that enters its tracing span.
 pub fn media_fetch<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     ix.tracing("libdiscord_media::fetch")
         .one("libdiscord_media::fetch")
 }
 
-/// `getEmojiUnavailableReason(&Emoji, &EmojiContext)`, a leaf that answers 3
-/// for profiles before anything else, or the function Windows 2.0.3 inlines
-/// it into.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct EmojiCheck {
     pub func: usize,
-    /// `EmojiContext.intention`, 3 (`CHAT`) for the message box.
     pub intention: usize,
-    /// The argument holding the context.
     pub context: usize,
-    /// The integer arguments `func` reads, which a detour forwards.
     pub args: usize,
 }
 
-/// Every build opens it `intention = ctx.intention; if intention | 2 == 14
-/// { return 3 }`, a byte load off the second argument, a compare with 14, a
-/// branch and a return of 3 within 8 instructions.
 pub fn emoji_check(ix: &Index<'_>) -> Found<EmojiCheck> {
     const HEAD: usize = 8;
-    // macOS x86-64's `push rbp; mov rbp, rsp`.
     const FRAME: usize = 2;
     let context = ix.isa.arg(1).ok_or("no second argument register")?;
     let opens = |step: &Step| matches!(step.op, Op::Load { base, size: 1, .. } if base == context);
-    // Rejecting on the first instruction past the frame keeps the scan of every
-    // function to three decodes each.
     let checks = ix
         .heads(FRAME + 1, |head| {
             head.get(x86_frame(ix, head)).is_some_and(opens)
@@ -3111,15 +2924,9 @@ pub fn emoji_check(ix: &Index<'_>) -> Found<EmojiCheck> {
     })
 }
 
-/// The caller the check is inlined into on Windows since 2.0.3, which the
-/// emoji autocomplete calls: its `intention | 2 == 14` test reads the byte off
-/// one of its arguments, which [`EmojiCheck::context`] names.
 #[cfg(desktop_locators)]
 fn inlined_emoji_check(ix: &Index<'_>) -> Found<EmojiCheck> {
-    /// The most steps between the intention read, its compare with 14 and the
-    /// 3 it answers.
     const NEAR: usize = 6;
-    /// The most arguments [`EmojiCheck::args`] can name, which detours forward.
     const MOST: usize = 8;
     let mut callees = ix
         .source("expressions/src/autocomplete.rs")
@@ -3132,7 +2939,6 @@ fn inlined_emoji_check(ix: &Index<'_>) -> Found<EmojiCheck> {
         .into_iter()
         .filter_map(|callee| ix.func(callee).ok())
         .filter_map(|func| {
-            // macOS keeps the context from an outlined stub's `mov x19, x0`.
             let steps = func.flat_steps();
             let test = steps
                 .iter()
@@ -3149,7 +2955,6 @@ fn inlined_emoji_check(ix: &Index<'_>) -> Found<EmojiCheck> {
                         } => Some((offset, base, at)),
                         _ => None,
                     })?;
-            // x86 loads the 3 before the compare, arm64 after its branch.
             steps[at..steps.len().min(test + NEAR)]
                 .iter()
                 .any(|step| matches!(step.op, Op::Imm { value: 3, .. }))
@@ -3189,7 +2994,6 @@ fn inlined_emoji_check(ix: &Index<'_>) -> Found<EmojiCheck> {
     })
 }
 
-/// [`ready::ready_parse`] from the registry's READY handler.
 #[cfg(desktop_locators)]
 fn ready_parse<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     let registry = ix.registry()?;
@@ -3197,8 +3001,6 @@ fn ready_parse<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     ready::ready_parse(ix, registry.entry(id).handler)
 }
 
-/// `func` with the whole instructions an x86-64 entry hook displaces there.
-/// arm64 hooks always displace four.
 #[cfg(desktop_locators)]
 pub fn hookable(ix: &Index<'_>, func: usize) -> Found<String> {
     match ix.isa {
@@ -3209,8 +3011,6 @@ pub fn hookable(ix: &Index<'_>, func: usize) -> Found<String> {
     }
 }
 
-/// How many bytes of `func`'s opening `Image::hook_entry` moves to a
-/// trampoline, or why it cannot.
 #[cfg(desktop_locators)]
 pub fn entry_moved(image: &Image<'_>, func: usize) -> Found<usize> {
     raven_hook::x86::displaced(image, func)
@@ -3218,11 +3018,6 @@ pub fn entry_moved(image: &Image<'_>, func: usize) -> Found<usize> {
         .map_err(|err| format!("{func:#x}: {err}"))
 }
 
-/// How many integer arguments `func` takes, from the highest incoming stack
-/// slot it reads.
-///
-/// `None` when it reads none and every argument it has fits in registers.
-/// Detours forward this many, as builds add arguments silently.
 #[must_use]
 pub fn stack_arity(ix: &Index<'_>, func: &Func<'_>) -> Option<usize> {
     let mut highest = None::<usize>;
@@ -3248,11 +3043,6 @@ pub fn stack_arity(ix: &Index<'_>, func: &Func<'_>) -> Option<usize> {
     highest.map(|arg| arg + 1)
 }
 
-/// Whether a hook that passes eight arguments on, as the element rule hooks
-/// do, hands `func` all of its own: none read past the eighth integer one,
-/// which arm64 and System V pass on the stack, or the eighth of any kind on
-/// Win64, which gives every argument the next place. An x86 float on the
-/// stack is read by an SSE instruction, which [`stack_arity`] leaves out.
 #[cfg(desktop_locators)]
 pub(crate) fn passes_on(ix: &Index<'_>, func: &Func<'_>) -> Found<()> {
     const PASSED: usize = 8;
@@ -3280,14 +3070,9 @@ pub(crate) fn passes_on(ix: &Index<'_>, func: &Func<'_>) -> Found<()> {
     }
 }
 
-/// `func`'s steps with every move of `sp` in `writeback`, as
-/// [`crate::index::flow::walk`] needs to place its stack slots.
 #[must_use]
 pub fn framed_steps(func: &Func<'_>) -> Vec<crate::index::Step> {
-    // macOS openings save registers and move `sp` in an outlined stub.
     let mut steps = func.flat_steps();
-    // An arm64 opening can move `sp` with a single pre-indexed `str`, which
-    // `Op` leaves out.
     for step in &mut steps {
         if let Native::Arm64(Insn::Writeback { rn, imm, .. }) = step.native {
             step.writeback = Some((rn, imm));
@@ -3296,13 +3081,10 @@ pub fn framed_steps(func: &Func<'_>) -> Vec<crate::index::Step> {
     steps
 }
 
-/// The integer argument a function finds at entry `sp` plus `at`, past those
-/// in registers, when `at` is one of its first 32 stack arguments.
 #[must_use]
 pub fn stack_arg(ix: &Index<'_>, at: isize) -> Option<usize> {
     const MOST: isize = 32;
     let regs = (0..16).take_while(|&n| ix.isa.arg(n).is_some()).count();
-    // Win64 callers reserve 32 bytes of home space under the stack arguments.
     let first: isize = match ix.isa {
         #[cfg(desktop_locators)]
         crate::index::Isa::X86_64 { win64: true } => 0x28,
@@ -3318,9 +3100,6 @@ pub fn stack_arg(ix: &Index<'_>, at: isize) -> Option<usize> {
     Some(regs + usize::try_from(slot / width).ok()?)
 }
 
-/// Whether sunhook can hook `func`'s entry. On arm64 it jumps back from the
-/// moved opening through `x17`, or `x16` when the opening sets `x17`, so an
-/// opening that sets both has no register left for the jump.
 pub fn entry_hookable(ix: &Index<'_>, func: usize) -> Found<()> {
     if ix.isa != crate::index::Isa::Aarch64 {
         return Ok(());
@@ -3328,14 +3107,9 @@ pub fn entry_hookable(ix: &Index<'_>, func: usize) -> Found<()> {
     opening_hookable(ix.image, func, ix.func(func)?.end)
 }
 
-/// [`entry_hookable`] for the arm64 function `[func, end)`, read from the
-/// image alone.
 pub fn opening_hookable(image: &Image<'_>, func: usize, end: usize) -> Found<()> {
-    /// The instructions an arm64 entry hook displaces.
     const DISPLACED: usize = 4;
-    /// sunhook's jump when no island is in reach, as on macOS.
     const JUMP: usize = 20;
-    /// `x16` and `x17`.
     const SCRATCH: u32 = 3 << 16;
     if end.saturating_sub(func) < JUMP {
         return Err(format!(
@@ -3355,8 +3129,6 @@ pub fn opening_hookable(image: &Image<'_>, func: usize, end: usize) -> Found<()>
     Ok(())
 }
 
-/// The one candidate `decode` accepts, else its refusal of the last one or how
-/// many it accepted.
 #[cfg(desktop_locators)]
 pub(crate) fn one_decoded<C, T>(
     what: &str,
@@ -3378,10 +3150,6 @@ pub(crate) fn one_decoded<C, T>(
     }
 }
 
-/// Whether `func` keeps argument `arg` among its first `head` instructions,
-/// moved to another register or stored in its frame, or, past the argument
-/// registers, reads it anywhere from where the caller put it, which nothing
-/// overwrites.
 #[cfg(desktop_locators)]
 pub(crate) fn kept(ix: &Index<'_>, func: &Func<'_>, arg: usize, head: usize) -> bool {
     let reg = ix.isa.arg(arg);
@@ -3410,7 +3178,6 @@ pub(crate) fn kept(ix: &Index<'_>, func: &Func<'_>, arg: usize, head: usize) -> 
    })
 }
 
-/// The top `(count, value)` if it beats the runner-up `margin` times over.
 #[cfg(desktop_locators)]
 pub(crate) fn clear_winner(
     what: &str,
@@ -3441,7 +3208,6 @@ mod tests {
 
     #[test]
     fn a_hook_refuses_a_pair_of_arguments_past_the_eighth() {
-        // ldp x8, x9, [sp]; ret
         arm64(&[0xA940_27E8, 0xD65F_03C0], |ix| {
             assert!(passes_on(ix, &ix.func(BASE).unwrap()).is_err());
         });

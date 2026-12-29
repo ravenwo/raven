@@ -1,7 +1,3 @@
-//! The chat pane's sticker send, where `raven.messages.onStickerPick` sees
-//! a sticker the picker or autocomplete chose, and the picker's tests that
-//! keep a sticker needing Nitro from reaching it.
-
 use std::collections::BTreeSet;
 
 use raven_hook::arm64::Insn;
@@ -12,16 +8,9 @@ use crate::{
     locate::CodePatch,
 };
 
-/// The picker item's flag that the sticker needs Nitro, and the one that
-/// leaves a press unanswered.
 const NEEDS_NITRO: isize = 0x58;
 const NO_SELECT: isize = 0x5A;
 
-/// `ChatPaneView::chat_send_sticker_now`, `fn(&mut ChatPaneView, sticker,
-/// bool, bool, ...)`, which every sticker choice goes through.
-///
-/// Its async block's span is entered by one function, called only by the
-/// entity update that runs it, called only by the send itself.
 pub fn sticker_send(ix: &Index<'_>) -> Found<usize> {
     let span = ix
         .literal(b"::chat_send_sticker_now::{{closure}}")
@@ -30,21 +19,6 @@ pub fn sticker_send(ix: &Index<'_>) -> Found<usize> {
     update.callers().one("sticker send").map(|func| func.start)
 }
 
-/// The two tests in the sticker picker's item press that keep a sticker
-/// needing Nitro from the send.
-///
-/// One shows the Nitro ad, the next drops the press. Patched, the first
-/// always falls through to the second, and the second never skips the select.
-///
-/// The press is called from a `sticker_picker.rs` closure. It reads both
-/// flags as bytes of the item, and the first test's branch lands on the
-/// second test:
-///
-/// - x86-64 has `cmp byte [item+58h], 0; je second` and `cmp byte [item+5Ah],
-///   0; jne skip`. A compare with 0 clears OF, so `jno` always jumps and `jo`
-///   never does, each one condition nibble away.
-/// - arm64 has `ldrb w, [item, #0x58]; tbz w, #0, second` and `ldrb w, [item,
-///   #0x5a]; tbnz w, #0, skip`, rewritten to `b second` and `nop`.
 pub fn locked_gates(ix: &Index<'_>) -> Found<[CodePatch; 2]> {
     let mut seen = BTreeSet::new();
     let mut found = Vec::new();
@@ -84,10 +58,8 @@ pub fn locked_gates(ix: &Index<'_>) -> Found<[CodePatch; 2]> {
 
 const ARM64_NOP: u32 = 0xD503_201F;
 
-/// The branches after the press's two flag tests, when `press` has them.
 fn gates(ix: &Index<'_>, press: &Func<'_>) -> Option<[Step; 2]> {
     let steps = press.steps();
-    // arm64 ELF builds can schedule a move between a load and its `tbz`.
     let reach = if ix.image.function_starts.is_none() {
         2
     } else {
@@ -122,7 +94,6 @@ fn gates(ix: &Index<'_>, press: &Func<'_>) -> Option<[Step; 2]> {
             return None;
         };
         let next = steps.iter().position(|step| step.at == second)?;
-        // macOS spills the item to the frame first.
         let spills = steps[next..]
             .iter()
             .take_while(|step| matches!(step.op, Op::Store { base, .. } if base == ix.isa.sp()))
@@ -133,8 +104,6 @@ fn gates(ix: &Index<'_>, press: &Func<'_>) -> Option<[Step; 2]> {
     })
 }
 
-/// Whether `branch` jumps on the tested flag being zero, or on it being set
-/// when `set`. x86-64 tests flags from the compare, arm64 bit 0 of `reg`.
 fn branches_on(branch: Step, reg: Option<Reg>, set: bool) -> bool {
     match (branch.native, reg) {
         #[cfg(desktop_locators)]
@@ -155,8 +124,6 @@ fn branches_on(branch: Step, reg: Option<Reg>, set: bool) -> bool {
     }
 }
 
-/// The x86-64 conditional jump at `branch`, its condition nibble set to `cond`,
-/// in a short `7x` or near `0F 8x` encoding.
 #[cfg(desktop_locators)]
 fn x86_cond(ix: &Index<'_>, branch: Step, cond: u8) -> Found<CodePatch> {
     match ix.image.read(branch.at, 2) {

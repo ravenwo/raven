@@ -1,16 +1,3 @@
-//! Discord's HTTP API through Phoenix's own `Networking` host module, so a
-//! plugin's request leaves on the app's `OkHttp` client with the app's session
-//! headers.
-//!
-//! - Phoenix's Rust side sets every header, `authorization` included, and Java
-//!   only sends them. [`intercept_call`] hands Phoenix's own requests to the
-//!   shared session and hooks in [`super`].
-//! - [`send`] issues `Networking.request` with ids from [`FIRST_ID`], and
-//!   [`filter`] takes the `@http` replies for those ids out of the dispatch
-//!   stream before Phoenix sees them.
-//!
-//! Module, method and field numbers come from [`crate::host`].
-
 use std::{
    collections::HashMap,
    sync::{
@@ -75,7 +62,6 @@ use crate::{
    },
 };
 
-/// `Networking.request`'s numbers in the running build.
 #[derive(Clone, Copy)]
 struct Numbers {
    module:  u16,
@@ -107,25 +93,19 @@ impl Numbers {
    }
 }
 
-/// Far above the counter Phoenix numbers its own requests with.
 const FIRST_ID: i32 = 0x5000_0000;
 
-/// A plugin waiting for the user to authorize `client_id` in Phoenix's
-/// authorize screen, and Phoenix's request id once it sends the authorization.
 struct Authorizing {
    client_id: String,
    call:      Option<i32>,
    waiter:    Sender<String>,
-   /// Tells this wait from a newer one.
    turn:      u64,
 }
 
 static AUTHORIZING: Mutex<Option<Authorizing>> = Mutex::new(None);
 static TURN: AtomicU64 = AtomicU64::new(0);
-/// The user whose profile Phoenix fetched last, and when.
 static LAST_PROFILE: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
-/// The user `url` fetches the profile of, `…/users/<id>/profile`.
 fn profile_of(url: &str) -> Option<String> {
    let after = &url[url.find("/users/")? + "/users/".len()..];
    let (id, rest) = after.split_once('/')?;
@@ -133,8 +113,6 @@ fn profile_of(url: &str) -> Option<String> {
       .then(|| id.to_owned())
 }
 
-/// The user whose profile Phoenix fetched in the last few seconds, for a
-/// profile screen that shows no user id of its own.
 pub fn last_profile() -> Option<String> {
    let (id, at) = LAST_PROFILE
       .lock()
@@ -143,7 +121,6 @@ pub fn last_profile() -> Option<String> {
    (at.elapsed() < Duration::from_secs(5)).then_some(id)
 }
 
-/// `@http`'s fields and body.
 struct Reply {
    status: i32,
    error:  Option<String>,
@@ -153,12 +130,10 @@ struct Reply {
 static PENDING: LazyLock<Mutex<HashMap<i32, Sender<Reply>>>> = LazyLock::new(Mutex::default);
 static NEXT_ID: AtomicI32 = AtomicI32::new(FIRST_ID);
 
-/// The shared in-flight key of Phoenix's request `id`.
 fn key(id: i32) -> u64 {
    u64::from(id.cast_unsigned())
 }
 
-/// `Networking.request`'s `headers`, an array of `[name, value]` pairs.
 fn headers(args: &Value, key: Key) -> Vec<(String, String)> {
    let Some(Value::Arr(pairs)) = args.field(key) else {
       return Vec::new();
@@ -177,14 +152,10 @@ fn headers(args: &Value, key: Key) -> Vec<(String, String)> {
       .collect()
 }
 
-/// Whether an `invoke` frame starting with `head` is one [`observe_call`]
-/// reads.
 pub fn wants(head: &[u8]) -> bool {
    Numbers::get().is_some_and(|keys| HostCall::target(head) == Some((keys.module, keys.request)))
 }
 
-/// Hands one of Phoenix's own API requests to the shared session and
-/// `phoenix.discord.onRequest` hooks.
 pub fn intercept_call(frame: &[u8]) -> Action {
    let Some(keys) = Numbers::get() else {
       return Action::Pass;
@@ -210,8 +181,6 @@ pub fn intercept_call(frame: &[u8]) -> Action {
       },
       RequestAction::Replace(body) => {
          call.body = body;
-         // Drop any stale content-length header so `OkHttp` uses the new body
-         // length.
          if let Value::Obj(ref mut fields) = call.args {
             for (key, value) in fields.iter_mut() {
                if *key == keys.headers
@@ -228,9 +197,6 @@ pub fn intercept_call(frame: &[u8]) -> Action {
    }
 }
 
-/// Notes what Android-only features want from one of Phoenix's own requests:
-/// its response for `onResponse` hooks, a profile it fetches, and the
-/// authorization a plugin waits for.
 fn observe_call(call: &HostCall, keys: Numbers, method: &str, url: &str) {
    let id = call.args.field(keys.id).and_then(Value::as_i32);
    if let Some(id) = id
@@ -255,8 +221,6 @@ fn observe_call(call: &HostCall, keys: Numbers, method: &str, url: &str) {
    }
 }
 
-/// Takes the `@http` replies to phoenix's requests out of a `nativeDispatch`
-/// call, and defers replies matched by `phoenix.discord.onResponse` hooks.
 pub fn filter(bytes: &[u8]) -> Action {
    let Some(keys) = Numbers::get() else {
       return Action::Pass;
@@ -312,7 +276,6 @@ pub fn filter(bytes: &[u8]) -> Action {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(&id);
-         // With no waiter the request timed out, and the reply goes nowhere.
          if let Some(waiter) = waiter {
             let _ = waiter.send(Reply {
                status: args
@@ -338,11 +301,8 @@ pub fn filter(bytes: &[u8]) -> Action {
    }
 }
 
-/// Runs matched `phoenix.discord.onResponse` hooks off the `wasm-guest` thread,
-/// then re-dispatches the `@http` frame with the body they return.
 fn redispatch(in_flight: InFlight, status: i32, frame: Vec<u8>, body: Vec<u8>) {
    let head = frame.len().saturating_sub(body.len());
-   // The status stays whatever the host frame says: mobile rewrites bodies only.
    let (_, body) = run_response_hooks(in_flight, status, body);
    let mut out = frame;
    out.truncate(head);
@@ -350,8 +310,6 @@ fn redispatch(in_flight: InFlight, status: i32, frame: Vec<u8>, body: Vec<u8>) {
    bridge::dispatch_deferred(out);
 }
 
-/// Sends `method path` with Phoenix's session headers, any of them replaced
-/// by `headers`, and waits for the answer. Runs on a worker thread.
 pub fn send(
    method: &str,
    path: &str,
@@ -411,11 +369,6 @@ pub fn send(
    })
 }
 
-/// Opens Phoenix's own `OAuth2` authorize screen for `request` and waits for
-/// the user to authorize. Phoenix's authorize request is then answered with
-/// Discord's own "authorized" page instead of the redirect, so the code stays
-/// in the app, and the redirect URL with the code comes back here. The URL
-/// holds a credential and is never logged.
 pub fn authorize(request: &Authorization) -> Result<String, DiscordError> {
    let link = format!(
       "discord://action/oauth2/authorize?client_id={}&response_type={}&redirect_uri={}&scope={}",
@@ -426,7 +379,6 @@ pub fn authorize(request: &Authorization) -> Result<String, DiscordError> {
    );
    let turn = TURN.fetch_add(1, Ordering::Relaxed);
    let (sender, receiver) = mpsc::channel();
-   // A newer authorize drops the older one's sender, which rejects it.
    *AUTHORIZING.lock().unwrap_or_else(PoisonError::into_inner) = Some(Authorizing {
       client_id: request.client_id.clone(),
       call: None,
@@ -452,14 +404,11 @@ pub fn authorize(request: &Authorization) -> Result<String, DiscordError> {
    location.map_err(|_| DiscordError::NotAuthorized)
 }
 
-/// Discord's answer to an authorize request.
 #[derive(Deserialize)]
 struct Authorized {
    location: String,
 }
 
-/// Rewrites the reply to Phoenix's own authorize request while a plugin waits
-/// for it. Returns the replacement frame.
 fn authorized(id: i32, frame: &[u8], body: &[u8]) -> Option<Vec<u8>> {
    let mut authorizing = AUTHORIZING.lock().unwrap_or_else(PoisonError::into_inner);
    if authorizing.as_ref()?.call != Some(id) {

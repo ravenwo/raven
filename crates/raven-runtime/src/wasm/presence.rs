@@ -1,6 +1,3 @@
-//! The `presence` grant's host side: turns a guest's activity into Discord's
-//! activity JSON and hands it to the platform's local rich presence endpoint.
-
 use serde_json::{Map, Value as Json};
 use wasmtime::component::{Accessor, HasSelf};
 
@@ -20,9 +17,6 @@ const BUTTON_LABEL_MAX: usize = 32;
 const BUTTON_URL_MAX: usize = 512;
 const BUTTONS_MAX: usize = 2;
 
-/// A field Discord accepts, trimmed and shortened, or `None` when empty.
-/// Discord drops fields under two characters, so a one-character field gets a
-/// trailing space.
 fn clipped(text: Option<String>, max: usize) -> Option<String> {
     let text = text?;
     let text = text.trim();
@@ -39,8 +33,6 @@ fn clipped(text: Option<String>, max: usize) -> Option<String> {
     Some(text)
 }
 
-/// The `SET_ACTIVITY` activity object for `activity`, in the shape Discord's
-/// RPC endpoint reads.
 #[must_use]
 pub fn activity_json(activity: Activity) -> Json {
     let mut out = Map::new();
@@ -146,7 +138,6 @@ impl<T: Send> presence::HostWithStore<T> for HasSelf<Guest> {
     }
 }
 
-/// Clears the activity a plugin that stopped, trapped or reloaded was showing.
 pub(crate) fn plugin_stopped(plugin: &str) {
     let Some(platform) = crate::platform() else {
         return;

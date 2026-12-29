@@ -1,5 +1,3 @@
-//! Promises that worker threads settle.
-
 use std::{
     cmp::Reverse,
     collections::BinaryHeap,
@@ -20,8 +18,6 @@ use crate::{
 };
 
 impl Engine {
-    /// Settles promise `id` with what its worker thread produced, and runs what
-    /// awaited it.
     pub fn settle(&self, id: u64, settlement: Settlement) {
         self.with(|ctx| {
             let Some((resolve, reject)) = ctx
@@ -36,9 +32,6 @@ impl Engine {
                     response_object(&ctx, &response).map(|object| Ok(object.into_value()))
                 }
                 Settlement::Discord(Ok(response)) => {
-                    // Discord's reply, so its URLs vouch for a plugin's rewrites as the
-                    // app's own replies do. Not its errors, which quote back whatever
-                    // value the plugin sent.
                     if (200..300).contains(&response.status) {
                         saw(&ctx, &Links::scan(&String::from_utf8_lossy(&response.body)));
                     }
@@ -76,22 +69,17 @@ impl Engine {
     }
 }
 
-/// What a worker thread hands back to settle a promise with.
 pub enum Settlement {
     Bool(Result<bool, String>),
     Fetch(Result<fetch::Response, fetch::FetchError>),
     Discord(Result<fetch::Response, discord::DiscordError>),
     Text(Result<String, discord::DiscordError>),
-    /// Resolves `undefined`.
     Unit(Result<(), discord::DiscordError>),
     Int(Result<i32, String>),
     Rows(Result<store::Rows, store::StoreError>),
     Json(Result<Option<String>, store::StoreError>),
 }
 
-/// Runs `work` on its own thread and returns a promise it settles. The
-/// resolvers stay in the registry, since JS values cannot leave the thread
-/// that holds the engine, under `owner` so unloading it drops them.
 pub fn in_background<'js>(
     ctx: &Ctx<'js>,
     owner: &str,
@@ -107,7 +95,6 @@ pub fn in_background<'js>(
     Ok(promise)
 }
 
-/// A promise registered for [`Engine::settle`], and its id.
 fn pending<'js>(ctx: &Ctx<'js>, owner: &str) -> rquickjs::Result<(rquickjs::Promise<'js>, u64)> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
 
@@ -121,20 +108,15 @@ fn pending<'js>(ctx: &Ctx<'js>, owner: &str) -> rquickjs::Result<(rquickjs::Prom
     Ok((promise, id))
 }
 
-/// Due times of the promises [`after`] returned, by id.
 static TIMERS: Mutex<BinaryHeap<Reverse<(Instant, u64)>>> = Mutex::new(BinaryHeap::new());
 static TIMER_WAKE: Condvar = Condvar::new();
 static TIMER_STARTED: AtomicBool = AtomicBool::new(false);
 
-/// A promise that resolves to `null` after `delay`. One thread waits for every
-/// such promise, so plugins sleeping at once cost no thread each.
 pub fn after<'js>(
     ctx: &Ctx<'js>,
     owner: &str,
     delay: Duration,
 ) -> rquickjs::Result<rquickjs::Promise<'js>> {
-    // Started before the promise exists, so a thread that cannot start throws
-    // here rather than leaving a promise nothing settles.
     if !TIMER_STARTED.swap(true, Ordering::AcqRel) {
         let started = std::thread::Builder::new()
             .name("phoenix-timers".to_owned())
@@ -159,7 +141,6 @@ pub fn after<'js>(
     Ok(promise)
 }
 
-/// Settles each timer once it is due, waiting until the next one otherwise.
 fn settle_due() {
     let mut timers = TIMERS.lock().unwrap_or_else(PoisonError::into_inner);
     loop {

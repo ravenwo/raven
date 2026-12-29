@@ -1,10 +1,3 @@
-//! Joining sorted runs of reference keys, which both code indexes build one
-//! run per decoding thread.
-
-/// The keys of every run, each sorted already, in ascending order.
-///
-/// The output is cut at keys sampled from the runs into one bucket per core,
-/// and each bucket is filled and sorted on its own thread.
 #[must_use]
 pub fn join(mut runs: Vec<Vec<u64>>) -> Vec<u64> {
     const SERIAL: usize = 1 << 16;
@@ -29,8 +22,6 @@ pub fn join(mut runs: Vec<Vec<u64>>) -> Vec<u64> {
     let splits = (1..buckets)
         .map(|bucket| sample[bucket * sample.len() / buckets])
         .collect::<Vec<u64>>();
-    // `cuts[run][bucket]..cuts[run][bucket + 1]` is the run's share of the
-    // bucket.
     let cuts = runs
         .iter()
         .map(|run| {
@@ -84,7 +75,6 @@ mod tests {
             state ^= state << 17;
             state % range
         };
-        // Narrow key ranges repeat keys across runs and across bucket splits.
         for (runs, len, range) in [
             (18, 20_000, 1 << 40),
             (2, 300_000, 50),

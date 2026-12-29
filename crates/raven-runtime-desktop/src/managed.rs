@@ -1,12 +1,3 @@
-//! Whether the running loader is the one Raven's launcher installed, which
-//! an in-app update replaces, or a development build (`dev.ps1 -Desktop`,
-//! `raven.exe` with a local DLL, `LD_PRELOAD` of a local library, a dylib
-//! injected from `target/`) that every restart loads again. Offering the site's
-//! loader to one of those would promise a restart that changes nothing.
-//!
-//! It also remembers which loader an in-app update installed, so the next
-//! start can tell the user why a restart did not load it.
-
 use std::{
     path::{Path, PathBuf},
     sync::OnceLock,
@@ -14,23 +5,16 @@ use std::{
 
 use raven_runtime::update::{Channel, LoaderUpdates, VERSION};
 
-/// Raven's installer keeps the installed loader's version here.
 #[cfg(windows)]
 pub const STAMP: &str = "version.txt";
-/// `raven-{linux,macos}.sh` keep the installed loader's version here.
 #[cfg(unix)]
 pub const STAMP: &str = "version";
 
-/// What an in-app update installed, beside the managed loader, until a start
-/// runs it.
 const MARKER: &str = "in-app-update";
 
-/// Where the running loader came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Loader {
-    /// The launcher's own copy, at this path.
     Managed(PathBuf),
-    /// Anything else, from this path when the OS says.
     Development(Option<PathBuf>),
 }
 
@@ -43,7 +27,6 @@ impl Loader {
     }
 }
 
-/// The running loader's origin, read once.
 pub fn loader() -> &'static Loader {
     static LOADER: OnceLock<Loader> = OnceLock::new();
 
@@ -63,7 +46,6 @@ pub fn loader() -> &'static Loader {
     })
 }
 
-/// The managed loader's path, when this is it.
 pub fn managed() -> Option<&'static Path> {
     match loader() {
         Loader::Managed(path) => Some(path),
@@ -71,8 +53,6 @@ pub fn managed() -> Option<&'static Path> {
     }
 }
 
-/// `loaded` is managed when it is the file at `managed` and the launcher's
-/// version file sits beside it.
 fn classify(loaded: Option<PathBuf>, managed: Option<PathBuf>) -> Loader {
     match (loaded, managed) {
         (Some(loaded), Some(managed))
@@ -84,8 +64,6 @@ fn classify(loaded: Option<PathBuf>, managed: Option<PathBuf>) -> Loader {
     }
 }
 
-/// Whether `a` and `b` name one existing file, through links, `..`, short
-/// names and case on Windows.
 fn same_file(a: &Path, b: &Path) -> bool {
     a.canonicalize()
         .ok()
@@ -93,15 +71,12 @@ fn same_file(a: &Path, b: &Path) -> bool {
         .is_some_and(|(a, b)| a == b)
 }
 
-/// Where the launcher keeps the loader it installs.
 #[cfg(windows)]
 fn managed_path() -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA").filter(|dir| !dir.is_empty())?;
     Some(PathBuf::from(local).join("Raven").join("raven_loader.dll"))
 }
 
-/// Where the launcher keeps the loader it installs: its `home`, which the
-/// installer took from `XDG_DATA_HOME` when it ran.
 #[cfg(target_os = "linux")]
 fn managed_path() -> Option<PathBuf> {
     let named = raven_ui_desktop::launcher()
@@ -118,14 +93,12 @@ fn managed_path() -> Option<PathBuf> {
     Some(home.join("libraven_loader.so"))
 }
 
-/// Where `raven-macos.sh` keeps the loader its `Raven.app` copy loads.
 #[cfg(target_os = "macos")]
 fn managed_path() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").filter(|dir| !dir.is_empty())?;
     Some(PathBuf::from(home).join("Library/Application Support/Raven/libraven_loader.dylib"))
 }
 
-/// The file this loader was mapped from.
 #[cfg(windows)]
 pub fn loaded_path() -> Result<PathBuf, String> {
     use std::{
@@ -143,8 +116,6 @@ pub fn loaded_path() -> Result<PathBuf, String> {
     }
 
     let mut module = std::ptr::null_mut();
-    // SAFETY: with `FROM_ADDRESS` the name is an address inside this module,
-    // and `UNCHANGED_REFCOUNT` takes no reference that would need releasing.
     let found = unsafe {
         GetModuleHandleExW(
             FROM_ADDRESS | UNCHANGED_REFCOUNT,
@@ -160,7 +131,6 @@ pub fn loaded_path() -> Result<PathBuf, String> {
     }
     let mut name = vec![0u16; 32_768];
     let capacity = u32::try_from(name.len()).unwrap_or(u32::MAX);
-    // SAFETY: `module` is this loaded module and `name` holds `capacity` units.
     let len = unsafe { GetModuleFileNameW(module, name.as_mut_ptr(), capacity) };
     if len == 0 || len >= capacity {
         return Err(format!(
@@ -172,49 +142,34 @@ pub fn loaded_path() -> Result<PathBuf, String> {
     Ok(PathBuf::from(OsString::from_wide(&name)))
 }
 
-/// The file this loader was mapped from.
 #[cfg(unix)]
 pub fn loaded_path() -> Result<PathBuf, String> {
     use std::os::unix::ffi::OsStrExt as _;
 
     let mut info = std::mem::MaybeUninit::<libc::Dl_info>::zeroed();
-    // SAFETY: queries the image that holds this function.
     let ok = unsafe { libc::dladdr(loaded_path as *const libc::c_void, info.as_mut_ptr()) };
-    // SAFETY: `info` was zeroed, so every field reads either way.
     let info = unsafe { info.assume_init() };
     if ok == 0 || info.dli_fname.is_null() {
         return Err("dladdr found no file for the loader".to_owned());
     }
-    // SAFETY: `dli_fname` is a NUL-terminated path from the dynamic linker.
     let path = unsafe { std::ffi::CStr::from_ptr(info.dli_fname) };
     Ok(PathBuf::from(std::ffi::OsStr::from_bytes(path.to_bytes())))
 }
 
-/// How the last in-app loader update fared at this start.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Applied {
-    /// None was waiting for this start.
     Nothing,
-    /// This start runs it, or a newer loader from the same channel.
     Took,
-    /// This start still runs another loader than update `version`.
     Kept { version: String, why: Kept },
 }
 
-/// Why a restart did not load an in-app update.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kept {
-    /// The launcher put loader `by` where the update was. With auto update on
-    /// it installs the site's loader for its channel and the Discord build on
-    /// every start; with it off, only when `launcher.conf` names another
-    /// channel than the installed loader's.
     Replaced { by: String, auto_update: bool },
-    /// The update is still in place, yet this start loaded `running`.
     NotLoaded { running: String },
 }
 
 impl Kept {
-    /// A sentence for the notification and the update page.
     pub fn describe(&self) -> String {
         match self {
             Self::Replaced {
@@ -248,8 +203,6 @@ impl Kept {
     }
 }
 
-/// Compares the update an earlier start installed (`marker`), the version the
-/// launcher records for its loader (`stamp`) and the `running` one.
 fn diagnose(
     marker: Option<&str>,
     stamp: Option<&str>,
@@ -259,8 +212,6 @@ fn diagnose(
     let Some(version) = marker.map(str::trim).filter(|version| !version.is_empty()) else {
         return Applied::Nothing;
     };
-    // Versions sort by date as strings, and only within a channel: a stable
-    // build is a prefix of a prerelease one from the same commit.
     let newer = running > version && Channel::of_version(running) == Channel::of_version(version);
     if running == version || newer {
         return Applied::Took;
@@ -280,8 +231,6 @@ fn diagnose(
     }
 }
 
-/// How the last in-app update fared, read once per start. A development
-/// build has no update of its own.
 pub fn applied() -> &'static Applied {
     static APPLIED: OnceLock<Applied> = OnceLock::new();
 
@@ -310,8 +259,6 @@ pub fn applied() -> &'static Applied {
     })
 }
 
-/// The reason in-app update `version` did not load at this start, when it
-/// was installed before and did not.
 pub fn kept(version: &str) -> Option<&'static Kept> {
     match applied() {
         Applied::Kept { version: kept, why } if kept == version => Some(why),
@@ -319,10 +266,7 @@ pub fn kept(version: &str) -> Option<&'static Kept> {
     }
 }
 
-/// Remembers that an in-app update put loader `version` beside the managed
-/// loader at `dest`, for the next start's [`applied`].
 pub fn record_installed(dest: &Path, version: &str) {
-    // Read before this start's own update replaces what it compares.
     let _ = applied();
     let marker = dest.with_file_name(MARKER);
     if let Err(err) = std::fs::write(&marker, format!("{version}\n")) {
@@ -380,7 +324,6 @@ mod tests {
         fs::write(&installed, b"installed").unwrap();
         fs::write(&built, b"built").unwrap();
 
-        // Without the launcher's version file even its own path is not managed.
         assert_eq!(
             classify(Some(installed.clone()), Some(installed.clone())),
             Loader::Development(Some(installed.clone()))
@@ -397,7 +340,6 @@ mod tests {
             ),
             Loader::Managed(home.join("../Raven/loader.bin"))
         );
-        // A local build, even with a version file beside it.
         fs::write(target.join(STAMP), "2026.12.07.1200-abc1234\n").unwrap();
         assert_eq!(
             classify(Some(built.clone()), Some(installed.clone())),
@@ -419,8 +361,6 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
-    /// Every combination of what the marker, the launcher's version file and
-    /// the running loader say, with auto update on and off.
     #[test]
     fn tells_why_an_update_did_not_apply() {
         const OLD: &str = "2026.12.01.0900-0123456";
@@ -428,7 +368,6 @@ mod tests {
         const NEWER: &str = "2026.12.09.0900-fedcba9";
         const PRE: &str = "2026.12.08.0900-def5678-pre.42";
         for auto_update in [true, false] {
-            // Nothing installed in-app.
             assert_eq!(
                 diagnose(None, Some(OLD), OLD, auto_update),
                 Applied::Nothing
@@ -437,7 +376,6 @@ mod tests {
                 diagnose(Some("\n"), Some(OLD), OLD, auto_update),
                 Applied::Nothing
             );
-            // The restart loaded it, or the launcher has moved on since.
             assert_eq!(
                 diagnose(
                     Some("2026.12.08.0900-def5678\n"),
@@ -451,7 +389,6 @@ mod tests {
                 diagnose(Some(NEW), Some(NEWER), NEWER, auto_update),
                 Applied::Took
             );
-            // The launcher put the old loader back.
             assert_eq!(
                 diagnose(Some(NEW), Some(OLD), OLD, auto_update),
                 Applied::Kept {
@@ -462,8 +399,6 @@ mod tests {
                     },
                 }
             );
-            // A switch to stable from a prerelease of the same commit is no
-            // newer build, though it sorts after it.
             assert_eq!(
                 diagnose(Some(NEW), Some(PRE), PRE, auto_update),
                 Applied::Kept {
@@ -474,7 +409,6 @@ mod tests {
                     },
                 }
             );
-            // The file is the update, but this start loaded another.
             assert_eq!(
                 diagnose(Some(NEW), Some(NEW), OLD, auto_update),
                 Applied::Kept {

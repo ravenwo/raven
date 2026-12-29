@@ -1,11 +1,3 @@
-//! Message headers, where `raven.ui.addMessageHeaderDecoration` draws.
-//!
-//! Headers are Discord's own node trees. Each display mode's row builder loads
-//! the `header-app-tag-` element id template and adds the author's name with
-//! one `child_node(node, child)` call, itself or in a helper only it calls,
-//! passing what a producer only the builders call returned. Decorations are
-//! drawn as Discord's node SVG leaves.
-
 use raven_hook::arm64::Insn;
 
 use crate::{
@@ -18,28 +10,20 @@ use crate::{
     one, only,
 };
 
-/// The app tag's element id template, loaded by every header row builder.
 const HEADER_APP_TAG: &[u8] = b"\x0fheader-app-tag-\xc0\x00";
-/// The most header row builders a build has had.
 pub const MAX_HEADER_BUILDERS: usize = 3;
-/// A bundled icon drawn as a node SVG leaf.
 const NODE_SVG: &[u8] = b"features_ui/partner.svg";
-/// How many steps before the template its id argument is stored.
 const ID_REACH: usize = 8;
-/// How many steps after `svg_new` the leaf is pushed.
 const PUSH_REACH: usize = 24;
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MessageHeader {
-    /// The calls adding the name, one per display mode.
     pub sites: Vec<HeaderSite>,
-    /// `child_node(node, child) -> node`, adding a node as a child.
     pub child_node: usize,
     pub svg: NodeSvg,
 }
 
 impl MessageHeader {
-    /// The name producer the most display modes share.
     #[must_use]
     pub fn shared_producer(&self) -> Option<usize> {
         let users = |producer: usize| {
@@ -55,34 +39,22 @@ impl MessageHeader {
     }
 }
 
-/// A `child_node` call adding the name wrapper to a header row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct HeaderSite {
     pub site: usize,
-    /// The row builder making the call, itself or through a helper.
     pub builder: usize,
-    /// The function whose result is the name wrapper, when the builders don't
-    /// inline it.
     pub producer: Option<usize>,
-    /// The message id sits at this offset from the frame at the call: `rbp` on
-    /// Win64, the stack pointer elsewhere.
     pub slot: usize,
 }
 
-/// Discord's node SVG leaf, drawn from an asset path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NodeSvg {
-    /// `svg_new(out, path ptr, path len, size: f32)`.
     pub new: usize,
-    /// `push_svg(node, &leaf) -> node`, moving the leaf into a boxed child.
     pub push: usize,
-    /// The leaf's color tag (`1` when set); the packed color follows it.
     pub color: usize,
-    /// The leaf's size, which `push_svg` copies.
     pub size: usize,
 }
 
-/// The register frame slots are addressed from.
 const fn frame_reg(isa: Isa) -> Reg {
     match isa {
         Isa::X86_64 { win64: true } => 5,
@@ -90,7 +62,6 @@ const fn frame_reg(isa: Isa) -> Reg {
     }
 }
 
-/// Locates [`MessageHeader`].
 pub fn message_header(ix: &Index<'_>) -> Found<MessageHeader> {
     let anchor = one("header-app-tag template", &ix.text(HEADER_APP_TAG))?;
     let builders = ix.flat_loaders(anchor..anchor + 1);
@@ -128,8 +99,6 @@ pub fn message_header(ix: &Index<'_>) -> Found<MessageHeader> {
     })
 }
 
-/// Whether `func` wraps its second argument as a node child: a zero tag and
-/// the handle 8 bytes after it, both on the stack.
 fn is_child_node(ix: &Index<'_>, func: usize) -> bool {
     const HEAD: usize = 16;
     let Some(child) = ix.isa.arg(1) else {
@@ -173,8 +142,6 @@ fn is_child_node(ix: &Index<'_>, func: usize) -> bool {
     tags.iter().any(|tag| handles.contains(&(tag + 8)))
 }
 
-/// The nearest call before `steps[at]` whose result `reg` holds there, as
-/// `(index, callee)`.
 fn feeder(isa: Isa, steps: &[Step], at: usize, reg: Reg) -> Option<(usize, usize)> {
     (0..at)
         .rev()
@@ -188,7 +155,6 @@ fn feeder(isa: Isa, steps: &[Step], at: usize, reg: Reg) -> Option<(usize, usize
         })
 }
 
-/// Whether `reg` holds at `steps[at]` what `entry` held on entry.
 fn carries(isa: Isa, steps: &[Step], at: usize, entry: Reg, reg: Reg) -> bool {
     let mut kept = false;
     flow::follow(isa, &steps[..=at], entry, |step, holds| {
@@ -199,8 +165,6 @@ fn carries(isa: Isa, steps: &[Step], at: usize, entry: Reg, reg: Reg) -> bool {
     kept
 }
 
-/// Where the frame register points before a step, from the function's entry
-/// stack pointer.
 fn frame_at(isa: Isa, regs: &Regs) -> Option<isize> {
     match regs[usize::from(frame_reg(isa))] {
         Val::Stack(frame) => Some(frame),
@@ -208,11 +172,8 @@ fn frame_at(isa: Isa, regs: &Regs) -> Option<isize> {
     }
 }
 
-/// A name call `name_site` collects: `(call, producer, callers, frame)`, the
-/// frame from the builder's entry.
 type NameCall = (Step, Option<usize>, usize, Option<isize>);
 
-/// How many builders call `producer`, when only builders do.
 fn only_builders(ix: &Index<'_>, builders: &[usize], producer: usize) -> Option<usize> {
     let callers = ix.func(producer).ok()?.flat_callers();
     let only = !callers.is_empty()
@@ -222,8 +183,6 @@ fn only_builders(ix: &Index<'_>, builders: &[usize], producer: usize) -> Option<
     only.then_some(callers.len())
 }
 
-/// `(producer, callers)` for the producer only builders call whose result
-/// `reg` holds at `steps[at]`, through the node methods chained on it since.
 fn name_source(
     ix: &Index<'_>,
     steps: &[Step],
@@ -231,7 +190,6 @@ fn name_source(
     at: usize,
     reg: Reg,
 ) -> Option<(usize, usize)> {
-    /// Build 101557 sets the name's style between the producer and the add.
     const CHAIN: usize = 3;
     let node = ix.isa.arg(0)?;
     let (mut from, mut producer) = feeder(ix.isa, steps, at, reg)?;
@@ -244,9 +202,6 @@ fn name_source(
     None
 }
 
-/// The one call, in `steps` (`builder`'s) or a helper only `builder` calls,
-/// adding what a producer called only by `builders` returned with
-/// `child_node`.
 fn name_site(
     ix: &Index<'_>,
     builder: usize,
@@ -267,14 +222,9 @@ fn name_site(
             names.push((*step, Some(producer), callers, frame_at(isa, &regs[at])));
         }
     }
-    // From build 2383 each builder hands the name to a helper only it calls,
-    // which styles it and then adds it. On 101557 a builder also adds a
-    // producer's result only it calls, so the name is the result the most
-    // builders share.
     names.extend(helper_names(
         ix, builder, steps, &regs, builders, child_node,
     ));
-    // The display modes share the name's producer, Win64's third builder aside.
     let most = names
         .iter()
         .map(|&(_, _, callers, _)| callers)
@@ -299,9 +249,6 @@ fn name_site(
     })
 }
 
-/// The calls adding the name in the helpers only `builder` calls: the builder
-/// hands a helper the name in an argument after the first, and the helper adds
-/// it with `child_node` directly or after one call taking it first.
 fn helper_names(
     ix: &Index<'_>,
     builder: usize,
@@ -314,7 +261,6 @@ fn helper_names(
     let (Some(node), Some(child)) = (isa.arg(0), isa.arg(1)) else {
         return Vec::new();
     };
-    // An x86-64 call pushes the return address below the caller's stack.
     let pushed = if matches!(isa, Isa::X86_64 { .. }) {
         8
     } else {
@@ -332,7 +278,6 @@ fn helper_names(
         if callers.is_empty() || callers.iter().any(|caller| caller.start != builder) {
             continue;
         }
-        // `(argument, producer, callers)` for each name the builder hands it.
         let handed = (1..4)
             .filter_map(|index| {
                 let arg = isa.arg(index)?;
@@ -369,9 +314,6 @@ fn helper_names(
     names
 }
 
-/// Where the message id sits from the builder's entry stack pointer: the
-/// format argument stored just before the app tag template is loaded holds its
-/// address.
 fn id_at(steps: &[Step], regs: &[Regs], anchor: usize) -> Found<isize> {
     let template = steps
         .iter()
@@ -389,11 +331,7 @@ fn id_at(steps: &[Step], regs: &[Regs], anchor: usize) -> Found<isize> {
         .ok_or_else(|| "header message id slot not found".to_owned())
 }
 
-/// Locates [`NodeSvg`]: `svg_new` is called right after the bundled icon's path
-/// is loaded, and its callers push the leaf, with its color tag set, through
-/// `push_svg`, which adds the boxed leaf as `child_node` adds its child.
 fn node_svg(ix: &Index<'_>, child_node: usize) -> Found<NodeSvg> {
-    /// How many steps after the path load `svg_new` is called.
     const CALL_REACH: usize = 12;
     let news = ix
         .text(NODE_SVG)
@@ -420,8 +358,6 @@ fn node_svg(ix: &Index<'_>, child_node: usize) -> Found<NodeSvg> {
         .collect::<Vec<_>>();
     pushes.sort_unstable();
     pushes.dedup();
-    // Other elements take a leaf too; `push_svg` is the one the node trees
-    // `child_node` builds call most.
     let trees = ix.func(child_node)?.flat_callers();
     let score = |outlined: bool| {
         pushes
@@ -434,8 +370,6 @@ fn node_svg(ix: &Index<'_>, child_node: usize) -> Found<NodeSvg> {
             .collect::<Vec<_>>()
     };
     let mut scored = score(false);
-    // Newer arm64 builds outline the trees' push into a chain of calls, one of
-    // which boxes the leaf.
     if scored.iter().all(|&(.., shared)| shared == 0) {
         scored = score(true);
     }
@@ -457,8 +391,6 @@ fn node_svg(ix: &Index<'_>, child_node: usize) -> Found<NodeSvg> {
     })
 }
 
-/// The 4-byte fields `func` zeroes in the leaf it returns, if it builds a leaf
-/// as `svg_new` does: the return slot kept, then advanced to the path.
 fn svg_zeroes(ix: &Index<'_>, func: usize) -> Vec<usize> {
     const HEAD: usize = 24;
     let out = ix.isa.sret();
@@ -496,9 +428,6 @@ fn svg_zeroes(ix: &Index<'_>, func: usize) -> Vec<usize> {
         .collect()
 }
 
-/// `(push_svg, color)` after the `svg_new` call at `site` in `steps`: where a
-/// `1` was stored in the leaf, and the next call taking a stack address
-/// second, the leaf or the copy callers move it to.
 fn leaf_push(ix: &Index<'_>, steps: &[Step], site: usize, new: usize) -> Option<(usize, usize)> {
     let isa = ix.isa;
     let leaf_arg = isa.arg(1)?;
@@ -545,9 +474,6 @@ fn leaf_push(ix: &Index<'_>, steps: &[Step], site: usize, new: usize) -> Option<
     None
 }
 
-/// The leaf's size: `push_svg` boxes it, allocating it with an alignment of 8,
-/// itself or in the first function it calls, or in any it calls when
-/// `outlined`.
 fn leaf_size(ix: &Index<'_>, push: usize, color: usize, outlined: bool) -> Found<usize> {
     let isa = ix.isa;
     let (Some(first), Some(second)) = (isa.arg(0), isa.arg(1)) else {
@@ -600,8 +526,6 @@ fn leaf_size(ix: &Index<'_>, push: usize, color: usize, outlined: bool) -> Found
     }
 }
 
-/// Whether `call` goes to an allocator that takes only the size, which 2.0.3
-/// uses: a short function that passes alignment 8 to its failure path.
 fn aligns_by_8(ix: &Index<'_>, call: &Step) -> bool {
     const SHORT: usize = 0x40;
     let (Op::Call(callee), Some(first)) = (call.op, ix.isa.arg(0)) else {
@@ -616,43 +540,27 @@ fn aligns_by_8(ix: &Index<'_>, call: &Step) -> bool {
     })
 }
 
-/// Discord's node text: a node of its own, colored, holding a text child.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct NodeText {
-    /// `node_new() -> node`, taking nothing.
     pub new: usize,
-    /// `text_color(node, rgba: u32) -> node`, `0xRRGGBBAA` as GPUI's `rgba`.
     pub color: usize,
-    /// `push_text(node, &text) -> node`, moving a 24-byte `SmolStr` in.
     pub push: usize,
 }
 
-/// The typography of the author's name in message headers.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct NameStyle {
-    /// `typography(node, style: u32) -> node`, setting the font, size, weight
-    /// and line height of Discord's text style `style`.
     pub typography: usize,
-    /// The name's text style, before a setting adds to it for bolder names.
     pub style: u32,
-    /// How Discord's zoom applies to a size.
     pub scale: Scale,
-    /// `line_height(node, px: f32) -> node`.
     pub line_height: usize,
-    /// The name's line height before `scale`, in px.
     pub height: f32,
 }
 
-/// The header name producers whose fourth argument is the name's color, an
-/// `Option<Hsla>`: a `u32` tag, then four `f32`s.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NameColor {
     pub producers: Vec<usize>,
 }
 
-/// Locates [`NameColor`]: the producers that read the tag at the start of
-/// what their fourth argument points to, arm64 stepping past it to the color
-/// with the same load.
 pub fn name_color(ix: &Index<'_>, header: &MessageHeader) -> Found<NameColor> {
     const REACH: usize = 0x100;
     let color = ix.isa.arg(3).ok_or("no fourth argument register")?;
@@ -708,7 +616,6 @@ pub fn name_color(ix: &Index<'_>, header: &MessageHeader) -> Found<NameColor> {
     Ok(NameColor { producers })
 }
 
-/// The functions holding the header name calls.
 fn builders(header: &MessageHeader) -> Vec<usize> {
     let mut builders = header
         .sites
@@ -720,7 +627,6 @@ fn builders(header: &MessageHeader) -> Vec<usize> {
     builders
 }
 
-/// The registers `step` reads.
 fn reads(ix: &Index<'_>, step: &Step) -> u32 {
     use iced_x86::{Decoder, DecoderOptions, InstructionInfoFactory, OpAccess};
     let bit = |reg: Reg| 1_u32 << reg;
@@ -800,7 +706,6 @@ fn reads(ix: &Index<'_>, step: &Step) -> u32 {
     }
 }
 
-/// Whether `steps` read `reg` before their first call.
 fn reads_before_call(ix: &Index<'_>, steps: &[Step], reg: Reg) -> bool {
     steps
         .iter()
@@ -808,7 +713,6 @@ fn reads_before_call(ix: &Index<'_>, steps: &[Step], reg: Reg) -> bool {
         .any(|step| reads(ix, step) & 1 << reg != 0)
 }
 
-/// Whether `func` calls or leaves before reading an argument register.
 pub(crate) fn takes_nothing(ix: &Index<'_>, func: usize) -> bool {
     const HEAD: usize = 8;
     let args = (0..4)
@@ -828,11 +732,6 @@ pub(crate) fn takes_nothing(ix: &Index<'_>, func: usize) -> bool {
     false
 }
 
-/// Whether `func` converts its second argument into a stack slot with its
-/// first call and sets the node's color from that slot with its second, as
-/// the child pushes convert their argument before pushing it. The convert
-/// returns through the hidden return pointer, which arm64 passes apart from
-/// the arguments.
 fn converts_color(ix: &Index<'_>, func: usize, push_child: usize) -> bool {
     let isa = ix.isa;
     let (Some(first), Some(color)) = (isa.arg(0), isa.arg(1)) else {
@@ -863,8 +762,6 @@ fn converts_color(ix: &Index<'_>, func: usize, push_child: usize) -> bool {
     let into_arg = if isa.sret() == first { color } else { first };
     let regs = regs_of(ix, &steps);
     let into = regs[*convert][usize::from(isa.sret())];
-    // From build 101557 a text setter has the same shape, handing its setter
-    // a callback third.
     let handed_code = isa
         .arg(2)
         .is_some_and(|third| matches!(regs[*set][usize::from(third)], Val::Addr(_)));
@@ -874,8 +771,6 @@ fn converts_color(ix: &Index<'_>, func: usize, push_child: usize) -> bool {
         && !handed_code
 }
 
-/// The node kind `steps` hand `push` in `kind_arg`, read where they call it
-/// since arm64 loads its page and offset apart.
 fn passed_kind(ix: &Index<'_>, steps: &[Step], push: usize, kind_arg: Reg) -> Option<usize> {
     steps
         .iter()
@@ -890,8 +785,6 @@ fn passed_kind(ix: &Index<'_>, steps: &[Step], push: usize, kind_arg: Reg) -> Op
         )
 }
 
-/// The call in `steps`, `child_node`'s head, pushing the child it tagged on
-/// the stack.
 fn child_push<'ix>(ix: &'ix Index<'_>, steps: &[Step]) -> Found<Func<'ix>> {
     let child = ix.isa.arg(1).ok_or("no argument registers")?;
     let push = steps
@@ -905,8 +798,6 @@ fn child_push<'ix>(ix: &'ix Index<'_>, steps: &[Step]) -> Found<Func<'ix>> {
     ix.func(push)
 }
 
-/// The `push_text` among `pushes`, each `(start, size, whether it passes
-/// child_node's own kind)`; `kindless` builds push with no node kind.
 fn pick_push(pushes: &[(usize, usize, bool)], kindless: bool) -> Found<usize> {
     let owns = pushes
         .iter()
@@ -919,15 +810,12 @@ fn pick_push(pushes: &[(usize, usize, bool)], kindless: bool) -> Found<usize> {
             .filter(|&&(_, other, _)| other == size)
             .count()
     };
-    // 100825 builds keep a copy of the push and its kind per crate, and none
-    // in child_node's: any copy works as long as they are all the one function.
     if owns.is_empty() && pushes.windows(2).all(|pair| pair[0].1 == pair[1].1) {
         pushes
             .first()
             .map(|&(push, ..)| push)
             .ok_or_else(|| "node push_text matched 0 times".to_owned())
     } else if kindless {
-        // From 101557 the copies are the size most pushes share.
         let most = pushes
             .iter()
             .map(|&(_, size, _)| sized(size))
@@ -945,13 +833,6 @@ fn pick_push(pushes: &[(usize, usize, bool)], kindless: bool) -> Found<usize> {
     }
 }
 
-/// Locates [`NodeText`] from the header builders `header` found.
-///
-/// `child_node` tags its child 0 and pushes it with one call; the text push
-/// tags its `SmolStr` 1 and pushes it with that same call, passing the same
-/// node kind or a copy of it. Every node the builders make opens a chain with
-/// `node_new`, which reads no argument, and each builder colors its timestamp
-/// with `text_color`.
 pub fn node_text(ix: &Index<'_>, header: &MessageHeader) -> Found<NodeText> {
     const HEAD: usize = 24;
     const CHILD_HEAD: usize = 40;
@@ -960,21 +841,16 @@ pub fn node_text(ix: &Index<'_>, header: &MessageHeader) -> Found<NodeText> {
         return Err("no argument registers".to_owned());
     };
     let child_node = ix.func(header.child_node)?;
-    // arm64 builds pass the kind from an outlined stub both pushes share.
     let head = |func: &Func<'_>| {
         let mut steps = func.leaf_steps();
         steps.truncate(HEAD);
         steps
     };
-    // macOS x86-64 101557 copies the child twice before pushing it.
     let mut child_head = child_node.leaf_steps();
     child_head.truncate(CHILD_HEAD);
     let push_child = child_push(ix, &child_head)?;
     let kind_of = |steps: &[Step]| passed_kind(ix, steps, push_child.start, kind_arg);
-    // From build 101557 the push is no longer generic over the node kind.
     let child_kind = kind_of(&child_head);
-    // (push, its size, whether it passes child_node's own kind rather than a
-    // copy)
     let pushes = push_child
         .flat_callers()
         .iter()
@@ -991,15 +867,12 @@ pub fn node_text(ix: &Index<'_>, header: &MessageHeader) -> Found<NodeText> {
                 else {
                     return false;
                 };
-                // arm64 101557 tags the text at an offset from the stack pointer.
                 let at_slot = offset == 0 || child_kind.is_none() && base == isa.sp();
                 at_slot
                     && flow::imm_of(value, regs) == Some(1)
                     && matches!(regs[usize::from(base)], Val::Stack(_))
             });
             let kind = kind_of(&steps);
-            // Without a kind, the copies of `push_text` are the pushes reading
-            // the text from their second argument before any call.
             let (own, copy) = match (kind, child_kind) {
                 (Some(kind), Some(child_kind)) => {
                     (kind == child_kind, same_kind(ix, kind, child_kind))
@@ -1033,7 +906,6 @@ pub fn node_text(ix: &Index<'_>, header: &MessageHeader) -> Found<NodeText> {
             }
         }
     }
-    // The builders open more nodes than anything else they chain from.
     let count = |func: usize| opens.iter().filter(|&&open| open == func).count();
     let most = opens.iter().map(|&func| count(func)).max().unwrap_or(0);
     let news = opens
@@ -1042,7 +914,6 @@ pub fn node_text(ix: &Index<'_>, header: &MessageHeader) -> Found<NodeText> {
         .filter(|&func| most >= 2 && count(func) == most)
         .collect::<Vec<_>>();
     let new = only(news, "node_new")?;
-    // Each header colors its timestamp; other colors are set by one builder.
     colors.sort_unstable();
     colors.dedup();
     let shared = colors
@@ -1056,9 +927,6 @@ pub fn node_text(ix: &Index<'_>, header: &MessageHeader) -> Found<NodeText> {
     Ok(NodeText { new, color, push })
 }
 
-/// Whether node kinds `first` and `second` are copies of one function. arm64
-/// copies outline different instructions, so there they match when they
-/// make the same calls before returning.
 fn same_kind(ix: &Index<'_>, first: usize, second: usize) -> bool {
     if !matches!(ix.isa, Isa::Aarch64) {
         return rows::same_code(ix, first, second);
@@ -1079,15 +947,9 @@ fn same_kind(ix: &Index<'_>, first: usize, second: usize) -> bool {
     calls_of(first).is_some_and(|calls| !calls.is_empty() && Some(calls) == calls_of(second))
 }
 
-/// How Discord applies its zoom to a size in px.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Scale {
-    /// `scale(px: f32) -> f32`.
     Call(usize),
-    /// The same steps inlined at each size, as 2.0.101557 does: `px *
-    /// read(first)`, then times `read(second)` unless `skip_second()` answers
-    /// true. `read(setting: *const _) -> f32` reads a float setting and
-    /// `skip_second() -> bool` takes nothing.
     Inline {
         skip_second: usize,
         read: usize,
@@ -1096,11 +958,6 @@ pub enum Scale {
     },
 }
 
-/// Locates [`NameStyle`] in the header builders or the calls they make.
-///
-/// The name builder picks its style as `reg += style; arg1 = reg; call
-/// typography`, then sets the line height by loading the height, scaling it
-/// ([`Scale`]) and calling `line_height`.
 pub fn name_style(ix: &Index<'_>, header: &MessageHeader) -> Found<NameStyle> {
     let mut funcs = builders(header);
     for builder in builders(header) {
@@ -1117,7 +974,6 @@ pub fn name_style(ix: &Index<'_>, header: &MessageHeader) -> Found<NameStyle> {
     one("name style", &styles)
 }
 
-/// The [`NameStyle`] `func` sets on a node, if it styles one as a name.
 fn styles_name(ix: &Index<'_>, func: usize) -> Option<NameStyle> {
     const HEIGHT: usize = 48;
     let steps = ix.func(func).ok()?.steps();
@@ -1142,8 +998,6 @@ fn styles_name(ix: &Index<'_>, func: usize) -> Option<NameStyle> {
     })
 }
 
-/// `reg += style; arg1 = reg; call typography` at `at`: the style and the
-/// call's index.
 fn added_style(ix: &Index<'_>, steps: &[Step], at: usize) -> Option<(u32, usize)> {
     const PICK: usize = 12;
     let arg1 = ix.isa.arg(1)?;
@@ -1170,9 +1024,6 @@ fn added_style(ix: &Index<'_>, steps: &[Step], at: usize) -> Option<(u32, usize)
         .then_some((style, at + 1 + call))
 }
 
-/// macOS x86-64 2.0.101557 outlines the add into `style(bold) = bold +
-/// style`, spills its answer and reloads it into `arg1` right before `call
-/// typography`: the style and the call's index.
 fn helper_style(ix: &Index<'_>, steps: &[Step], at: usize) -> Option<(u32, usize)> {
     const SPILL: usize = 3;
     const RELOAD: usize = 40;
@@ -1215,13 +1066,11 @@ fn helper_style(ix: &Index<'_>, steps: &[Step], at: usize) -> Option<(u32, usize
     matches!(reloads.get(load + 1)?.op, Op::Call(_)).then_some((style, at + 2 + load))
 }
 
-/// A line height in px between 8 and 64 at `target`.
 fn height_at(ix: &Index<'_>, target: usize) -> Option<f32> {
     let height = f32::from_le_bytes(ix.image.read(target, 4)?.try_into().ok()?);
     (8.0..=64.0).contains(&height).then_some(height)
 }
 
-/// `scale` called on a loaded height, and the steps after the call.
 fn called_scale<'st>(ix: &Index<'_>, after: &'st [Step]) -> Option<(Scale, f32, &'st [Step])> {
     after.windows(2).enumerate().find_map(|(load, pair)| {
         let (
@@ -1242,9 +1091,6 @@ fn called_scale<'st>(ix: &Index<'_>, after: &'st [Step]) -> Option<(Scale, f32, 
     })
 }
 
-/// [`Scale::Inline`] applied to a height, and the steps after it: `call
-/// skip_second`, `arg0 = first; call read`, a multiply by the height, then
-/// `arg0 = second; call read` behind a branch.
 fn inlined_scale<'st>(ix: &Index<'_>, after: &'st [Step]) -> Option<(Scale, f32, &'st [Step])> {
     const NEAR: usize = 8;
     let arg0 = ix.isa.arg(0)?;

@@ -1,16 +1,3 @@
-//! Native custom badge URL unwrapping for Desktop Phoenix.
-//!
-//! Plugins like `global-badges` inject custom badges into `/users/{id}/profile`
-//! (as `icon: "phx_u_<hex>"`, which Desktop Phoenix turns into
-//! `{cdn}/badge-icons/phx_u_<hex>.png`) and `/users/{id}/badges` (as
-//! `simple_icon_url: "https://cdn.discordapp.com/badge-icons/phx_u_<hex>.png"`).
-//!
-//! On Desktop Phoenix, image fetches run through `libdiscord_media::fetch`
-//! (building its own `reqwest::RequestBuilder`, separate from
-//! `ReqwestTransport::send`). Hooking `libdiscord_media::fetch` and unwrapping
-//! `/badge-icons/phx_u_<hex>` back to the real `https://` URL makes custom
-//! badges render natively in both profile popouts and the Badge Directory.
-
 use std::{
     ffi::c_void,
     io::{Read as _, Write as _},
@@ -79,20 +66,11 @@ struct RawPinnedFuture {
     vtable: *const c_void,
 }
 
-/// Rust-ABI signature of `libdiscord_media::fetch`:
-/// `fn(this, url_ptr, url_len, max_bytes) -> Pin<Box<dyn Future>>` in
-/// `RAX:RDX`. The Linux build takes two more words in `R8`/`R9` (8 and 0 at
-/// its one call site) and returns the box in `RAX` alone, and from 2.0.101557
-/// a seventh on the stack that the future keeps, so the detour forwards seven
-/// words. Where the original takes fewer, the rest are caller stack slots it
-/// ignores.
 type MediaFetchFn =
     unsafe fn(*const c_void, *const u8, usize, usize, usize, usize, usize) -> RawPinnedFuture;
 
 static ORIG_MEDIA_FETCH: OnceLock<MediaFetchFn> = OnceLock::new();
 
-/// Locates and inline-hooks `libdiscord_media::fetch` during
-/// [`crate::prepare`].
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     let func = match crate::located::get("locate::media_fetch", || {
         locate::media_fetch(ix).map(|func| func.start)
@@ -103,9 +81,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             return;
         }
     };
-    // SAFETY: runs from `prepare` before Discord threads execute;
-    // `media_fetch_detour` matches `libdiscord_media::fetch`'s exact Rust ABI
-    // (`this, url.ptr, url.len, max_bytes -> Pin<Box<dyn Future>>`).
     let trampoline =
         match unsafe { image.hook_entry(func, media_fetch_detour as *const () as usize) } {
             Ok(trampoline) => trampoline,
@@ -114,8 +89,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
                 return;
             }
         };
-    // SAFETY: `trampoline` replays the 15-byte prologue and jumps to `func +
-    // 15`.
     let orig = unsafe { std::mem::transmute::<usize, MediaFetchFn>(trampoline) };
     let _ = ORIG_MEDIA_FETCH.set(orig);
     log::info!("desktop badges: hooked libdiscord_media::fetch @ {func:#x}");
@@ -167,13 +140,9 @@ unsafe fn media_fetch_detour(
 
     let rewritten = if !url_ptr.is_null() && url_len > MARKER.len() && url_len <= 8192 {
         panic::catch_unwind(AssertUnwindSafe(|| {
-            // SAFETY: `url_ptr..url_ptr + url_len` is a valid `&str` passed by
-            // `libdiscord_media`.
             let bytes = unsafe { slice::from_raw_parts(url_ptr, url_len) };
             let url = str::from_utf8(bytes).ok()?;
             let decoded = unwrap_badge_url(url)?;
-            // The returned future borrows `&str` across `.await` points, so intern
-            // it to `'static` lifetime (bounded by distinct badge URLs seen).
             Some(gpui::intern_str(&decoded))
         }))
         .ok()
@@ -183,7 +152,6 @@ unsafe fn media_fetch_detour(
     };
 
     if let Some(real_url) = rewritten {
-        // SAFETY: `real_url` is a `'static` UTF-8 string slice.
         return unsafe {
             orig(
                 this,
@@ -196,7 +164,6 @@ unsafe fn media_fetch_detour(
             )
         };
     }
-    // SAFETY: forward untouched arguments to original `libdiscord_media::fetch`.
     unsafe { orig(this, url_ptr, url_len, max_bytes, extra0, extra1, extra2) }
 }
 

@@ -1,5 +1,3 @@
-//! The General and Updater tabs: Raven's own switches and its update state.
-
 use raven_runtime::update;
 
 use super::{Action, BtnSize, BtnVariant, Builder, RELEASE, RawDiv};
@@ -11,7 +9,6 @@ pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
     b.push_div(root, startup_card(b))
 }
 
-/// A muted heading above a card.
 fn heading(b: &Builder, mut root: RawDiv, title: &str) -> RawDiv {
     if let Some(label) = b.text_line_weighted(title, b.theme.muted, 13.0, Some(600.0)) {
         root = b.push_div(root, label);
@@ -19,7 +16,6 @@ fn heading(b: &Builder, mut root: RawDiv, title: &str) -> RawDiv {
     root
 }
 
-/// How the launcher starts Raven (`launcher.conf`), and what failed to hook.
 fn startup_card(b: &Builder) -> RawDiv {
     let config = crate::config::load();
     let mut start_card = b.card(12.0, 16.0, 8.0, 0.20);
@@ -80,7 +76,6 @@ fn startup_card(b: &Builder) -> RawDiv {
     start_card
 }
 
-/// Raven's own update check and the server invite.
 pub(super) fn updater_card(b: &Builder) -> RawDiv {
     let (desc, button, variant, action) = update_state();
     let mut card = b.card(10.0, 16.0, 8.0, 0.20);
@@ -206,8 +201,6 @@ fn update_state() -> (String, &'static str, BtnVariant, Action) {
     )
 }
 
-/// The update page's line for a development build, which never takes the
-/// site's loader.
 fn development_note() -> Option<String> {
     crate::managed::loader().updates().development_note()
 }

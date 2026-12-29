@@ -1,6 +1,3 @@
-//! x86-64 disassembly, and on Windows and Linux live entry hooks that report a
-//! call's argument registers, for the debug tools.
-
 #[cfg(any(x86_desktop, windows))]
 use std::ffi::c_void;
 use std::ops::Range;
@@ -19,29 +16,20 @@ use crate::{
     image::{absolute_jump, alloc_exec},
 };
 
-/// One decoded instruction.
 pub struct Line {
     pub addr: usize,
     pub len: usize,
     pub text: String,
-    /// The address a RIP-relative operand or a near branch points at.
     pub target: Option<usize>,
 }
 
-/// A decoded address. Only built for 64-bit hosts, where it always fits.
 #[expect(clippy::cast_possible_truncation, reason = "x86_64 hosts only")]
 const fn addr(value: u64) -> usize {
     value as usize
 }
 
-/// The bytes of a `jmp [rip]` and its target, the longest jump sunhook writes
-/// over a function's opening.
 pub const ENTRY_JUMP_LEN: usize = 14;
 
-/// The whole instructions opening `func` that an absolute entry jump covers.
-///
-/// sunhook runs them relocated, and only from the top, so a function that ends
-/// within them or branches into them past their first byte is refused.
 pub fn displaced(image: &Image<'_>, func: usize) -> Result<Vec<Instruction>, String> {
     let end = match image.function_bounds(func) {
         Some((start, _)) if start != func => {
@@ -94,8 +82,6 @@ pub fn displaced(image: &Image<'_>, func: usize) -> Result<Vec<Instruction>, Str
     Ok(displaced)
 }
 
-/// Where a leaf at `func` ends: the first return or jump past every forward
-/// branch before it, within a page. Windows packs leaves with no padding.
 fn leaf_end(image: &Image<'_>, func: usize) -> Option<usize> {
     const MOST: usize = 0x1000;
     let code = image.read(func, MOST)?;
@@ -123,8 +109,6 @@ fn leaf_end(image: &Image<'_>, func: usize) -> Option<usize> {
     None
 }
 
-/// Up to `count` instructions decoded from `code`, which starts at `ip`. Stops
-/// early at bytes that do not decode.
 #[must_use]
 pub fn disasm(code: &[u8], ip: usize, count: usize) -> Vec<Line> {
     let mut decoder = Decoder::with_ip(64, code, ip as u64, DecoderOptions::NONE);
@@ -157,8 +141,6 @@ pub fn disasm(code: &[u8], ip: usize, count: usize) -> Vec<Line> {
     lines
 }
 
-/// The calling convention code in an image follows: Win64 in PE images,
-/// System V in ELF ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Abi {
     Win64,
@@ -175,8 +157,6 @@ impl Abi {
         }
     }
 
-    /// The integer argument registers, in order. The hidden return pointer is
-    /// the first.
     #[must_use]
     pub const fn arg_regs(self) -> &'static [Register] {
         match self {
@@ -192,11 +172,6 @@ impl Abi {
         }
     }
 
-    /// The `index`th integer argument register.
-    ///
-    /// # Panics
-    ///
-    /// When `index` is 4 or more, past what Win64 passes in registers.
     #[must_use]
     pub const fn arg(self, index: usize) -> Register {
         assert!(
@@ -206,7 +181,6 @@ impl Abi {
         self.arg_regs()[index]
     }
 
-    /// The registers a call may clobber.
     #[must_use]
     pub const fn volatile(self) -> &'static [Register] {
         match self {
@@ -234,15 +208,12 @@ impl Abi {
     }
 }
 
-/// Tracks the constant an instruction loads: `mov reg, imm`, or `push imm;
-/// pop reg`, the form size-optimized builds pick for small constants.
 #[derive(Default)]
 struct Constants {
     pushed: Option<u64>,
 }
 
 impl Constants {
-    /// The constant `instruction` writes to its first operand.
     fn loaded(&mut self, instruction: &Instruction) -> Option<u64> {
         use iced_x86::{Mnemonic, OpKind};
         let immediate = |operand: u32| {
@@ -275,56 +246,36 @@ impl Constants {
     }
 }
 
-/// What a function does with the struct its `index`th argument points at.
-///
-/// Like [`sret_stores`], control flow is followed linearly, so a use after the
-/// pointer's register is reused is missed and never misread. Unlike it,
-/// decoding runs past each `ret` to the end of `code`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct ArgUse {
-    /// The end of the furthest read or write through the pointer.
     pub extent: usize,
-    /// Each call, with the struct offset each of the first four argument
-    /// registers stands for: `lea reg, [ptr+offset]`, or a slot `reg` points
-    /// at that a 16-byte move filled from `[ptr+offset]`.
     pub calls: Vec<[Option<usize>; 4]>,
-    /// `rep movsb` copies out of the struct.
     pub copies: Vec<StructCopy>,
-    /// Offsets whose value indexes a jump table.
     pub dispatches: Vec<usize>,
 }
 
-/// A `rep movsb` out of the struct [`arg_use`] follows.
 #[derive(Debug, PartialEq, Eq)]
 pub struct StructCopy {
     pub offset: usize,
     pub len: usize,
-    /// How many calls come before it.
     pub after_calls: usize,
 }
 
-/// What a register holds, as the struct offset it relates to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Holds {
-    /// A pointer to the field at this offset.
     Pointer(usize),
-    /// The value of the field at this offset.
     Value(usize),
-    /// A pointer to a slot copied from the field at this offset.
     Slot(usize),
 }
 
-/// The registers [`arg_use`] follows, and what it found so far.
 struct ArgTracker {
     held: Vec<(Register, Holds)>,
     constant: Vec<(Register, u64)>,
-    /// Frame slots `[rsp|rbp+displacement]` a held register was saved to.
     spilled: Vec<((Register, u64), Holds)>,
     found: ArgUse,
 }
 
 impl ArgTracker {
-    /// Larger displacements are globals or stack slots, not struct fields.
     const FIELD_LIMIT: u64 = 0x1000;
 
     fn holds(&self, register: Register) -> Option<Holds> {
@@ -349,16 +300,12 @@ impl ArgTracker {
         }
     }
 
-    /// The struct offset `[base+displacement]` reaches, when `base` points
-    /// into it.
     fn field(&self, base: Register, displacement: u64) -> Option<usize> {
         (displacement < Self::FIELD_LIMIT)
             .then(|| Some(self.pointer(base)? + addr(displacement)))
             .flatten()
     }
 
-    /// The struct offset of `instruction`'s memory operand, and which operand
-    /// it is.
     fn memory_field(&self, instruction: &Instruction) -> Option<(u32, usize)> {
         use iced_x86::OpKind;
         let operand =
@@ -387,8 +334,6 @@ impl ArgTracker {
             .retain(|(register, _)| !abi.volatile().contains(register));
     }
 
-    /// Follows a held register through a frame slot: Windows builds keep the
-    /// pointer on the stack across calls and reload it before each use.
     fn spill(&mut self, instruction: &Instruction) -> Option<(Register, Holds)> {
         use iced_x86::{Code, OpKind};
         let base = instruction.memory_base();
@@ -413,8 +358,6 @@ impl ArgTracker {
             .map(|&(_, holds)| (instruction.op0_register().full_register(), holds))
     }
 
-    /// What `instruction` makes its first operand hold, and the copies and
-    /// dispatches it shows.
     fn step(&mut self, instruction: &Instruction) -> Option<(Register, Holds)> {
         use iced_x86::{Code, Mnemonic, OpKind};
         let target = (instruction.op0_kind() == OpKind::Register)
@@ -477,8 +420,6 @@ impl ArgTracker {
     }
 }
 
-/// Reads [`ArgUse`] for the struct the `index`th argument points at in `code`
-/// at `ip`.
 #[must_use]
 pub fn arg_use(abi: Abi, index: usize, code: &[u8], ip: usize) -> ArgUse {
     use iced_x86::{InstructionInfoFactory, Mnemonic, OpAccess, OpKind};
@@ -536,7 +477,6 @@ pub fn arg_use(abi: Abi, index: usize, code: &[u8], ip: usize) -> ArgUse {
         tracker
             .constant
             .retain(|(register, _)| !written.contains(register));
-        // A moved frame base, a push among them, leaves its slots elsewhere.
         tracker
             .spilled
             .retain(|((base, _), _)| !written.contains(base));
@@ -555,14 +495,6 @@ pub fn arg_use(abi: Abi, index: usize, code: &[u8], ip: usize) -> ArgUse {
     tracker.found
 }
 
-/// The `(offset, size)` stores a function makes through its hidden return
-/// pointer, the first argument register on entry.
-///
-/// Decoding stops at the first `ret`, and a `memcpy` into the pointer counts
-/// as one store of the copied length. It shows how large the returned
-/// struct is and which fields the constructor sets, so a layout baked into a
-/// caller can be checked against a new build. Control flow is followed
-/// linearly, which suits the straight-line constructors it is for.
 #[must_use]
 pub fn sret_stores(abi: Abi, code: &[u8], ip: usize) -> Vec<(usize, usize)> {
     use iced_x86::{Code, InstructionInfoFactory, Mnemonic, OpAccess, OpKind};
@@ -629,9 +561,6 @@ pub fn sret_stores(abi: Abi, code: &[u8], ip: usize) -> Vec<(usize, usize)> {
     stores
 }
 
-/// The length and callee of the call starting `code`, which sits at `ip`:
-/// `call rel32`, or `call [rip + slot]` through a pointer to code, the form
-/// ELF builds without a PLT take for most calls.
 #[must_use]
 pub fn call_target(image: &Image<'_>, code: &[u8], ip: usize) -> Option<(usize, usize)> {
     let rel = |at: usize| {
@@ -651,8 +580,6 @@ pub fn call_target(image: &Image<'_>, code: &[u8], ip: usize) -> Option<(usize, 
     }
 }
 
-/// The target of the `jmp rel32` or `jmp [rip + slot]` starting `code`,
-/// which sits at `ip`.
 #[must_use]
 pub fn jump_target(image: &Image<'_>, code: &[u8], ip: usize) -> Option<usize> {
     let rel = |at: usize| {
@@ -666,14 +593,11 @@ pub fn jump_target(image: &Image<'_>, code: &[u8], ip: usize) -> Option<usize> {
     }
 }
 
-/// An instruction that points at an address, and the function holding it.
 pub struct CodeRef {
     pub function: usize,
     pub line: Line,
 }
 
-/// The instructions in `image` whose RIP-relative operand or near branch
-/// points into `targets`, confirmed by decoding their function.
 #[must_use]
 pub fn code_refs(image: &Image<'_>, targets: Range<usize>) -> Vec<CodeRef> {
     image
@@ -692,12 +616,8 @@ pub fn code_refs(image: &Image<'_>, targets: Range<usize>) -> Vec<CodeRef> {
         .collect()
 }
 
-/// How far before a match a string literal can start. Rust merges literals
-/// into one blob, so code loads the start of the literal, not the match.
 const LITERAL_REACH: usize = 512;
 
-/// The code that loads the string literal holding the bytes at `at`: the
-/// loads of the closest literal start at or before it.
 #[must_use]
 pub fn literal_loads(image: &Image<'_>, at: usize) -> Vec<CodeRef> {
     let mut loads = code_refs(image, at.saturating_sub(LITERAL_REACH)..at + 1);
@@ -706,15 +626,11 @@ pub fn literal_loads(image: &Image<'_>, at: usize) -> Vec<CodeRef> {
     loads
 }
 
-/// Copies `len` bytes of this process's memory at `addr`, or the readable
-/// start of them. Unmapped memory gives `None` instead of a fault.
 #[cfg(windows)]
 #[must_use]
 pub fn read_memory(addr: usize, len: usize) -> Option<Vec<u8>> {
     let mut buffer = vec![0u8; len];
     let mut read = 0usize;
-    // SAFETY: `buffer` holds `len` writable bytes, and ReadProcessMemory
-    // checks the source range instead of faulting.
     let ok = unsafe {
         win32::ReadProcessMemory(
             win32::GetCurrentProcess(),
@@ -730,8 +646,6 @@ pub fn read_memory(addr: usize, len: usize) -> Option<Vec<u8>> {
     })
 }
 
-/// Copies `len` bytes of this process's memory at `addr`, or the readable
-/// start of them. Unmapped memory gives `None` instead of a fault.
 #[cfg(target_os = "linux")]
 #[must_use]
 pub fn read_memory(addr: usize, len: usize) -> Option<Vec<u8>> {
@@ -744,8 +658,6 @@ pub fn read_memory(addr: usize, len: usize) -> Option<Vec<u8>> {
         iov_base: addr as *mut std::ffi::c_void,
         iov_len: len,
     };
-    // SAFETY: `buffer` holds `len` writable bytes, and process_vm_readv checks
-    // the source range instead of faulting.
     let read = unsafe {
         libc::process_vm_readv(libc::getpid(), &raw const local, 1, &raw const remote, 1, 0)
     };
@@ -754,8 +666,6 @@ pub fn read_memory(addr: usize, len: usize) -> Option<Vec<u8>> {
     Some(buffer)
 }
 
-/// Copies `len` bytes of this process's memory at `addr`, or the readable
-/// start of them. Unmapped memory gives `None` instead of a fault.
 #[cfg(target_os = "macos")]
 #[must_use]
 pub fn read_memory(addr: usize, len: usize) -> Option<Vec<u8>> {
@@ -772,8 +682,6 @@ pub fn read_memory(addr: usize, len: usize) -> Option<Vec<u8>> {
 
     let mut buffer = vec![0u8; len];
     let mut read = 0u64;
-    // SAFETY: `buffer` holds `len` writable bytes, and the kernel checks the
-    // source range instead of faulting.
     let status = unsafe {
         mach_vm_read_overwrite(
             mach_task_self_,
@@ -790,7 +698,6 @@ pub fn read_memory(addr: usize, len: usize) -> Option<Vec<u8>> {
     Some(buffer)
 }
 
-/// The registers at a hooked function's entry, as the stub saved them.
 #[cfg(all(windows, target_arch = "x86_64"))]
 #[repr(C)]
 pub struct Regs {
@@ -798,21 +705,17 @@ pub struct Regs {
     pub r8: u64,
     pub rdx: u64,
     pub rcx: u64,
-    /// The caller's return address.
     pub ret: u64,
 }
 
 #[cfg(all(windows, target_arch = "x86_64"))]
 impl Regs {
-    /// The first four integer arguments, `rcx`, `rdx`, `r8` and `r9`.
     #[must_use]
     pub const fn args(&self) -> [u64; 4] {
         [self.rcx, self.rdx, self.r8, self.r9]
     }
 }
 
-/// The registers at a hooked function's entry, as the stub saved them. `rax`
-/// carries the vector register count into variadic functions.
 #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "macos")))]
 #[repr(C)]
 pub struct Regs {
@@ -823,30 +726,20 @@ pub struct Regs {
     pub rsi: u64,
     pub rdi: u64,
     pub rax: u64,
-    /// The caller's return address.
     pub ret: u64,
 }
 
 #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "macos")))]
 impl Regs {
-    /// The first four integer arguments, `rdi`, `rsi`, `rdx` and `rcx`.
     #[must_use]
     pub const fn args(&self) -> [u64; 4] {
         [self.rdi, self.rsi, self.rdx, self.rcx]
     }
 }
 
-/// Called on every entry of an observed function, on the caller's thread,
-/// with the context passed to [`observe`]. It must not unwind.
 #[cfg(x86_desktop)]
 pub type Observer = extern "C" fn(ctx: usize, regs: &Regs);
 
-/// Makes every call to the function at `addr` run `observer(ctx, regs)` first,
-/// then the function unchanged, through a sunhook entry hook.
-///
-/// # Safety
-///
-/// `addr` starts a function.
 #[cfg(x86_desktop)]
 pub unsafe fn observe(
     image: &Image<'static>,
@@ -857,8 +750,6 @@ pub unsafe fn observe(
     const JMP_RIP: usize = 6;
 
     let mut code = stub(observer, ctx);
-    // The stub ends in `jmp [rip]` on an aligned word that sunhook fills with
-    // the original's entry before the function jumps to the stub.
     while !(code.len() + JMP_RIP).is_multiple_of(8) {
         code.push(0x90);
     }
@@ -868,41 +759,31 @@ pub unsafe fn observe(
         target: addr,
         message: "no memory for the stub".to_owned(),
     })?;
-    // SAFETY: a fresh page of at least `code.len()` writable bytes.
     unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), page as *mut u8, code.len()) };
-    // SAFETY: the aligned word ending the stub, in a page that stays mapped.
     let slot = unsafe { &*((page + code.len() - 8) as *const AtomicPtr<c_void>) };
     let (target, stub) = image.hook_targets(addr, page)?;
-    // SAFETY: forwarded from the caller, and the stub keeps the function's
-    // arguments.
     let hook = unsafe { crate::Inline::attach_into(target, stub, slot) }?;
     Ok(crate::Observed { addr, hook })
 }
 
-/// Saves the argument registers and `rax`, calls `observer(ctx, &regs)` on a
-/// 16-byte aligned stack and restores them.
 #[cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "macos")))]
 fn stub(observer: Observer, ctx: usize) -> Vec<u8> {
-    // push rax, rdi, rsi, rdx, rcx, r8, r9; sub rsp, 0x80
     let mut code = vec![
         0x50, 0x57, 0x56, 0x52, 0x51, 0x41, 0x50, 0x41, 0x51, 0x48, 0x81, 0xEC, 0x80, 0x00, 0x00,
         0x00,
     ];
     for xmm in 0..8u8 {
-        // movdqu [rsp + xmm * 16], xmmN
         code.extend([0xF3, 0x0F, 0x7F, 0x44 | xmm << 3, 0x24, xmm * 16]);
     }
-    code.extend([0x48, 0x8D, 0xB4, 0x24, 0x80, 0x00, 0x00, 0x00]); // lea rsi, [rsp+0x80]
-    code.extend([0x48, 0xBF]); // mov rdi, imm64
+    code.extend([0x48, 0x8D, 0xB4, 0x24, 0x80, 0x00, 0x00, 0x00]);
+    code.extend([0x48, 0xBF]);
     code.extend(ctx.to_le_bytes());
-    code.extend([0x48, 0xB8]); // mov rax, imm64
+    code.extend([0x48, 0xB8]);
     code.extend((observer as usize).to_le_bytes());
-    code.extend([0xFF, 0xD0]); // call rax
+    code.extend([0xFF, 0xD0]);
     for xmm in 0..8u8 {
-        // movdqu xmmN, [rsp + xmm * 16]
         code.extend([0xF3, 0x0F, 0x6F, 0x44 | xmm << 3, 0x24, xmm * 16]);
     }
-    // add rsp, 0x80; pop r9, r8, rcx, rdx, rsi, rdi, rax
     code.extend([
         0x48, 0x81, 0xC4, 0x80, 0x00, 0x00, 0x00, 0x41, 0x59, 0x41, 0x58, 0x59, 0x5A, 0x5E, 0x5F,
         0x58,
@@ -910,31 +791,29 @@ fn stub(observer: Observer, ctx: usize) -> Vec<u8> {
     code
 }
 
-/// Saves the argument registers, calls `observer(ctx, &regs)` on a 16-byte
-/// aligned stack with its shadow space and restores them.
 #[cfg(all(windows, target_arch = "x86_64"))]
 fn stub(observer: Observer, ctx: usize) -> Vec<u8> {
     let mut code = vec![
-        0x51, 0x52, 0x41, 0x50, 0x41, 0x51, // push rcx, rdx, r8, r9
-        0x48, 0x83, 0xEC, 0x68, // sub rsp, 0x68
-        0xF3, 0x0F, 0x7F, 0x44, 0x24, 0x20, // movdqu [rsp+0x20], xmm0
-        0xF3, 0x0F, 0x7F, 0x4C, 0x24, 0x30, // movdqu [rsp+0x30], xmm1
-        0xF3, 0x0F, 0x7F, 0x54, 0x24, 0x40, // movdqu [rsp+0x40], xmm2
-        0xF3, 0x0F, 0x7F, 0x5C, 0x24, 0x50, // movdqu [rsp+0x50], xmm3
-        0x48, 0x8D, 0x54, 0x24, 0x68, // lea rdx, [rsp+0x68]
-        0x48, 0xB9, // mov rcx, imm64
+        0x51, 0x52, 0x41, 0x50, 0x41, 0x51,
+        0x48, 0x83, 0xEC, 0x68,
+        0xF3, 0x0F, 0x7F, 0x44, 0x24, 0x20,
+        0xF3, 0x0F, 0x7F, 0x4C, 0x24, 0x30,
+        0xF3, 0x0F, 0x7F, 0x54, 0x24, 0x40,
+        0xF3, 0x0F, 0x7F, 0x5C, 0x24, 0x50,
+        0x48, 0x8D, 0x54, 0x24, 0x68,
+        0x48, 0xB9,
     ];
     code.extend(ctx.to_le_bytes());
-    code.extend([0x48, 0xB8]); // mov rax, imm64
+    code.extend([0x48, 0xB8]);
     code.extend((observer as usize).to_le_bytes());
     code.extend([
-        0xFF, 0xD0, // call rax
-        0xF3, 0x0F, 0x6F, 0x44, 0x24, 0x20, // movdqu xmm0, [rsp+0x20]
-        0xF3, 0x0F, 0x6F, 0x4C, 0x24, 0x30, // movdqu xmm1, [rsp+0x30]
-        0xF3, 0x0F, 0x6F, 0x54, 0x24, 0x40, // movdqu xmm2, [rsp+0x40]
-        0xF3, 0x0F, 0x6F, 0x5C, 0x24, 0x50, // movdqu xmm3, [rsp+0x50]
-        0x48, 0x83, 0xC4, 0x68, // add rsp, 0x68
-        0x41, 0x59, 0x41, 0x58, 0x5A, 0x59, // pop r9, r8, rdx, rcx
+        0xFF, 0xD0,
+        0xF3, 0x0F, 0x6F, 0x44, 0x24, 0x20,
+        0xF3, 0x0F, 0x6F, 0x4C, 0x24, 0x30,
+        0xF3, 0x0F, 0x6F, 0x54, 0x24, 0x40,
+        0xF3, 0x0F, 0x6F, 0x5C, 0x24, 0x50,
+        0x48, 0x83, 0xC4, 0x68,
+        0x41, 0x59, 0x41, 0x58, 0x5A, 0x59,
     ]);
     code
 }
@@ -946,16 +825,16 @@ mod tests {
     #[test]
     fn sret_stores_follow_the_return_pointer() {
         let code = [
-            0x48, 0x89, 0xC8, // mov rax, rcx
-            0x88, 0x90, 0x23, 0x03, 0x00, 0x00, // mov [rax+0x323], dl
-            0x48, 0x83, 0xA0, 0x80, 0x00, 0x00, 0x00, 0x00, // and qword ptr [rax+0x80], 0
-            0x48, 0x89, 0x51, 0x08, // mov [rcx+8], rdx
-            0x48, 0x89, 0xC1, // mov rcx, rax
-            0x41, 0xB8, 0x40, 0x00, 0x00, 0x00, // mov r8d, 0x40
-            0xE8, 0x00, 0x00, 0x00, 0x00, // call memcpy
-            0x48, 0x89, 0x48, 0x10, // mov [rax+0x10], rcx: rax no longer holds it
-            0xC3, // ret
-            0x48, 0x89, 0x01, // mov [rcx], rax: past the ret
+            0x48, 0x89, 0xC8,
+            0x88, 0x90, 0x23, 0x03, 0x00, 0x00,
+            0x48, 0x83, 0xA0, 0x80, 0x00, 0x00, 0x00, 0x00,
+            0x48, 0x89, 0x51, 0x08,
+            0x48, 0x89, 0xC1,
+            0x41, 0xB8, 0x40, 0x00, 0x00, 0x00,
+            0xE8, 0x00, 0x00, 0x00, 0x00,
+            0x48, 0x89, 0x48, 0x10,
+            0xC3,
+            0x48, 0x89, 0x01,
         ];
         assert_eq!(
             sret_stores(Abi::Win64, &code, 0x1000),
@@ -965,27 +844,25 @@ mod tests {
 
     #[test]
     fn arg_use_reads_send_in_the_linux_build_from_2026_11_23() {
-        // Pieces of `ReqwestTransport::send` from the build whose request grew
-        // past 0xF0 bytes.
         let code = [
-            0x48, 0x89, 0xF3, // mov rbx, rsi
-            0xE8, 0x00, 0x00, 0x00, 0x00, // call
-            0x48, 0x8B, 0x83, 0x08, 0x01, 0x00, 0x00, // mov rax, [rbx+0x108]
-            0x48, 0x8D, 0x94, 0x24, 0x80, 0x09, 0x00, 0x00, // lea rdx, [rsp+0x980]
-            0x48, 0x89, 0x42, 0x10, // mov [rdx+0x10], rax
-            0x0F, 0x10, 0x83, 0xF8, 0x00, 0x00, 0x00, // movups xmm0, [rbx+0xF8]
-            0x0F, 0x29, 0x02, // movaps [rdx], xmm0
-            0x48, 0x8D, 0x8B, 0xB0, 0x00, 0x00, 0x00, // lea rcx, [rbx+0xB0]
-            0xE8, 0x00, 0x00, 0x00, 0x00, // call: the request from method and URL
-            0x6A, 0x60, // push 0x60
-            0x59, // pop rcx
-            0x48, 0x89, 0xD7, // mov rdi, rdx
-            0x48, 0x89, 0xDE, // mov rsi, rbx
-            0xF3, 0xA4, // rep movsb: the headers
-            0x48, 0x8B, 0x43, 0x78, // mov rax, [rbx+0x78]
-            0x49, 0x63, 0x04, 0x87, // movsxd rax, [r15+rax*4]: the body's tag
-            0xC3, // ret
-            0x40, 0x8A, 0xAB, 0x62, 0x01, 0x00, 0x00, // mov bpl, [rbx+0x162]: past the ret
+            0x48, 0x89, 0xF3,
+            0xE8, 0x00, 0x00, 0x00, 0x00,
+            0x48, 0x8B, 0x83, 0x08, 0x01, 0x00, 0x00,
+            0x48, 0x8D, 0x94, 0x24, 0x80, 0x09, 0x00, 0x00,
+            0x48, 0x89, 0x42, 0x10,
+            0x0F, 0x10, 0x83, 0xF8, 0x00, 0x00, 0x00,
+            0x0F, 0x29, 0x02,
+            0x48, 0x8D, 0x8B, 0xB0, 0x00, 0x00, 0x00,
+            0xE8, 0x00, 0x00, 0x00, 0x00,
+            0x6A, 0x60,
+            0x59,
+            0x48, 0x89, 0xD7,
+            0x48, 0x89, 0xDE,
+            0xF3, 0xA4,
+            0x48, 0x8B, 0x43, 0x78,
+            0x49, 0x63, 0x04, 0x87,
+            0xC3,
+            0x40, 0x8A, 0xAB, 0x62, 0x01, 0x00, 0x00,
         ];
         let used = arg_use(Abi::SysV, 1, &code, 0x1000);
         assert_eq!(used.extent, 0x163);
@@ -1009,34 +886,32 @@ mod tests {
 
     #[test]
     fn arg_use_follows_the_request_through_a_frame_slot() {
-        // Pieces of `ReqwestTransport::send` from the Windows build, which keeps
-        // the request on the stack and reloads it before each use.
         let code = [
-            0x48, 0x89, 0x95, 0xB0, 0x0B, 0x00, 0x00, // mov [rbp+0xBB0], rdx
-            0xE8, 0x00, 0x00, 0x00, 0x00, // call
-            0x48, 0x8B, 0x95, 0xB0, 0x0B, 0x00, 0x00, // mov rdx, [rbp+0xBB0]
-            0x48, 0x8D, 0x5A, 0x60, // lea rbx, [rdx+0x60]
-            0x48, 0x8B, 0x03, // mov rax, [rbx]
-            0x48, 0x63, 0x04, 0x81, // movsxd rax, [rcx+rax*4]: the body's tag
-            0x48, 0x8B, 0x8D, 0xB0, 0x0B, 0x00, 0x00, // mov rcx, [rbp+0xBB0]
-            0x48, 0x8B, 0x81, 0xD0, 0x00, 0x00, 0x00, // mov rax, [rcx+0xD0]
-            0x4C, 0x8D, 0x85, 0xB0, 0x07, 0x00, 0x00, // lea r8, [rbp+0x7B0]
-            0x49, 0x89, 0x40, 0x10, // mov [r8+0x10], rax
-            0x0F, 0x10, 0x81, 0xC0, 0x00, 0x00, 0x00, // movups xmm0, [rcx+0xC0]
-            0x41, 0x0F, 0x29, 0x00, // movaps [r8], xmm0
-            0x48, 0x8B, 0x81, 0xA8, 0x00, 0x00, 0x00, // mov rax, [rcx+0xA8]
-            0x4C, 0x8D, 0x8D, 0xD0, 0x09, 0x00, 0x00, // lea r9, [rbp+0x9D0]
-            0x49, 0x89, 0x41, 0x10, // mov [r9+0x10], rax
-            0x0F, 0x10, 0x81, 0x98, 0x00, 0x00, 0x00, // movups xmm0, [rcx+0x98]
-            0x41, 0x0F, 0x29, 0x01, // movaps [r9], xmm0
-            0x48, 0x8D, 0x4D, 0xA0, // lea rcx, [rbp-0x60]
-            0xE8, 0x00, 0x00, 0x00, 0x00, // call: the request from method and URL
-            0x6A, 0x60, // push 0x60
-            0x59, // pop rcx
-            0x4C, 0x8D, 0x85, 0xD0, 0x09, 0x00, 0x00, // lea r8, [rbp+0x9D0]
-            0x4C, 0x89, 0xC7, // mov rdi, r8
-            0x48, 0x8B, 0xB5, 0xB0, 0x0B, 0x00, 0x00, // mov rsi, [rbp+0xBB0]
-            0xF3, 0xA4, // rep movsb: the headers
+            0x48, 0x89, 0x95, 0xB0, 0x0B, 0x00, 0x00,
+            0xE8, 0x00, 0x00, 0x00, 0x00,
+            0x48, 0x8B, 0x95, 0xB0, 0x0B, 0x00, 0x00,
+            0x48, 0x8D, 0x5A, 0x60,
+            0x48, 0x8B, 0x03,
+            0x48, 0x63, 0x04, 0x81,
+            0x48, 0x8B, 0x8D, 0xB0, 0x0B, 0x00, 0x00,
+            0x48, 0x8B, 0x81, 0xD0, 0x00, 0x00, 0x00,
+            0x4C, 0x8D, 0x85, 0xB0, 0x07, 0x00, 0x00,
+            0x49, 0x89, 0x40, 0x10,
+            0x0F, 0x10, 0x81, 0xC0, 0x00, 0x00, 0x00,
+            0x41, 0x0F, 0x29, 0x00,
+            0x48, 0x8B, 0x81, 0xA8, 0x00, 0x00, 0x00,
+            0x4C, 0x8D, 0x8D, 0xD0, 0x09, 0x00, 0x00,
+            0x49, 0x89, 0x41, 0x10,
+            0x0F, 0x10, 0x81, 0x98, 0x00, 0x00, 0x00,
+            0x41, 0x0F, 0x29, 0x01,
+            0x48, 0x8D, 0x4D, 0xA0,
+            0xE8, 0x00, 0x00, 0x00, 0x00,
+            0x6A, 0x60,
+            0x59,
+            0x4C, 0x8D, 0x85, 0xD0, 0x09, 0x00, 0x00,
+            0x4C, 0x89, 0xC7,
+            0x48, 0x8B, 0xB5, 0xB0, 0x0B, 0x00, 0x00,
+            0xF3, 0xA4,
         ];
         let used = arg_use(Abi::Win64, 1, &code, 0x1000);
         assert_eq!(
@@ -1063,8 +938,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn stub_decodes_as_written() {
-        // `observe` adds the `jmp [rip]` slot and its padding, so this is the
-        // stub's own bytes and every one of them has to decode.
         let stub = stub(ignore, 7);
         let lines = disasm(&stub, 0, 64);
         let text = lines
@@ -1085,8 +958,6 @@ mod tests {
         assert!(text.contains(&"lea rdx,[rsp+68h]".to_owned()));
         assert!(text.contains(&"mov rcx,7".to_owned()));
         assert!(text.contains(&"call rax".to_owned()));
-        // Win64 hands the observer its shadow space, so `rsp` comes back before
-        // the argument registers do.
         assert_eq!(
             text[text.len() - 5..],
             ["add rsp,68h", "pop r9", "pop r8", "pop rdx", "pop rcx"]

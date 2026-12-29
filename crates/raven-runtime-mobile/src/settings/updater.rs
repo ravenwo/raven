@@ -1,8 +1,3 @@
-//! The Discord update page: what the update brings and what Raven checked,
-//! then the overall progress over a list of steps that grows as each starts,
-//! each with its own bar as on the site's patcher, and the failure or the
-//! hand-off to Android's installer.
-
 use raven_ui_mobile::{
    Prop,
    ViewKind,
@@ -177,8 +172,6 @@ fn running(build: &Build, progress: &Progress, installed: &str) -> Tree {
    ])
 }
 
-/// The steps begun so far, each with its own bar and state: done in green,
-/// the current one with its bytes or at work, or failed in red.
 fn steps(progress: &Progress, failed: bool) -> Tree {
    let rows = progress
       .steps
@@ -222,7 +215,6 @@ fn steps(progress: &Progress, failed: bool) -> Tree {
    column(14.0, rows)
 }
 
-/// How much of download step `index` has arrived, from 0 to 1.
 fn fraction_of(progress: &Progress, index: usize) -> f64 {
    let size = progress
       .steps
@@ -240,7 +232,6 @@ fn fraction_of(progress: &Progress, index: usize) -> f64 {
    fraction.clamp(0.0, 1.0)
 }
 
-/// `bytes` in MB to a tenth, as the site shows them.
 fn tenths(bytes: usize) -> String {
    #[expect(
       clippy::cast_precision_loss,
@@ -250,7 +241,6 @@ fn tenths(bytes: usize) -> String {
    format!("{megabytes:.1} MB")
 }
 
-/// `bytes` in MB, or KB under one.
 fn megabytes(bytes: usize) -> String {
    if bytes < 1 << 20 {
       format!("{} KB", bytes.div_ceil(1 << 10))
@@ -266,7 +256,6 @@ fn check(text_value: &str) -> Tree {
    ])
 }
 
-/// A small tinted tag.
 fn chip(text_value: &str) -> Tree {
    node(
       ViewKind::View,

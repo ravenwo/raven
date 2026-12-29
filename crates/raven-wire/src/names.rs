@@ -1,8 +1,3 @@
-//! The names of the Phoenix host calls, events and fields phoenix uses. Their
-//! numbers change between Discord builds, so the runtime reads them at
-//! startup, and CI checks a new build still has every one.
-
-/// A host module's method, named `Module.method`.
 #[derive(Clone, Copy)]
 pub enum Method {
    NetworkingRequest,
@@ -57,7 +52,6 @@ impl Method {
    }
 }
 
-/// A host event Phoenix's Java side dispatches to the guest.
 #[derive(Clone, Copy)]
 pub enum Event {
    Http,
@@ -91,7 +85,6 @@ impl Event {
    }
 }
 
-/// A field of a host call's or event's arguments.
 #[derive(Clone, Copy)]
 pub enum Field {
    Id,
@@ -185,7 +178,6 @@ impl Field {
    }
 }
 
-/// A host module whose calls phoenix matches by module number alone.
 #[derive(Clone, Copy)]
 pub enum Module {
    Haptics,
@@ -202,8 +194,6 @@ impl Module {
    }
 }
 
-/// Every name, laid out as the module and method of each [`Method`], then each
-/// [`Event`], then each [`Field`], then each [`Module`].
 #[must_use]
 pub fn all() -> Vec<&'static str> {
    let mut names = Vec::new();

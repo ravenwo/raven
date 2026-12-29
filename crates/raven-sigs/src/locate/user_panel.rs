@@ -1,29 +1,12 @@
-//! The user area's panel stack, where `raven.ui.addUserPanel` draws.
-//!
-//! `discord-desktop/src/ui/user_panel.rs` renders the stack that holds the
-//! voice, activity and account panels above the channel list's foot, a div it
-//! names `user-panels` (labelled "User status and settings"). The runtime marks
-//! that render and catches the name through its `Div::id` detour, which puts
-//! the plugin panels first among the stack's children. The stack's background
-//! is a later child that would paint over them, so the runtime also takes the
-//! render's last call, which wraps the finished stack into the element it
-//! returns, and moves them to just before the account row there.
-//!
-//! From 2.0.101321 the stack is built outside GPUI, and the render that hosts
-//! it names its own div `user-panels-host`, which the runtime marks instead.
-
 use crate::{
     Found,
     index::{Index, Isa, Op, Reg, Step, Value, flow},
     locate::abi::{Abi, Arg},
 };
 
-/// The div id the render gives the div plugin panels join.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Anchor {
-    /// `user-panels`, the panel stack itself.
     Stack,
-    /// `user-panels-host`, the div around the stack.
     Host,
 }
 
@@ -39,25 +22,13 @@ impl Anchor {
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct UserPanel {
-    /// The render, which returns its element through the return slot and takes
-    /// `&mut App` last.
     pub render: usize,
-    /// How many arguments the render takes, the return slot included.
     pub args: usize,
     pub anchor: Anchor,
-    /// The render's call that wraps the finished stack `Div` into the returned
-    /// element, which x86 builds redirect. Newer builds call `Div::child`
-    /// straight from the render; the call site is still what x86 hooks.
     pub wrap: usize,
-    /// What that call reaches, which arm64 builds hook and tell this call from
-    /// the others by its return address: the wrapper, or `Div::child` itself on
-    /// those newer builds.
     pub wrapper: usize,
 }
 
-/// The user panel render: the one function naming the `user-panels-host` div,
-/// else the one naming the `user-panels` stack, with one caller (the user
-/// panel view), so a shared helper is never taken.
 pub fn user_panels(ix: &Index<'_>) -> Found<UserPanel> {
     let (render, anchor) = match ix.literal(Anchor::Host.id()).one("user panel host") {
         Ok(render) => (render, Anchor::Host),
@@ -91,7 +62,6 @@ pub fn user_panels(ix: &Index<'_>) -> Found<UserPanel> {
             "user panel render {render:?}: the last call at {wrap:#x} is not Div::child"
         ));
     }
-    // arm64 passes every argument in registers, where no stack read counts them.
     let args = crate::locate::stack_arity(ix, &render).unwrap_or(match anchor {
         Anchor::Stack => 5,
         Anchor::Host => 7,
@@ -140,13 +110,9 @@ enum DivFrom {
     Earlier,
 }
 
-/// The frame pointer Windows builds address the render's locals from, where
-/// ELF builds use the stack pointer.
 const RBP: Reg = 5;
 const PROLOGUE: usize = 320;
-/// A `call rel32` or `call [rip + slot]`, the calls `hook_call` redirects.
 const CALL_LENS: [u8; 2] = [5, 6];
-/// How many steps before the wrap call set up its arguments.
 const SETUP: usize = 8;
 
 fn last_call(isa: Isa, steps: &[Step], div: DivFrom) -> Result<(usize, usize), String> {
@@ -179,7 +145,6 @@ fn last_call(isa: Isa, steps: &[Step], div: DivFrom) -> Result<(usize, usize), S
     let [(frame, slot)] = saves[..] else {
         return Err(format!("{} saves of the return slot, not 1", saves.len()));
     };
-    // The steps setting up the call at `at`: those after the previous call.
     let setup = |at: usize| {
         let from = at.saturating_sub(SETUP);
         let after = steps[from..at]
@@ -188,15 +153,12 @@ fn last_call(isa: Isa, steps: &[Step], div: DivFrom) -> Result<(usize, usize), S
             .map_or(from, |call| from + call + 1);
         &steps[after..at]
     };
-    // What last wrote `reg` among `steps`.
     let last_write = |steps: &[Step], reg: Reg| {
         steps
             .iter()
             .rposition(|step| step.writes & 1 << reg != 0)
             .map(|at| (at, steps[at].op))
     };
-    // Whether `reg` holds the address of one of the frame's locals, which
-    // arm64 forms in two adds past 4 KB.
     let local = |steps: &[Step], reg: Reg| {
         let mut steps = steps;
         loop {
@@ -252,29 +214,16 @@ fn last_call(isa: Isa, steps: &[Step], div: DivFrom) -> Result<(usize, usize), S
 }
 
 
-/// Discord's `Node` GPUI-component bridge: builds a keyed component leaf
-/// wrapping an `Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>` with a fresh
-/// fallback node, and pushes it onto a `Node`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct NodeComponent {
-    /// `() -> node`, a fresh fallback node.
     pub node_new: usize,
-    /// `(out, key_ptr, key_len, rc, vtable, fallback_node) -> out`.
     pub component: usize,
-    /// `(node, &component) -> node`, moving the component into `node`.
     pub push: usize,
 }
 
-/// Where `MountSlot::AccountActions` buttons join the account row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AccountActions {
-    /// Pre-2.0.101321 builds draw the account row as GPUI `Div`s inside the
-    /// `user-panels` render, naming the microphone pair `account-input-pair`
-    /// through `Div::id`.
     DivId,
-    /// From 2.0.101321 the account row is a `Node` tree: `pair` builds the
-    /// input (`0`) and output (`1`) button pairs, and `append` is the call
-    /// adding the input pair to the actions row through `child_node`.
     Node {
         pair: usize,
         append: usize,
@@ -283,10 +232,8 @@ pub enum AccountActions {
     },
 }
 
-/// How many steps after a pair builder call its `child_node` append sits.
 const PAIR_APPEND_REACH: usize = 16;
 
-/// Locates where `MountSlot::AccountActions` buttons attach in the account row.
 pub fn account_actions(ix: &Index<'_>) -> Found<AccountActions> {
     let panel = user_panels(ix)?;
     let input_pairs = funcs_loading(ix, b"account-input-pair");
@@ -349,7 +296,6 @@ pub fn account_actions(ix: &Index<'_>) -> Found<AccountActions> {
     })
 }
 
-/// Every function loading `text` directly (pooled or NUL-terminated).
 fn funcs_loading<'ix>(ix: &'ix Index<'ix>, text: &[u8]) -> crate::index::Funcs<'ix> {
     ix.funcs(
         ix.text(text)
@@ -359,9 +305,6 @@ fn funcs_loading<'ix>(ix: &'ix Index<'ix>, text: &[u8]) -> crate::index::Funcs<'
     )
 }
 
-/// Locates [`NodeComponent`] from Discord's tiny `row-ring` wrapper, which
-/// constructs a fallback node, wraps a GPUI closure with key `"row-ring"`, and
-/// pushes that component onto a `Node`.
 fn node_component(ix: &Index<'_>) -> Found<NodeComponent> {
     let hits = ix.text(b"row-ring");
     let ring = funcs_loading(ix, b"row-ring").one("row-ring component builder")?;
@@ -399,7 +342,6 @@ fn node_component(ix: &Index<'_>) -> Found<NodeComponent> {
 
     let wrapper_func = ix.func(wrapper)?;
     let wrapper_steps = wrapper_func.flat_steps();
-    // On arm64 the wrapper tail-calls the constructor; x86 calls it and returns.
     let tail = wrapper_steps.iter().find_map(|step| match step.op {
         Op::Jump(target) if !(wrapper_func.start..wrapper_func.end).contains(&target) => {
             Some(wrapper_func.through_outlined(target).unwrap_or(target))

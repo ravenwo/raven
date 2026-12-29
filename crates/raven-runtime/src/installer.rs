@@ -1,16 +1,10 @@
-//! What "Install plugin" makes of the link or file it is given: the URL to
-//! download, the plugin's name, and a source the engine can run, or an error
-//! that says what to give it instead.
-
 use std::{collections::BTreeMap, fmt};
 
 use rquickjs::{CatchResultExt, Context, Runtime};
 
 use crate::{Error, fetch, js::SourceError};
 
-/// File stems that name a build's entry point rather than the plugin.
 const ENTRY_STEMS: [&str; 4] = ["index", "main", "plugin", "bundle"];
-/// Folders that hold a build rather than name one.
 const BUILD_DIRS: [&str; 5] = ["src", "dist", "build", "lib", "out"];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -19,8 +13,6 @@ pub enum Link {
         url: String,
         name: String,
     },
-    /// A gist page. Its files come from GitHub's API; `anchor` is the `#file-…`
-    /// part.
     Gist {
         id: String,
         anchor: Option<String>,
@@ -33,7 +25,6 @@ fn bad_url(url: &str) -> Error {
     }
 }
 
-/// Reads a pasted link. GitHub file pages become their raw files.
 pub fn parse(input: &str) -> Result<Link, Error> {
     let bad = || bad_url(input);
     let rest = input.strip_prefix("https://").ok_or_else(bad)?;
@@ -92,8 +83,6 @@ pub fn parse(input: &str) -> Result<Link, Error> {
                 anchor: anchor.map(str::to_owned),
             })
         }
-        // Revisions and `raw` sit between the gist and its file, so only the file
-        // names it.
         "gist.githubusercontent.com" => Ok(Link::File {
             url: format!("https://{rest}"),
             name: name_of(input, &segments[segments.len().saturating_sub(1)..], None)?,
@@ -105,8 +94,6 @@ pub fn parse(input: &str) -> Result<Link, Error> {
     }
 }
 
-/// The plugin a path names. A build entry like `plugins/foo/src/index.js` is
-/// named by its folder, then by `repo`, then by its own stem.
 pub fn name_of(url: &str, path: &[&str], repo: Option<&str>) -> Result<String, Error> {
     let bad = || bad_url(url);
     let (file, folders) = path.split_last().ok_or_else(bad)?;
@@ -145,7 +132,6 @@ pub fn name_of(url: &str, path: &[&str], repo: Option<&str>) -> Result<String, E
     named.or_else(|| clean(stem)).ok_or_else(bad)
 }
 
-/// `name` with everything but letters, digits, `-` and `_` made a `-`.
 fn clean(name: &str) -> Option<String> {
     let cleaned = name
         .chars()
@@ -172,10 +158,7 @@ struct GistFile {
     raw_url: String,
 }
 
-/// The `.js` file of gist `id` to download, and its plugin name. A gist with
-/// several picks the one its `#file-…` anchor names.
 pub fn gist(url: &str, id: &str, anchor: Option<&str>) -> Result<(String, String), Error> {
-    // GitHub's API refuses requests without a User-Agent.
     let body = fetch::get_with(
         &format!("https://api.github.com/gists/{id}"),
         vec![
@@ -210,8 +193,6 @@ pub fn gist(url: &str, id: &str, anchor: Option<&str>) -> Result<(String, String
     Ok((chosen.raw_url, name))
 }
 
-/// Refuses what the engine could not run, saying why: a web page, JSON data, an
-/// ES module or a script that does not parse.
 pub fn check(name: &str, source: &str) -> Result<(), Error> {
     let head = source.trim_start_matches('\u{FEFF}').trim_start();
     if head.starts_with('<') {
@@ -219,8 +200,6 @@ pub fn check(name: &str, source: &str) -> Result<(), Error> {
             name: name.to_owned(),
         });
     }
-    // A JSON array or object parses as a script that does nothing, so the engine
-    // would take an API's answer for a plugin.
     if head.starts_with(['[', '{']) && serde_json::from_str::<serde::de::IgnoredAny>(head).is_ok() {
         return Err(Error::PluginData {
             name: name.to_owned(),
@@ -240,8 +219,6 @@ pub fn check(name: &str, source: &str) -> Result<(), Error> {
     })
 }
 
-/// Compiles `source` the way the engine wraps it, without running it, in a
-/// runtime of its own so nothing of it reaches the plugins'.
 fn parses(source: &str) -> Result<(), SourceError> {
     let fail = |err: rquickjs::Error| SourceError::nowhere(err.to_string());
     let runtime = Runtime::new().map_err(fail)?;
@@ -261,7 +238,6 @@ fn module_line(line: &str) -> bool {
     })
 }
 
-/// A plugin that was installed, and what it took the place of.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Installed {
     pub name: String,
@@ -279,8 +255,6 @@ pub enum Replaced {
 }
 
 impl Replaced {
-    /// What installing version `to` does to `previous`, a plugin of the same
-    /// name.
     #[must_use]
     pub fn of(previous: Option<&crate::PluginInfo>, to: Option<String>) -> Self {
         match previous {

@@ -1,5 +1,3 @@
-//! Full-screen plugin pages pushed onto Phoenix's active navigator.
-
 use std::sync::atomic::Ordering;
 
 use raven_ui_mobile::{
@@ -36,7 +34,6 @@ use crate::{
    },
 };
 
-/// A button row on a plugin full-screen page.
 pub struct PageButton {
    pub label:  String,
    pub icon:   Option<String>,
@@ -44,7 +41,6 @@ pub struct PageButton {
    pub index:  u32,
 }
 
-/// A section on a plugin full-screen page.
 pub enum PageSection {
    Code {
       title:     Option<String>,
@@ -62,7 +58,6 @@ pub enum PageSection {
    },
 }
 
-/// Pushes a full-screen page onto Phoenix's active navigator.
 pub fn open_page(id: u32, title: String, sections: Vec<PageSection>) {
    ACTIVE.store(true, Ordering::Release);
    queue(Job::OpenPage {
@@ -72,7 +67,6 @@ pub fn open_page(id: u32, title: String, sections: Vec<PageSection>) {
    });
 }
 
-/// Closes a plugin full-screen page pushed with [`open_page`].
 pub fn close_page(id: u32) {
    queue(Job::ClosePage(id));
 }
@@ -91,7 +85,6 @@ const RADII: [Prop; 5] = [
 ];
 
 impl Patches {
-   /// The topmost plugin page pushed onto `navigator`, if any.
    pub fn top_page_on(&self, navigator: i32) -> Option<u32> {
       self.slots.iter().rev().find_map(|slot| {
          match slot.kind {
@@ -101,7 +94,6 @@ impl Patches {
       })
    }
 
-   /// Pushes a full-screen native Phoenix page onto the active `Navigator`.
    pub fn open_page(&mut self, id: u32, title: &str, sections: Vec<PageSection>) -> Vec<Op> {
       let content = sections
          .into_iter()
@@ -110,7 +102,6 @@ impl Patches {
       self.push_page(id, title, content).0
    }
 
-   /// Pushes wasm page `id` with its tree drawn as `root`.
    pub fn open_tree(&mut self, id: u32, title: &str, root: Draft) -> Vec<Op> {
       let (ops, content) = self.push_page(id, title, vec![root]);
       if let Some((content, tree)) = content
@@ -121,8 +112,6 @@ impl Patches {
       ops
    }
 
-   /// Draws `root` in place of wasm page `id`'s tree, keeping the page open
-   /// and every view whose kind did not change, so a text box keeps focus.
    pub fn replace_tree(&mut self, id: u32, root: Draft) -> Vec<Op> {
       let Some(shown) = self.trees.remove(&id) else {
          return Vec::new();
@@ -161,10 +150,6 @@ impl Patches {
       out
    }
 
-   /// `draft` drawn over `old`: views of the same kind at the same place are
-   /// updated in place, the rest made anew, and what is left goes to `dead`.
-   /// A text box for another key is made anew, so its focus and typing in
-   /// flight stay with the key they belong to.
    fn reconcile(
       &mut self,
       old: Placed,
@@ -232,7 +217,6 @@ impl Patches {
       }
    }
 
-   /// `draft` made anew, with handlers bound and its ops in `out`.
    fn place_view(
       &mut self,
       draft: Draft,
@@ -269,8 +253,6 @@ impl Patches {
       }
    }
 
-   /// Pushes a page holding `content`, returning its ops and, when the
-   /// content box was drawn, its id and the first content node's.
    fn push_page(
       &mut self,
       id: u32,
@@ -531,13 +513,11 @@ fn boxed(content: Draft) -> Draft {
    }
 }
 
-/// A wasm page's tree on screen: the box holding it and its root view.
 pub struct Shown {
    content: i32,
    root:    Placed,
 }
 
-/// A view of a wasm page as last sent, so a redraw sends only what changed.
 struct Placed {
    id:    i32,
    kind:  ViewKind,
@@ -546,7 +526,6 @@ struct Placed {
 }
 
 impl Placed {
-   /// View `id` as the `Create` and `Children` ops in `ops` built it.
    fn from_ops(ops: &[Op], id: i32) -> Option<Self> {
       let (kind, props) = ops.iter().find_map(|op| {
          match op {
@@ -574,7 +553,6 @@ impl Placed {
       })
    }
 
-   /// This view's id and every one under it.
    fn ids(&self, into: &mut Vec<i32>) {
       into.push(self.id);
       for kid in &self.kids {
@@ -583,8 +561,6 @@ impl Placed {
    }
 }
 
-/// Pushes wasm page `id`, and tells its plugin it closed when there was no
-/// navigator to push it onto.
 pub fn open(id: u32, title: &str, root: Draft) -> Vec<Op> {
    let ops = patches().open_tree(id, title, root);
    if ops.is_empty() {
@@ -595,7 +571,6 @@ pub fn open(id: u32, title: &str, root: Draft) -> Vec<Op> {
    ops
 }
 
-/// Pushes plugin full-screen page `id`.
 pub fn open_sections(id: u32, title: &str, sections: Vec<PageSection>) -> Vec<Op> {
    let ops = patches().open_page(id, title, sections);
    if !ops.is_empty() {
@@ -604,8 +579,6 @@ pub fn open_sections(id: u32, title: &str, sections: Vec<PageSection>) -> Vec<Op
    ops
 }
 
-/// Hides the keyboard, which stays up over a page pushed while the message box
-/// has focus.
 fn hide_keyboard() {
    if let Err(err) = host::send(Method::KeyboardDismiss, &[], Vec::new()) {
       log::warn!("open_page: the keyboard stays up: {err}");

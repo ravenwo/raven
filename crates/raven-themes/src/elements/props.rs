@@ -1,5 +1,3 @@
-//! Properties, their values, and the one table of which target takes which.
-
 use crate::{
     color::{Color, parse_css_color},
     css::strip_important,
@@ -7,38 +5,28 @@ use crate::{
     read::{list, words},
 };
 
-/// One property of a rule, as the runtime writes it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Prop {
     Background(Color),
-    /// The color of a solid background Discord set itself, its alpha times
-    /// the tint's.
     BackgroundTint(Color),
     TextColor(Color),
     BorderColor(Color),
-    /// A length on one side or corner, numbered from 0: top, right, bottom,
-    /// left, or top left clockwise.
     Edge(Edges, u8, Len),
     Opacity(f32),
     Gap(Len),
-    /// The gap between rows ([`Axis::Height`]) or columns ([`Axis::Width`]).
     AxisGap(Axis, Len),
     FlexGrow(f32),
     FlexShrink(f32),
     Size(Sizes, Axis, Len),
     Position(Placement),
-    /// A flexbox keyword, as its place in GPUI's copy of Taffy's enum.
     Flex(Flex, u8),
     Overflow(Overflow),
-    /// `overflow-x` ([`Axis::Width`]) or `overflow-y` ([`Axis::Height`]).
     AxisOverflow(Axis, Overflow),
     Hidden,
     FontSize(Len),
     LineHeight(Len),
     FontWeight(f32),
     FontFamily(String),
-    /// The text of an added `::before` or `::after`, which is added only
-    /// with one.
     Content(String),
 }
 
@@ -90,7 +78,6 @@ impl Flex {
         "stretch",
     ];
 
-    /// `name` with the one keyword of `parts`, if it is a flexbox property.
     fn read(name: &str, parts: &[&str]) -> Option<Result<Prop, String>> {
         let (flex, keywords): (_, &[&str]) = match name {
             "flex-direction" => (
@@ -127,7 +114,6 @@ impl Flex {
     }
 }
 
-/// GPUI's `Overflow`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overflow {
     Visible,
@@ -146,22 +132,16 @@ impl Overflow {
     }
 }
 
-/// A rule's block: what always holds, or the look under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Block {
     Set,
     Hover,
 }
 
-/// A length. Discord's zoom is no scale on the window but the size of a rem,
-/// which its own sizes are given in, so a theme's `px` are at 100% and are
-/// written as rems.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Len {
     Px(f32),
-    /// `dpx`: pixels at any zoom, for hairlines.
     Dpx(f32),
-    /// Of the parent.
     Fraction(f32),
     Auto,
 }
@@ -189,8 +169,6 @@ impl Len {
     }
 }
 
-/// The properties one declaration stands for, or why it stands for none.
-/// `var()` has been put in already.
 pub(crate) fn declaration(name: &str, text: &str) -> Result<Vec<Prop>, String> {
     if strip_important(text) != text.trim() {
         return Err("there is no !important: a later rule wins".to_owned());
@@ -283,8 +261,6 @@ pub(crate) fn declaration(name: &str, text: &str) -> Result<Vec<Prop>, String> {
     Ok(vec![prop])
 }
 
-/// `gap` and `overflow` given an axis each, and their one-axis forms: `gap`'s
-/// rows then columns, `overflow`'s x then y.
 fn axes(name: &str, parts: &[&str]) -> Option<Result<Vec<Prop>, String>> {
     let gap = |axis, text: &str| match Len::parse(text)? {
         Len::Auto => Err(format!("{name} cannot be auto")),
@@ -312,7 +288,6 @@ fn axes(name: &str, parts: &[&str]) -> Option<Result<Vec<Prop>, String>> {
     })
 }
 
-/// What is between the quotes of `text`, which holds no other of that quote.
 pub(crate) fn quoted(text: &str) -> Option<&str> {
     let text = text.trim();
     ['"', '\''].into_iter().find_map(|quote| {
@@ -322,7 +297,6 @@ pub(crate) fn quoted(text: &str) -> Option<&str> {
     })
 }
 
-/// A border width or radius is a plain length.
 fn plain(len: Len, name: &str) -> Result<Len, String> {
     match len {
         Len::Px(_) | Len::Dpx(_) => Ok(len),
@@ -330,10 +304,6 @@ fn plain(len: Len, name: &str) -> Result<Len, String> {
     }
 }
 
-/// The property a name stands for and the sides or corners it sets, in the
-/// order its values come: `padding`, `padding-top`, `padding-inline`,
-/// `padding-inline-start`, `top`, `border-top-left-radius`,
-/// `border-block-width`. Logical sides are those of left-to-right text.
 fn edge(name: &str) -> Option<(Edges, &'static [u8])> {
     const ALL: &[u8] = &[0, 1, 2, 3];
     const ONE: [&[u8]; 4] = [&[0], &[1], &[2], &[3]];
@@ -387,8 +357,6 @@ fn edge(name: &str) -> Option<(Edges, &'static [u8])> {
     }
 }
 
-/// Values over the sides or corners `set` names, as CSS spreads them: one
-/// to four over all four, one or two over two, one for one.
 fn sides(
     edges: Edges,
     set: &[u8],
@@ -438,8 +406,6 @@ impl Edges {
     }
 }
 
-/// Whether `prop`, in `block` of a rule whose selector ends in `target`, can
-/// do anything. The loader leaves out the rest.
 pub(crate) const fn accepts(target: Target, block: Block, prop: &Prop) -> bool {
     use Prop::{
         AxisGap, Background, BackgroundTint, BorderColor, Content, Edge, FontFamily, FontSize,
@@ -582,7 +548,6 @@ mod tests {
         }
     }
 
-    /// The one table of which target takes which property, in full.
     #[test]
     fn each_target_takes_what_it_can_do_and_refuses_the_rest() {
         let said = [

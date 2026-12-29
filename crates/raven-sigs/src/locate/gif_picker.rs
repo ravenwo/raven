@@ -1,5 +1,3 @@
-//! The GIF picker and its search bar, where plugins add buttons.
-
 use std::collections::BTreeSet;
 
 use iced_x86::Mnemonic;
@@ -17,32 +15,13 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct GifPicker {
-    /// `fn(out: &mut AnyElement, picker, window, cx) -> out`, the whole picker.
     pub render: usize,
-    /// `fn(out: &mut Div, div, ..) -> out`, returning the finished row around
-    /// the search input.
     pub search_bar: usize,
-    /// The render's `Div::child(out, header, row)` adding the row that holds
-    /// the search input (and the back arrow in a category or search), where
-    /// buttons go after the input. Found on builds that add the bar's children
-    /// in the render.
     pub header_row: Option<usize>,
 }
 
-/// Calls the render makes to `Div::child`-like functions shared by at least
-/// this many sites, where the bar's own steps have two.
 const SHARED: usize = 1000;
 
-/// The render's `Div::child` adding the row around the search input. Windows
-/// 2.0.3 builds each picker mode's header in its own match arm ahead of the
-/// bar, and the GIF tab's is the first `Div::child` handed the input or what
-/// a call or a copy made from it (the bar's reused out slot leads to a row
-/// that never draws). On older builds the input reaches no `Div::child`
-/// before the bar, and the second one after the bar adds the row. macOS arm64
-/// 2.0.100825 adds the input to the bar's own output after the bar and hands
-/// that row to the header's first `Div::child` after it, so on arm64 a row
-/// joining the bar's output with the input counts after the bar too. x86 2498
-/// joins one as well, which Discord draws under the input.
 fn header_row(ix: &Index<'_>, render: &Func<'_>, bar: usize) -> Found<usize> {
     const RSI: Reg = 6;
     const RDI: Reg = 7;
@@ -77,7 +56,6 @@ fn header_row(ix: &Index<'_>, render: &Func<'_>, bar: usize) -> Found<usize> {
     let bar_at = call_at(bar_site).ok_or("GIF search bar call does not decode")?;
     let input_row = || {
         let load = input_load(ix, render)?;
-        // Outlined stubs keep their own addresses in the flat steps.
         let load = steps.iter().position(|step| step.at == load)?;
         let input = load + steps[load..].iter().position(flow::calls)?;
         let mut rows = Rows {
@@ -133,7 +111,6 @@ fn header_row(ix: &Index<'_>, render: &Func<'_>, bar: usize) -> Found<usize> {
         .ok_or_else(|| "no GIF header row after the search bar".to_owned())
 }
 
-/// The render's first load of the search input's id.
 fn input_load(ix: &Index<'_>, render: &Func<'_>) -> Option<usize> {
     ix.text(b"gif-search")
         .into_iter()
@@ -152,12 +129,9 @@ fn input_load(ix: &Index<'_>, render: &Func<'_>) -> Option<usize> {
         .min()
 }
 
-/// The frame slots holding what was made from the search input.
 struct Rows {
     made: BTreeSet<isize>,
-    /// Those also built from the bar's output.
     joined: BTreeSet<isize>,
-    /// The bar's output, until something else is written there.
     bar_out: Option<isize>,
 }
 
@@ -170,7 +144,6 @@ impl Rows {
         self.bar_out = self.bar_out.filter(|&bar| bar != dest);
     }
 
-    /// A call writing `out` from `args`, the bar's own when `bar`.
     fn call(&mut self, out: isize, args: &[isize], bar: bool) {
         let handed = args.iter().any(|src| self.made.contains(src));
         let joins = handed
@@ -194,9 +167,6 @@ impl Rows {
     }
 }
 
-/// Whether `target` is an arm64 import thunk (`adrp x16; ldr x16; br x16`),
-/// reached through at most two lone `b` islands, as Mach-O and ELF builds
-/// call `memcpy`.
 fn imported(ix: &Index<'_>, mut target: usize) -> bool {
     const HEAD: usize = 3;
     if ix.isa != Isa::Aarch64 {
@@ -216,8 +186,6 @@ fn imported(ix: &Index<'_>, mut target: usize) -> bool {
     false
 }
 
-/// An imported call copying a constant length between two frame slots, as
-/// `memcpy` does.
 fn copies(ix: &Index<'_>, target: usize, regs: &flow::Regs) -> bool {
     let held = |index: usize| ix.isa.arg(index).map(|reg| regs[usize::from(reg)]);
     imported(ix, target)
@@ -226,15 +194,6 @@ fn copies(ix: &Index<'_>, target: usize, regs: &flow::Regs) -> bool {
         && matches!(held(2), Some(Val::Imm(_)))
 }
 
-/// The picker's render loads the search input's id, `gif-search`, and builds
-/// the bar from functions favorites mode's header calls too: callees of the
-/// render with exactly one other caller, itself called from the render or a
-/// callee of it. Older builds return the finished bar from one builder. 2498
-/// only styles the bar there and adds the input and icon after it through two
-/// `Div::child` copies (two or three calls each, where the builder makes
-/// more), so the last of those in the render returns the finished bar. Only
-/// calls before the first exit count, since arm64 copies tail-jump to `memcpy`
-/// and macOS puts unwind cleanup after that jump.
 fn search_bar(ix: &Index<'_>, render: &Func<'_>) -> Found<(usize, bool)> {
     let calls = render.calls();
     let found = calls
@@ -263,7 +222,6 @@ fn search_bar(ix: &Index<'_>, render: &Func<'_>) -> Found<(usize, bool)> {
             })
         })
         .collect::<std::collections::BTreeSet<_>>();
-    // macOS also shares the ids of the bar's items, which call nothing.
     let (children, builders): (Vec<_>, Vec<_>) = found
         .into_iter()
         .filter_map(|callee| Some((callee, hot_calls(&ix.function(callee)?))))
@@ -287,8 +245,6 @@ fn search_bar(ix: &Index<'_>, render: &Func<'_>) -> Found<(usize, bool)> {
             })
             .max()
     };
-    // Later builds also share the empty results view with favorites mode, and
-    // build it after the bar's steps.
     let first_child = children.iter().filter_map(|&child| in_render(child)).min();
     let before = builders
         .iter()
@@ -312,10 +268,6 @@ fn search_bar(ix: &Index<'_>, render: &Func<'_>) -> Found<(usize, bool)> {
         .map_or((builder, false), |(_, child)| (child, true)))
 }
 
-/// The calls `func` makes before its first return or tail jump, with arm64
-/// outlined stubs in place. Linux builds place the landing pads, which drop
-/// locals and resume unwinding, after it, and macOS ends in a jump to an
-/// outlined epilogue.
 fn hot_calls(func: &Func<'_>) -> usize {
     let steps = func.flat_steps();
     let end = steps
@@ -333,8 +285,6 @@ fn hot_calls(func: &Func<'_>) -> usize {
 }
 
 pub fn gif_picker(ix: &Index<'_>) -> Found<GifPicker> {
-    // Later builds load `gif-search` in a second function and prefix the
-    // literals of the back, play, hover and preview ids with it.
     let render = ix
         .literal(b"gif-search")
         .filter(|func| search_bar(ix, func).is_ok())
@@ -353,13 +303,6 @@ pub fn gif_picker(ix: &Index<'_>) -> Found<GifPicker> {
     })
 }
 
-/// `<ChatPaneView as PanePickers>::chat_send_gif_link`, which sends the link
-/// of the GIF the picker chose.
-///
-/// Its async block's span is entered by one function, called only by the
-/// entity update that runs it, called only by the send itself. On Windows
-/// arm64 100825 two unrelated loads resolve to the middle of the span's name,
-/// so the name is matched from its start.
 pub fn gif_send(ix: &Index<'_>) -> Found<usize> {
     let span = ix
         .literal(

@@ -1,5 +1,3 @@
-//! The chat bar's button row, where `raven.ui.addComposerButton` draws.
-
 use crate::{
     Found,
     index::{
@@ -10,27 +8,17 @@ use crate::{
     one,
 };
 
-/// The chat bar's button row render, the one function loading the gift
-/// button wrapper's `gift-button.wrap` element id.
-///
-/// It takes five arguments and returns its `AnyElement` through the return
-/// slot on every desktop.
 pub fn composer_buttons(ix: &Index<'_>) -> Found<usize> {
     ix.literal(b"gift-button.wrap")
         .one("composer buttons")
         .map(|func| func.start)
 }
 
-/// The emoji button's render when it is its own component, as from build
-/// 101321, with the bar's signature. `None` while `bar` names the emoji
-/// button's wrapper itself.
 pub fn composer_emoji(ix: &Index<'_>, bar: usize) -> Found<Option<usize>> {
     let wrappers = ix.literal(b"emoji-tooltip");
     if wrappers.iter().any(|func| func.start == bar) {
         return Ok(None);
     }
-    // Its tooltip key is pooled behind other text on macOS, so any load
-    // reaching the key counts, not only the closest literal start.
     let labels = ix.funcs(
         ix.text(b"CHAT_INPUT_BUTTON_INSERT_EMOJI")
             .into_iter()
@@ -43,24 +31,10 @@ pub fn composer_emoji(ix: &Index<'_>, bar: usize) -> Found<Option<usize>> {
         .map(|func| Some(func.start))
 }
 
-/// The branch that leaves the composer's Nitro gift button out, and the
-/// patch jumping there unconditionally.
-///
-/// After the `gift-button.wrap` id, the button's block stores `Some` (`1`) in
-/// an `Option` and jumps past the `None` store, a zero stored to the stack
-/// (build 2383 reloads a register between the store and the jump). The first
-/// branch to just before that store skips the button. On x86 it is a `jne
-/// rel32`, patched to `nop; jmp` with the same displacement, its two opcode
-/// bytes in one word so the rewrite is one atomic store.
 pub fn composer_gift(ix: &Index<'_>) -> Found<CodePatch> {
-    /// How many steps after the id the `Some` store comes.
     const BLOCK: usize = 128;
-    /// How far before the `None` store the skipped button may end.
     const SKIP: usize = 0x20;
-    /// How many steps after the `Some` store its jump may come, past the
-    /// register loads 101557 makes on Windows between them.
     const GAP: usize = 6;
-    // Windows build gb71ec80 pools the id without a NUL, so `literal` misses it.
     let ids = ix
         .text(b"gift-button.wrap")
         .into_iter()
@@ -115,8 +89,6 @@ pub fn composer_gift(ix: &Index<'_>) -> Found<CodePatch> {
     };
     let site = steps[first].at;
     if let Isa::X86_64 { .. } = ix.isa {
-        // From 101557 Linux tests three flags in a row, each skipping the button
-        // with its own `jne`, and any of them taken always skips it.
         let patchable = |at: usize| ix.image.read(at, 2) == Some(&[0x0F, 0x85][..]) && at % 8 != 7;
         let jne = steps[first..]
             .iter()
@@ -143,12 +115,7 @@ pub fn composer_gift(ix: &Index<'_>) -> Found<CodePatch> {
     CodePatch::at(ix, site, &jump.to_le_bytes())
 }
 
-/// The `None` store, a zero stored to the stack, that ends just before the
-/// `Some` branch's jump target `after`.
 fn none_store(ix: &Index<'_>, steps: &[Step], regs: &[Regs], after: usize) -> Found<usize> {
-    /// How many register loads may sit between the store and the jump's
-    /// target, where Windows 2.0.100825 reloads a register, 2.0.101321
-    /// zeroes one and 2.0.101557's macOS x64 also spills one.
     const RELOADS: usize = 3;
     let end = steps
         .iter()

@@ -1,6 +1,3 @@
-//! The chat pane's message commands (reply, edit), which the message menu's
-//! items and the row's hover buttons run.
-
 use std::collections::HashMap;
 
 use raven_hook::arm64::Insn;
@@ -11,34 +8,16 @@ use crate::{
     one,
 };
 
-/// The menu items' handlers for one command each, and the pane's type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PaneCommands {
-    /// `fn(pane: &WeakEntity<ChatPaneView>, app: &&mut App, message_id: &u64,
-    /// window: &mut Window)`, which upgrades the pane and runs the command
-    /// in its update.
     pub reply: usize,
     pub edit: usize,
-    /// `TypeId::of::<ChatPaneView>()`, which every pane handle carries.
     pub pane_type: [u8; 16],
 }
 
-/// `MessageCommand` numbers, as `chat/message_command.rs` matches them.
 const REPLY: u64 = 0;
 const EDIT: u64 = 1;
 
-/// `chat/message_command.rs` runs a command on the pane.
-///
-/// 100825 files that function under `chat.rs` and only its callees under
-/// `message_command.rs`. Its one caller is the runner, and the runner's
-/// busiest caller the shim every menu item's update callback calls with the
-/// command in `edx`:
-///
-/// ```text
-/// callback: ..; pcmpeqb xmm0, [pane TypeId]; ..; mov dl, command; call shim
-/// thunk:    jmp callback          (the callback's vtable `call_once`)
-/// handler:  ..; lea rax, [vtable]; ..; call update_entity
-/// ```
 pub fn pane_commands(ix: &Index<'_>) -> Found<PaneCommands> {
     let mut runner = ix
         .source("message_command.rs")
@@ -95,7 +74,6 @@ pub fn pane_commands(ix: &Index<'_>) -> Found<PaneCommands> {
         return Err("reply and edit check different pane types".to_owned());
     }
     let (reply, edit) = (handler(ix, &reply)?, handler(ix, &edit)?);
-    // The numbers are the enum's order, so the menu's own items confirm them.
     for (id, handler) in [(&b"reply"[..], reply), (b"edit", edit)] {
         if !menu_item_runs(ix, id, handler) {
             return Err(format!(
@@ -111,29 +89,12 @@ pub fn pane_commands(ix: &Index<'_>) -> Found<PaneCommands> {
     })
 }
 
-/// Whether some menu builds its item with id `id` around a click handler that
-/// calls `handler`.
-///
-/// The closure's vtable, whose `call` slot calls the handler, is loaded a few
-/// small calls below the item's constructor, and the builder names the item
-/// right after constructing it, by a literal or through the actions' id
-/// function:
-///
-/// ```text
-/// call item_ctor; ..; lea r8, ["reply"]; mov r9d, 5; call with_id
-/// call item_ctor; jmp tail; .. tail: mov edi, r13d; call action_id; ..
-/// ```
-///
-/// 2498 builds them in `MessageContextMenu` itself, 100825 in a helper it
-/// calls (Windows, macOS) or a closure over `MessageAction`s (Linux).
 fn menu_item_runs(ix: &Index<'_>, id: &[u8], handler: usize) -> bool {
     item_sites(ix, handler)
         .iter()
         .any(|(builder, at)| item_id(ix, builder, *at).as_deref() == Some(id))
 }
 
-/// The calls to the constructors of items whose click closure calls
-/// `handler`, as each builder's flat step index.
 fn item_sites<'ix>(ix: &'ix Index<'_>, handler: usize) -> Vec<(Func<'ix>, usize)> {
     const SLOTS: [usize; 3] = [0x18, 0x20, 0x28];
     const DEPTH: usize = 3;
@@ -182,11 +143,7 @@ fn item_sites<'ix>(ix: &'ix Index<'_>, handler: usize) -> Vec<(Func<'ix>, usize)
     sites
 }
 
-/// The id the item constructed at `builder`'s step `at` is named: from the
-/// first call after it that is handed a literal id or calls an id function
-/// with an action number, following jumps to a shared tail.
 fn item_id(ix: &Index<'_>, builder: &Func<'_>, at: usize) -> Option<Vec<u8>> {
-    /// Steps before the constructor that set the action number.
     const BEFORE: usize = 16;
     const AFTER: usize = 24;
     let (value, len) = (ix.isa.slot_arg(1)?, ix.isa.slot_arg(2)?);
@@ -283,9 +240,6 @@ fn jump_table(steps: &[Step]) -> Option<usize> {
     })
 }
 
-/// What `func`, an action's id function, returns for action `number`: the
-/// `&'static str` the case its jump table picks returns. x86 tables hold each
-/// case's offset from the table as an `i32`.
 fn action_id(ix: &Index<'_>, func: usize, number: usize) -> Option<Vec<u8>> {
     const CASES: usize = 256;
     const LONGEST: u64 = 64;
@@ -336,7 +290,6 @@ fn action_id(ix: &Index<'_>, func: usize, number: usize) -> Option<Vec<u8>> {
     }
     let ret = block.iter().position(|step| step.op == Op::Ret)?;
     let regs = crate::locate::regs_of(ix, &block[..=ret]);
-    // A `&str` comes back in the first two return registers.
     let (Val::Addr(text), Val::Imm(size @ 1..=LONGEST)) = (regs[ret][0], regs[ret][2]) else {
         return None;
     };
@@ -345,9 +298,6 @@ fn action_id(ix: &Index<'_>, func: usize, number: usize) -> Option<Vec<u8>> {
         .map(<[u8]>::to_vec)
 }
 
-/// Whether `func` calls `shim` with `command` in the second argument. A
-/// short arm64 shim is inlined into the flattened steps, which then reach
-/// its first instruction in place of the call.
 fn passes(ix: &Index<'_>, func: &Func<'_>, shim: usize, command: u64) -> bool {
     let Some(arg) = ix.isa.arg(1) else {
         return false;
@@ -409,7 +359,6 @@ fn passes(ix: &Index<'_>, func: &Func<'_>, shim: usize, command: u64) -> bool {
     })
 }
 
-/// The 16 bytes the callback compares the pane's type with.
 fn pane_type(ix: &Index<'_>, callback: &Func<'_>) -> Found<[u8; 16]> {
     if ix.isa == Isa::Aarch64 {
         return built_type(ix, callback);
@@ -431,8 +380,6 @@ fn pane_type(ix: &Index<'_>, callback: &Func<'_>) -> Found<[u8; 16]> {
         .ok_or_else(|| "pane type unreadable".to_owned())
 }
 
-/// The handler loading the closure vtable whose `call_mut` is `callback`
-/// (its `call_once` is a jump to it).
 fn handler(ix: &Index<'_>, callback: &Func<'_>) -> Found<usize> {
     const CALL_MUT: usize = 0x20;
     let vtables = ix
@@ -455,12 +402,7 @@ fn handler(ix: &Index<'_>, callback: &Func<'_>) -> Found<usize> {
         .map(|func| func.start)
 }
 
-/// The pane type an arm64 callback builds as two `movz` + three `movk`
-/// halves, in its own steps or, on 100825, in an outlined stub too long to
-/// inline into them. The compare doesn't order them, so the order is the one
-/// whose 16 bytes the image also keeps as data.
 fn built_type(ix: &Index<'_>, callback: &Func<'_>) -> Found<[u8; 16]> {
-    /// The longest stub looked into, 16 instructions.
     const STUB: usize = 0x40;
     let stubs = callback
         .calls()
@@ -488,7 +430,6 @@ fn built_type(ix: &Index<'_>, callback: &Func<'_>) -> Found<[u8; 16]> {
     one("pane type", &types)
 }
 
-/// The 64-bit values `steps` build with a `movz` and three `movk`s.
 fn moved_halves(steps: &[Step]) -> Vec<u64> {
     let mut regs = [(0u64, 0u8); 32];
     let mut halves = Vec::new();

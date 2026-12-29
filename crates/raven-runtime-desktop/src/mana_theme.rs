@@ -1,13 +1,3 @@
-//! Cross-platform `ManaTheme` semantic theming engine for Desktop Phoenix.
-//!
-//! Hooks `gpui::App::set_global::<ManaTheme>` on macOS, Windows, and Linux,
-//! self-tests Discord's `SemanticColors::get_mut` against a scratch table
-//! sized from the binary, snapshots Discord's unmodified `ManaTheme` with
-//! balanced `Arc` refcounts, mutates an 8-byte-aligned `SemanticColors` table
-//! from pre-resolved palettes into a fixed rotating ring of owned buffers, and
-//! installs it via tag 0 (static reference) so GPUI's `PartialEq` invalidates
-//! cached views with zero atomic refcount overhead or unbounded heap leaks.
-
 use std::{
     cell::Cell,
     collections::BTreeMap,
@@ -30,10 +20,6 @@ use raven_themes::{
 };
 use serde::Serialize;
 
-/// Number of rotating owned `SemanticColors` buffers kept alive for tag-0
-/// publication. Consecutive `set_global` calls always receive distinct
-/// pointers so GPUI's `PartialEq` invalidates cached views while total memory
-/// stays strictly bounded.
 const COLOR_RING_SLOTS: usize = 8;
 
 type SetGlobalFn = unsafe extern "C" fn(*mut c_void, *mut u8);
@@ -52,9 +38,6 @@ struct Hooks {
     size: usize,
     colors_size: usize,
     layout: ManaThemeLayout,
-    /// Harmless static placeholder installed into `BaseSnapshot`'s tag-0 slot
-    /// so snapshotting never allocates or leaks a color table on Discord theme
-    /// switches.
     dummy_colors: Box<[u64]>,
 }
 
@@ -64,20 +47,12 @@ impl Hooks {
     }
 }
 
-/// Published atomically right after `hook_entry` so an early detour can always
-/// forward `incoming` even before `HOOKS` is populated.
 static ORIG_SET_GLOBAL: AtomicUsize = AtomicUsize::new(0);
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
-/// `pool_set`'s trampoline, published like [`ORIG_SET_GLOBAL`].
 static ORIG_POOL_SET: AtomicUsize = AtomicUsize::new(0);
 static PENDING_APPLY: AtomicBool = AtomicBool::new(false);
-/// Lock-free active `--radius-scale` factor (`f32::NAN` bits = unset), synced
-/// from the resolved active mode's palette.
 static RADIUS_SCALE: AtomicU32 = AtomicU32::new(f32::NAN.to_bits());
 
-/// Lock-free cached `RavenPalette` RGBA words, refreshed once whenever
-/// `active_colors` changes so GPUI render passes never lock `STATE` or call
-/// `SemanticColors::get_mut`.
 static PALETTE_CACHE: [AtomicU32; 9] = {
     let d = RavenPalette::DEFAULT.to_rgba_words();
     [
@@ -97,7 +72,6 @@ thread_local! {
    static IN_DETOUR: Cell<bool> = const { Cell::new(false) };
 }
 
-/// RAII guard that restores `IN_DETOUR` even if an observer or drop unwinds.
 struct DetourGuard(bool);
 
 impl DetourGuard {
@@ -113,8 +87,6 @@ impl Drop for DetourGuard {
     }
 }
 
-/// 8-byte-aligned owned byte buffer for dynamically sized `ManaTheme` and
-/// `SemanticColors` copies.
 #[derive(Clone)]
 struct AlignedBuf {
     words: Vec<u64>,
@@ -132,7 +104,6 @@ impl AlignedBuf {
 
     fn from_bytes(bytes: &[u8]) -> Self {
         let mut words = vec![0u64; bytes.len().div_ceil(8)];
-        // SAFETY: `words` has at least `bytes.len()` writable bytes.
         unsafe {
             std::ptr::copy_nonoverlapping(
                 bytes.as_ptr(),
@@ -151,12 +122,10 @@ impl AlignedBuf {
     }
 
     const fn as_bytes(&self) -> &[u8] {
-        // SAFETY: `self.len <= self.words.len() * 8`.
         unsafe { std::slice::from_raw_parts(self.words.as_ptr().cast::<u8>(), self.len) }
     }
 
     const fn as_bytes_mut(&mut self) -> &mut [u8] {
-        // SAFETY: `self.len <= self.words.len() * 8`.
         unsafe { std::slice::from_raw_parts_mut(self.words.as_mut_ptr().cast::<u8>(), self.len) }
     }
 
@@ -165,17 +134,11 @@ impl AlignedBuf {
     }
 }
 
-/// Pre-resolved dark and light palettes so the UI-thread detours never parse
-/// CSS or expand `var()` chains under the state lock.
 #[derive(PartialEq)]
 struct CachedSpec {
     dark: ResolvedPalette,
     light: ResolvedPalette,
-    /// Whether the theme has a `@shader background` to show through its
-    /// surfaces.
     shader: bool,
-    /// Whether its colors or element rules read its `@param`s, so picking one
-    /// resolves them again.
     params: bool,
     elements: Arc<Elements>,
 }
@@ -203,19 +166,10 @@ impl CachedSpec {
 }
 
 struct BaseSnapshot {
-    /// Unmodified `ManaTheme` bytes with `colors_ref` pointed at
-    /// `dummy_colors`, `pre_filter` preserved intact (with its `Arc` refcount
-    /// balanced), and `gradient_tag` cleared to `gradient_none`.
     raw: AlignedBuf,
-    /// Unmodified `SemanticColors` table.
     colors: AlignedBuf,
-    /// Detected dark/light mode of Discord's base theme.
     base_mode: ThemeMode,
-    /// Discord's original `Option<GradientTheme>` discriminant byte so clearing
-    /// a Raven theme restores Nitro gradients cleanly.
     orig_gradient_tag: u8,
-    /// Discord's original static (`tag == 0`) `SemanticColors` pointer when the
-    /// base theme was static, restored on clear so Discord's own pointer is back.
     orig_static_colors_ptr: Option<usize>,
 }
 
@@ -223,30 +177,15 @@ struct ThemeState {
     home: Option<PathBuf>,
     config: ThemeConfig,
     active_spec: Option<CachedSpec>,
-    /// Monotonic commit counter advanced under `STATE` on every theme/watch
-    /// mutation so stale reloads or overlapping applies cannot win out of order.
     generation: u64,
-    /// Whether an ephemeral JS override (`setCss`) is
-    /// currently displayed on screen instead of the persisted `themes.json`
-    /// stack.
     ephemeral_active: bool,
     base: Option<BaseSnapshot>,
-    /// Whether the currently installed `ManaTheme` global is a Raven-patched
-    /// copy (so a no-op clear does not overwrite an unmodified Nitro gradient).
     patched_installed: bool,
-    /// Most recently installed `SemanticColors` bytes (themed or base), for
-    /// live token inspection and Raven UI chrome.
     active_colors: Option<AlignedBuf>,
     active_mode: ThemeMode,
-    /// Fixed rotating ring of 8-byte-aligned owned `SemanticColors` buffers
-    /// handed to Discord via tag 0. Slots are allocated once and never move.
     color_ring: Vec<Box<[u64]>>,
     ring_next: usize,
-    /// Last `--radius-scale` bit pattern flushed on the UI thread, so
-    /// radius-only edits still trigger a GPUI window refresh.
     flushed_radius_bits: u32,
-    /// Element rules went into effect outside the theme flush, which still has
-    /// to repaint for them.
     repaint: bool,
 }
 
@@ -271,12 +210,8 @@ impl Default for ThemeState {
 }
 
 static STATE: LazyLock<Mutex<ThemeState>> = LazyLock::new(Mutex::default);
-/// Taken while `themes.json` is written, so writes go one at a time.
 static WRITING: Mutex<()> = Mutex::new(());
 
-/// Writes `themes.json` with the config `STATE` keeps now. Each write takes
-/// its snapshot in its own turn, so whichever ends last holds every change
-/// made before it, however the writers' threads were ordered.
 fn persist() -> Result<(), String> {
     let _turn = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let (path, config) = {
@@ -289,7 +224,6 @@ fn persist() -> Result<(), String> {
     save_config(&path, &config).map_err(|err| format!("saving themes.json: {err}"))
 }
 
-/// Typed JSON payload returned by `/themes/tokens`.
 #[derive(Serialize)]
 pub struct DebugTokens {
     pub supported: bool,
@@ -298,13 +232,9 @@ pub struct DebugTokens {
     pub tokens: BTreeMap<String, String>,
 }
 
-/// Bounds- and alignment-checks every pointer returned by Discord's `get_mut`
-/// against `table` before any caller may read or write through it.
 fn lookup_token_mut(get_mut: GetMutFn, table: &mut AlignedBuf, name: &str) -> Option<*mut u32> {
     let len = table.len();
     let base = table.as_mut_ptr() as usize;
-    // SAFETY: `table` is an 8-byte-aligned `SemanticColors` buffer sized from
-    // the binary and `get_mut` was self-tested during `install()`.
     let ptr = unsafe { get_mut(table.as_mut_ptr(), name.as_ptr(), name.len()) };
     let addr = ptr as usize;
     let offset = addr.checked_sub(base)?;
@@ -315,10 +245,6 @@ fn lookup_token_mut(get_mut: GetMutFn, table: &mut AlignedBuf, name: &str) -> Op
     }
 }
 
-/// Self-tests the located `get_mut` against a sentinel scratch table before
-/// installing any hook: a known token must return a 4-aligned pointer inside
-/// the decoded `colors_size` table, an unknown token must return null, and a
-/// sentinel write must touch only that 4-byte slot.
 fn validate_get_mut(get_mut: GetMutFn, colors_size: usize) -> bool {
     const FILL: u8 = 0x5a;
     const SENTINEL: u32 = 0xdead_beef;
@@ -330,9 +256,7 @@ fn validate_get_mut(get_mut: GetMutFn, colors_size: usize) -> bool {
     if lookup_token_mut(get_mut, &mut table, "__raven_nonexistent_token__").is_some() {
         return false;
     }
-    // SAFETY: `lookup_token_mut` verified `slot` is 4-aligned and inside `table`.
     unsafe { slot.write(SENTINEL) };
-    // SAFETY: same verified slot.
     if unsafe { slot.read() } != SENTINEL {
         return false;
     }
@@ -353,8 +277,6 @@ const fn layout_within_bounds(size: usize, colors_size: usize, layout: ManaTheme
         && layout.gradient_tag < size
 }
 
-/// Locates, self-tests, and hooks `App::set_global::<ManaTheme>` during
-/// `prepare()`.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     let found = match crate::located::MANA_THEME.get(ix) {
         Ok(found) => found,
@@ -373,8 +295,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
         );
         return;
     }
-    // SAFETY: `mana_theme` verified `sync_pool`, `sync_theme`, `drop_in_place`,
-    // and `get_mut` are code entrypoints; `validate_get_mut` verifies `get_mut`'s ABI.
     let (sync_pool, sync_theme, drop_in_place, get_mut): (
         SyncPoolFn,
         SyncThemeFn,
@@ -399,8 +319,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
         );
         return;
     }
-    // SAFETY: runs during `prepare` before Discord's threads reach `set_global`,
-    // and `set_global_detour` matches `App::set_global::<ManaTheme>`.
     let trampoline = match unsafe {
         image.hook_entry(found.set_global, set_global_detour as *const () as usize)
     } {
@@ -411,7 +329,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
         }
     };
     ORIG_SET_GLOBAL.store(trampoline, Ordering::Release);
-    // SAFETY: `trampoline` runs `set_global`'s displaced instructions.
     let orig_set_global = unsafe { std::mem::transmute::<usize, SetGlobalFn>(trampoline) };
     let dummy_colors = vec![0u64; found.colors_size.div_ceil(8)].into_boxed_slice();
     let _ = HOOKS.set(Hooks {
@@ -426,8 +343,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
         dummy_colors,
     });
     match found.pool_set {
-        // SAFETY: runs during `prepare` like the `set_global` hook, and
-        // `pool_set_detour` matches `pool_set`'s signature.
         Some(pool_set) => {
             match unsafe { image.hook_entry(pool_set, pool_set_detour as *const () as usize) } {
                 Ok(trampoline) => ORIG_POOL_SET.store(trampoline, Ordering::Release),
@@ -450,19 +365,13 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     );
 }
 
-/// Whether the cross-platform `ManaTheme` semantic engine is active and has at
-/// least one live UI-thread drain site.
 #[must_use]
 pub fn is_supported() -> bool {
     HOOKS.get().is_some() && (crate::modal::hooked() || crate::settings::hooked())
 }
 
-/// Whether `themes.json` shows. [`crate::looks`] turns it off while no theme
-/// plugin is on, so a saved theme never stays with no switch to take it off.
 static SAVED_SHOWN: AtomicBool = AtomicBool::new(true);
 
-/// Lets `themes.json` show or keeps it off, leaving the file as it is.
-/// Returns whether that changed; [`restore_persisted`] then applies it.
 pub fn show_saved(shown: bool) -> bool {
     SAVED_SHOWN.swap(shown, Ordering::AcqRel) != shown
 }
@@ -476,8 +385,6 @@ static WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
 static WATCH_STATE: LazyLock<(Mutex<WatchSlot>, Condvar)> =
     LazyLock::new(|| (Mutex::new(WatchSlot::default()), Condvar::new()));
 
-/// Lightweight metadata stamp (`mtime` + byte length) used by the watcher so
-/// idle polling does zero file reads or hashing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct FileStamp {
     modified: SystemTime,
@@ -486,8 +393,6 @@ struct FileStamp {
 
 #[derive(Default)]
 struct WatchSlot {
-    /// Highest commit generation published to the watcher slot so an older
-    /// overlapping commit can never overwrite a newer watch or clear.
     generation: u64,
     watched: Option<WatchedTheme>,
 }
@@ -498,16 +403,10 @@ struct WatchedTheme {
     file: String,
     persisted: bool,
     generation: u64,
-    /// Metadata stamp of the contained file that was last applied.
     stamp: Option<FileStamp>,
-    /// A changed stamp seen on the previous poll, applied once the next poll
-    /// sees it unchanged.
     pending: Option<FileStamp>,
 }
 
-/// Reads metadata for a theme file strictly contained within `themes_dir`
-/// (rejecting traversal and symlinks escaping `themes_dir`) without reading
-/// file contents.
 fn file_stamp(themes_dir: &Path, file: &str) -> Option<FileStamp> {
     if !valid_theme_file(file) {
         return None;
@@ -524,10 +423,6 @@ fn file_stamp(themes_dir: &Path, file: &str) -> Option<FileStamp> {
     })
 }
 
-/// Reads and parses a contained theme file, capturing its metadata stamp
-/// before the read so an edit landing during the read is never missed.
-/// Rejects an empty file so a save that truncates first never wipes the
-/// active theme.
 fn read_theme_file_stamped(
     themes_dir: &Path,
     file: &str,
@@ -550,8 +445,6 @@ fn commit_generation(state: &mut ThemeState) -> u64 {
     state.generation
 }
 
-/// Publishes a watch update for `gen_id`, refusing any stale commit older than
-/// the slot's current generation.
 fn publish_watch(gen_id: u64, next: Option<WatchedTheme>) {
     let (lock, cvar) = &*WATCH_STATE;
     let mut slot = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -582,9 +475,6 @@ impl Drop for WatcherExitGuard {
     }
 }
 
-/// Runs one metadata check for `watched`. A changed file applies only once
-/// its `mtime` and length held for a whole poll interval, so a save still
-/// being written is never read.
 fn poll_watched_once(watched: &WatchedTheme) {
     let current = file_stamp(&watched.themes_dir, &watched.file);
     if current.is_none() || current == watched.stamp {
@@ -692,8 +582,6 @@ fn make_watch(
     })
 }
 
-/// Loads `<home>/themes.json` and the active theme file on boot so themes
-/// apply on frame 1 when Discord initializes `ManaTheme`.
 pub fn load_persisted(home: &Path) {
     let config_path = home.join("themes.json");
     let themes_dir = home.join("themes");
@@ -738,8 +626,6 @@ pub fn load_persisted(home: &Path) {
     }
 }
 
-/// Applies raw `.theme.css` text live without changing persisted `themes.json`
-/// (used by `raven.themes.setCss`).
 pub fn set_css(css: &str) -> bool {
     let cached = CachedSpec::from_spec(&ThemeSpec::parse_css(css));
     let active = cached.is_some();
@@ -756,13 +642,9 @@ pub fn set_css(css: &str) -> bool {
     active
 }
 
-/// Applies a theme file from `themes_dir` and saves it as the active theme in
-/// `themes.json`, so [`load_persisted`] brings it back at startup (used by JS
-/// `raven.themes.apply`).
 pub fn apply_file(themes_dir: &Path, file: &str) -> Result<bool, String> {
     let (parsed, stamp) = read_theme_file_stamped(themes_dir, file)?;
     let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-    // A pick can turn a token a default leaves out on, as startup sees it.
     let parsed = parsed.with_picked(state.config.picked(file));
     if !parsed.is_active() {
         for problem in &parsed.elements().problems {
@@ -789,8 +671,6 @@ pub fn apply_file(themes_dir: &Path, file: &str) -> Result<bool, String> {
     Ok(true)
 }
 
-/// Drops the saved active theme from `themes.json`, keeping quick CSS, so a
-/// theme a plugin replaced or cleared stays off at the next startup.
 pub fn forget_saved() {
     let had = STATE
         .lock()
@@ -804,8 +684,6 @@ pub fn forget_saved() {
     }
 }
 
-/// Drops a plugin's ephemeral override and restores whatever `themes.json` has
-/// active (or Discord's unmodified palette if none, or while it can't show).
 pub fn restore_persisted() {
     let (home, cfg) = {
         let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -822,8 +700,6 @@ pub fn restore_persisted() {
         .and_then(|s| CachedSpec::from_spec(&s));
     let (gen_id, saved) = {
         let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-        // Turned off while the file was read, maybe by a restore that already
-        // committed, so this one must not show it either.
         let (cached, saved) = if saved_shown() {
             (cached, saved)
         } else {
@@ -844,11 +720,6 @@ pub fn restore_persisted() {
     request_apply();
 }
 
-/// Updates persisted `quick_css` in `themes.json` and re-applies it layered on
-/// top of any active persisted theme. Leaves an active ephemeral JS override
-/// untouched on screen while still persisting `quick_css`.
-///
-/// While `themes.json` can't show, it only saves it.
 pub fn set_quick_css(css: &str) -> Result<(), String> {
     for _ in 0..3 {
         let (home, mut cfg) = {
@@ -867,7 +738,6 @@ pub fn set_quick_css(css: &str) -> Result<(), String> {
         let cached = load_active_spec(&themes_dir, &cfg).and_then(|s| CachedSpec::from_spec(&s));
 
         let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-        // New picks for the active theme would be lost under this resolution.
         let picks_moved = cfg
             .active
             .as_deref()
@@ -906,7 +776,6 @@ pub fn set_quick_css(css: &str) -> Result<(), String> {
     Err("concurrent theme switch while saving quick CSS".to_owned())
 }
 
-/// Returns the currently persisted `quick_css` string from `themes.json`.
 #[must_use]
 pub fn quick_css() -> String {
     STATE
@@ -917,7 +786,6 @@ pub fn quick_css() -> String {
         .clone()
 }
 
-/// What `themes.json` keeps picked for `file`'s `@param`s.
 #[must_use]
 pub fn theme_settings(file: &str) -> Picked {
     STATE
@@ -927,12 +795,6 @@ pub fn theme_settings(file: &str) -> Picked {
         .picked(file)
 }
 
-/// Saves `picked` for `file`'s `@param`s in `themes.json`, where a
-/// background shader reads them, or forgets them when it's empty.
-///
-/// When `file` is the theme showing and its colors read them, it shows them
-/// now. Fails when that theme can't be read, though `themes.json` still
-/// keeps the picks and its colors stay as they were.
 pub fn set_theme_settings(file: &str, picked: Picked) -> Result<(), String> {
     let recolor = {
         let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
@@ -944,8 +806,6 @@ pub fn set_theme_settings(file: &str, picked: Picked) -> Result<(), String> {
         } else {
             state.config.settings.insert(file.to_owned(), picked);
         }
-        // No colors resolved can mean an earlier pick turned them all off,
-        // which this one may turn back on.
         !state.ephemeral_active
             && state.config.active.as_deref() == Some(file)
             && state.active_spec.as_ref().is_none_or(|spec| spec.params)
@@ -959,10 +819,6 @@ pub fn set_theme_settings(file: &str, picked: Picked) -> Result<(), String> {
     shown
 }
 
-/// Resolves the active theme again with the settings and quick CSS `STATE`
-/// holds, again when either changes meanwhile, unless another theme came,
-/// a plugin's colors show, or saved themes stopped showing. A theme that
-/// can't be read leaves the colors showing as they are.
 fn show_settings() -> Result<(), String> {
     for _ in 0..3 {
         let (home, cfg) = {
@@ -1009,11 +865,6 @@ fn show_settings() -> Result<(), String> {
     Ok(())
 }
 
-/// Immediately reloads the currently watched theme file from disk.
-///
-/// Used by `POST /themes/reload` and `raven.themes.reload()`. Returns
-/// `Ok(None)` without disturbing an inline `setCss` override when no file is
-/// watched, or `Ok(Some(active))` when a watched file was reloaded.
 pub fn reload_active() -> Result<Option<bool>, String> {
     let watched = WATCH_STATE
         .0
@@ -1044,8 +895,6 @@ fn sync_radius_scale(scale: Option<f32>) -> u32 {
     bits
 }
 
-/// Publishes what hooks read without the state lock: the radius scale and the
-/// element rules.
 fn publish_for_state(state: &ThemeState, cached: Option<&CachedSpec>) {
     let base_mode = state
         .base
@@ -1061,15 +910,12 @@ fn publish_for_state(state: &ThemeState, cached: Option<&CachedSpec>) {
     crate::elements::apply(cached.map(|c| &c.elements), source, state.home.as_deref());
 }
 
-/// Lock-free active `--radius-scale` multiplier, or `None` when unset.
 #[must_use]
 pub fn radius_scale() -> Option<f32> {
     let val = f32::from_bits(RADIUS_SCALE.load(Ordering::Relaxed));
     val.is_finite().then_some(val)
 }
 
-/// Live semantic colors for Raven's own GPUI chrome (settings cards,
-/// dividers, modals, code blocks, and notification banners).
 #[derive(Clone, Copy, Debug)]
 pub struct RavenPalette {
     pub bg_surface: Color,
@@ -1080,7 +926,6 @@ pub struct RavenPalette {
     pub accent: Color,
     pub danger: Color,
     pub positive: Color,
-    /// Discord's own interactive icons, like the chat bar's.
     pub icon: Color,
 }
 
@@ -1118,22 +963,17 @@ impl Default for RavenPalette {
     }
 }
 
-/// Converts a `raven_themes::Color` to GPUI's `[h, s, l, a]` tuple, with an
-/// optional alpha override.
 #[must_use]
 pub fn color_to_hsla(color: Color, alpha: Option<f32>) -> [f32; 4] {
     let hsla = color.to_hsla();
     [hsla.h, hsla.s, hsla.l, alpha.unwrap_or(hsla.a)]
 }
 
-/// Packs a `raven_themes::Color` as `0xAARRGGBB`.
 #[must_use]
 pub const fn color_to_argb(color: Color) -> u32 {
     ((color.a as u32) << 24) | ((color.r as u32) << 16) | ((color.g as u32) << 8) | (color.b as u32)
 }
 
-/// Lock-free read of Raven's cached live UI palette (zero mutex or `get_mut`
-/// work on the render thread).
 #[must_use]
 pub fn raven_palette() -> RavenPalette {
     RavenPalette {
@@ -1161,7 +1001,6 @@ fn refresh_palette_cache(hooks: &Hooks, colors: &AlignedBuf) {
     let mut pick = |names: &[&str], default: Color| -> Color {
         for name in names {
             if let Some(ptr) = lookup_token_mut(hooks.get_mut, &mut table, name) {
-                // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned inside `table`.
                 return Color::from_rgba_u32(unsafe { ptr.read() });
             }
         }
@@ -1195,7 +1034,6 @@ fn refresh_palette_cache(hooks: &Hooks, colors: &AlignedBuf) {
     });
 }
 
-/// Currently persisted active theme filename from `themes.json`, if any.
 #[must_use]
 pub fn active_file() -> Option<String> {
     STATE
@@ -1206,8 +1044,6 @@ pub fn active_file() -> Option<String> {
         .clone()
 }
 
-/// Reads a single live semantic token color by its Mana name (e.g.
-/// `"background-base-low"`).
 #[must_use]
 pub fn read_token(name: &str) -> Option<Color> {
     let hooks = HOOKS.get()?;
@@ -1217,11 +1053,9 @@ pub fn read_token(name: &str) -> Option<Color> {
         .active_colors
         .clone()?;
     let ptr = lookup_token_mut(hooks.get_mut, &mut table, name)?;
-    // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
     Some(Color::from_rgba_u32(unsafe { ptr.read() }))
 }
 
-/// Snapshot of live theme status and key resolved tokens for `/themes/tokens`.
 #[must_use]
 pub fn debug_tokens(requested: Option<&[String]>) -> DebugTokens {
     const DEFAULT_TOKENS: &[&str] = &[
@@ -1284,7 +1118,6 @@ pub(crate) fn request_apply() {
     crate::backdrop::check_soon();
 }
 
-/// Whether the theme showing has a `@shader background`.
 pub fn background_shader() -> bool {
     STATE
         .lock()
@@ -1294,8 +1127,6 @@ pub fn background_shader() -> bool {
         .is_some_and(|spec| spec.shader)
 }
 
-/// Applies the theme showing again when it has a background shader, after
-/// whether one draws changed.
 pub fn backdrop_changed() {
     if background_shader() && HOOKS.get().is_some() {
         PENDING_APPLY.store(true, Ordering::Release);
@@ -1303,12 +1134,6 @@ pub fn backdrop_changed() {
     }
 }
 
-/// Drains any pending off-thread theme change on the GPUI UI thread with live
-/// `&mut App` (`app`). Called from `overlay_render_detour` and `section_detour`.
-///
-/// # Safety
-///
-/// `app` must be null or a valid live `&mut gpui::App` pointer on the UI thread.
 pub unsafe fn flush_pending(app: *mut c_void) {
     if app.is_null() || !PENDING_APPLY.load(Ordering::Acquire) {
         return;
@@ -1340,9 +1165,6 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
         let radius_bits = sync_radius_scale(radius);
         let elements = crate::elements::flush(mode);
         let repaint = radius_bits != state.flushed_radius_bits || elements || state.repaint;
-        // Avoid replacing an unmodified theme on a no-op clear or a theme whose
-        // custom variables matched zero Mana tokens and changed neither radius
-        // nor element rules.
         if hits == 0 && !state.patched_installed && !repaint {
             refresh_palette_cache(hooks, &colors);
             state.flushed_radius_bits = radius_bits;
@@ -1352,11 +1174,6 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
         }
         let base_raw = base.raw.clone();
         if repaint {
-            // A redraw request does not show new radii or element rules, which
-            // cached views keep from their last layout. `force_redraw` and GPUI's
-            // `App::refresh_windows` both repaint nothing until some primitive
-            // changes. A table one bit off in every color repaints this frame
-            // like a color edit, and the next flush installs the real one.
             let mut nudged = colors;
             for word in &mut nudged.words {
                 *word ^= 0x0000_0001_0000_0001;
@@ -1394,40 +1211,26 @@ fn flush_pending_inner(hooks: &Hooks, app: *mut c_void) {
     install_theme(hooks, app, built);
 }
 
-/// Installs `theme` as the `ManaTheme` global on the UI thread's `app`.
 fn install_theme(hooks: &Hooks, app: *mut c_void, mut theme: AlignedBuf) {
     let _guard = DetourGuard::enter();
-    // SAFETY: `app` is a live `&mut gpui::App` on the UI thread, and `theme` is
-    // a valid owned `ManaTheme` whose `Arc` refcounts were balanced by
-    // `clone_base_raw`.
     unsafe { (hooks.orig_set_global)(app, theme.as_mut_ptr()) };
-    // Discord switches themes with `set_global`, `sync_theme`, then
-    // `sync_pool`. When `sync_pool` returns false Discord redraws every window,
-    // which `force_redraw` does here either way.
-    // SAFETY: `app` is a live `&mut gpui::App` on the UI thread.
     unsafe { (hooks.sync_theme)(app) };
-    // SAFETY: `app` is a live `&mut gpui::App` on the UI thread; null `arg0`
-    // means no per-window override (matching every Discord caller).
     unsafe { (hooks.sync_pool)(std::ptr::null(), app) };
     crate::modal::force_redraw();
 }
 
 unsafe extern "C" fn set_global_detour(app: *mut c_void, incoming: *mut u8) {
     let Some(hooks) = HOOKS.get() else {
-        // Wait briefly if another thread entered the hook in the tiny window
-        // between `hook_entry` writing the jump and storing the trampoline.
         let mut orig = ORIG_SET_GLOBAL.load(Ordering::Acquire);
         while orig == 0 {
             std::thread::yield_now();
             orig = ORIG_SET_GLOBAL.load(Ordering::Acquire);
         }
-        // SAFETY: `orig` is the published trampoline for `set_global`.
         let orig_fn: SetGlobalFn = unsafe { std::mem::transmute::<usize, SetGlobalFn>(orig) };
         unsafe { orig_fn(app, incoming) };
         return;
     };
     if incoming.is_null() || IN_DETOUR.with(Cell::get) {
-        // SAFETY: forwarding untouched arguments to original `set_global`.
         unsafe { (hooks.orig_set_global)(app, incoming) };
         return;
     }
@@ -1440,15 +1243,11 @@ unsafe extern "C" fn set_global_detour(app: *mut c_void, incoming: *mut u8) {
         log::error!("mana theme: panic inside set_global_detour");
         if !consumed {
             let _guard = DetourGuard::enter();
-            // SAFETY: `incoming` was neither dropped nor forwarded yet.
             unsafe { (hooks.orig_set_global)(app, incoming) };
         }
     }
 }
 
-/// Discord's theme setters store a window's own `ManaTheme` here instead of
-/// installing it with `set_global` while that window draws, and the window
-/// then draws with it, so it gets the Raven theme too.
 unsafe extern "C" fn pool_set_detour(index: usize, theme: *mut u8, app: *mut c_void) {
     let mut orig = ORIG_POOL_SET.load(Ordering::Acquire);
     while orig == 0 {
@@ -1465,15 +1264,10 @@ unsafe extern "C" fn pool_set_detour(index: usize, theme: *mut u8, app: *mut c_v
     {
         log::error!("mana theme: panic inside pool_set_detour");
     }
-    // SAFETY: `orig` is `pool_set`'s trampoline, given Discord's arguments with
-    // `theme` still an owned `ManaTheme`.
     unsafe { std::mem::transmute::<usize, PoolSetFn>(orig)(index, theme, app) };
 }
 
-/// Replaces the `ManaTheme` at `theme` with a copy carrying the active Raven
-/// colors, the way [`handle_set_global`] does for the global.
 fn patch_window_theme(hooks: &Hooks, theme: *mut u8) {
-    // SAFETY: `pool_set` takes an owned `hooks.size`-byte `ManaTheme` by pointer.
     let incoming = unsafe { std::slice::from_raw_parts(theme, hooks.size) };
     let Some(colors) = valid_theme_ref(hooks, incoming)
         .then(|| read_semantic_colors(hooks, incoming))
@@ -1482,8 +1276,6 @@ fn patch_window_theme(hooks: &Hooks, theme: *mut u8) {
         return;
     };
     let mut state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
-    // A window's theme cloned from one patched here or by `set_global` holds
-    // Raven's colors, so Discord's own come from the global's snapshot.
     let (base, base_mode) = match &state.base {
         Some(base) if is_own_color_ptr(hooks, &state, incoming) => {
             (base.colors.clone(), base.base_mode)
@@ -1495,9 +1287,6 @@ fn patch_window_theme(hooks: &Hooks, theme: *mut u8) {
     };
     let (table, mode, hits, _) =
         build_active_colors(hooks, &base, base_mode, state.active_spec.as_ref());
-    // Discord can set a mode here that the global does not have. The window
-    // draws in it until a flush copies the global over every window's theme, so
-    // the repaint waits for one and does not ask for it.
     state.repaint |= crate::elements::flush(mode);
     if hits == 0 {
         return;
@@ -1505,15 +1294,10 @@ fn patch_window_theme(hooks: &Hooks, theme: *mut u8) {
     let mut snapshot = snapshot_base_raw(hooks, incoming);
     let patched = make_patched_theme(hooks, &mut state, &snapshot, &table);
     drop(state);
-    // SAFETY: `snapshot` owns the `ThemeRef` and `pre_filter` counts
-    // `snapshot_base_raw` added, and `theme` is Discord's owned theme, whose
-    // fields `patched` no longer shares once its own counts were taken.
     unsafe {
         (hooks.drop_in_place)(snapshot.as_mut_ptr());
         (hooks.drop_in_place)(theme);
     }
-    // SAFETY: `theme` has `hooks.size` writable bytes, now dropped, and
-    // `patched` is an owned `ManaTheme` of that size moved into it.
     unsafe { std::ptr::copy_nonoverlapping(patched.as_bytes().as_ptr(), theme, hooks.size) };
 }
 
@@ -1526,10 +1310,6 @@ fn valid_theme_ref(hooks: &Hooks, incoming: &[u8]) -> bool {
     }
 }
 
-/// Returns whether `incoming`'s `colors_ref` points to one of Raven's own
-/// published `color_ring` slots (or `dummy_colors`), which happens when
-/// Discord clones the currently installed `ManaTheme` to update a non-color
-/// field and passes it back through `set_global`.
 fn is_own_color_ptr(hooks: &Hooks, state: &ThemeState, incoming: &[u8]) -> bool {
     let tag = read_u64(incoming, hooks.layout.colors_ref);
     if tag != 0 {
@@ -1548,7 +1328,6 @@ fn is_own_color_ptr(hooks: &Hooks, state: &ThemeState, incoming: &[u8]) -> bool 
     reason = "one set_global, decoded to installed"
 )]
 fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consumed: &mut bool) {
-    // SAFETY: `incoming` points to a live `hooks.size`-byte `ManaTheme`.
     let incoming_slice = unsafe { std::slice::from_raw_parts(incoming, hooks.size) };
     let decoded = valid_theme_ref(hooks, incoming_slice)
         .then(|| read_semantic_colors(hooks, incoming_slice))
@@ -1564,12 +1343,10 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
             state.base.take()
         };
         if let Some(mut old) = old_base {
-            // SAFETY: `old.raw` is an owned snapshot with balanced refcounts.
             unsafe { (hooks.drop_in_place)(old.raw.as_mut_ptr()) };
         }
         *consumed = true;
         let _guard = DetourGuard::enter();
-        // SAFETY: unknown `ThemeRef` or `SemanticColorsRef` tag; pass through.
         unsafe { (hooks.orig_set_global)(app, incoming) };
         return;
     };
@@ -1588,9 +1365,6 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
         let switched = !own_ptr && running;
         let mut snapshot_raw = snapshot_raw;
         let old = if own_ptr && state.base.is_some() {
-            // Preserve Discord's unmodified base colors and saved `pre_filter`
-            // when Discord re-submits a clone of our already-patched `ManaTheme`,
-            // refreshing only the remaining non-color fields in `raw`.
             let prev = state.base.as_mut().expect("checked is_some");
             let pf = hooks.layout.pre_filter;
             if read_u64(snapshot_raw.as_bytes(), pf) == u64::MAX {
@@ -1642,31 +1416,22 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
         state.active_mode = if hits > 0 { mode } else { base_mode };
         state.patched_installed = hits > 0;
         PENDING_APPLY.store(false, Ordering::Release);
-        // When Discord switches themes while running, as READY's settings sync
-        // does on a build's first start, the table installed here leaves
-        // Discord's colors on screen until a flush installs it again.
         let again = state.repaint || switched && patched.is_some();
         drop(state);
         (old, patched, again)
     };
 
     if let Some(mut old_raw) = old_base {
-        // SAFETY: `old_raw` is an owned snapshot with balanced refcounts.
         unsafe { (hooks.drop_in_place)(old_raw.as_mut_ptr()) };
     }
 
     *consumed = true;
     if let Some(mut patched) = patched {
-        // Drop Discord's original `incoming` via its own destructor (cleanly
-        // freeing its `pre_filter` and `SemanticColorsRef`).
-        // SAFETY: `incoming` was owned by this call and is not forwarded.
         unsafe { (hooks.drop_in_place)(incoming) };
         let _guard = DetourGuard::enter();
-        // SAFETY: `patched` is a valid owned `ManaTheme`.
         unsafe { (hooks.orig_set_global)(app, patched.as_mut_ptr()) };
     } else {
         let _guard = DetourGuard::enter();
-        // SAFETY: forwarding Discord's unmodified `incoming`.
         unsafe { (hooks.orig_set_global)(app, incoming) };
     }
     if again {
@@ -1674,7 +1439,6 @@ fn handle_set_global(hooks: &Hooks, app: *mut c_void, incoming: *mut u8, consume
     }
 }
 
-/// Copies the `SemanticColors` table out of `incoming`'s `SemanticColorsRef`.
 fn read_semantic_colors(hooks: &Hooks, incoming: &[u8]) -> Option<AlignedBuf> {
     let tag = read_u64(incoming, hooks.layout.colors_ref);
     let ptr = read_usize(incoming, hooks.layout.colors_ref + 8);
@@ -1688,20 +1452,16 @@ fn read_semantic_colors(hooks: &Hooks, incoming: &[u8]) -> Option<AlignedBuf> {
         _ => return None,
     };
     let mut out = AlignedBuf::filled(hooks.colors_size, 0);
-    // SAFETY: `data_ptr` points to Discord's live `SemanticColors` table.
     unsafe {
         std::ptr::copy_nonoverlapping(data_ptr as *const u8, out.as_mut_ptr(), hooks.colors_size);
     }
     Some(out)
 }
 
-/// Detects whether Discord's base `SemanticColors` table is dark or light by
-/// comparing `background-base-low` and `text-default` WCAG luminance.
 fn detect_mode(hooks: &Hooks, base_colors: &AlignedBuf) -> ThemeMode {
     let mut scratch = base_colors.clone();
     let read_lum = |table: &mut AlignedBuf, name: &str| -> Option<f32> {
         let ptr = lookup_token_mut(hooks.get_mut, table, name)?;
-        // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
         Some(Color::from_rgba_u32(unsafe { ptr.read() }).relative_luminance())
     };
     let Some(bg_lum) = read_lum(&mut scratch, "background-base-low") else {
@@ -1716,10 +1476,6 @@ fn detect_mode(hooks: &Hooks, base_colors: &AlignedBuf) -> ThemeMode {
     }
 }
 
-/// Builds a self-contained `BaseSnapshot` byte buffer from `incoming`:
-/// increments `ThemeRef` and `pre_filter` `Arc` strong counts when present,
-/// points `colors_ref` at `dummy_colors`, and clears `gradient_tag` to
-/// `gradient_none`. `pre_filter` is kept intact so clearing a theme restores it.
 fn snapshot_base_raw(hooks: &Hooks, incoming: &[u8]) -> AlignedBuf {
     let mut raw = AlignedBuf::from_bytes(incoming);
     bump_theme_ref_arc(hooks, raw.as_bytes());
@@ -1733,8 +1489,6 @@ fn snapshot_base_raw(hooks: &Hooks, incoming: &[u8]) -> AlignedBuf {
     raw
 }
 
-/// Clones a `BaseSnapshot`'s raw `ManaTheme` bytes, incrementing its `ThemeRef`
-/// `Arc` strong count if tag 1 so the clone is independently droppable.
 fn clone_base_raw(hooks: &Hooks, base: &AlignedBuf) -> AlignedBuf {
     bump_theme_ref_arc(hooks, base.as_bytes());
     base.clone()
@@ -1745,8 +1499,6 @@ fn bump_theme_ref_arc(hooks: &Hooks, raw: &[u8]) {
     if tag == 1 {
         let ptr = read_usize(raw, hooks.layout.theme_ref + 8);
         if ptr != 0 {
-            // SAFETY: tag 1 `ThemeRef` holds a live `ArcInner` whose first word is
-            // the `AtomicUsize` strong count.
             let strong = unsafe { &*(ptr as *const AtomicUsize) };
             strong.fetch_add(1, Ordering::Relaxed);
         }
@@ -1758,17 +1510,12 @@ fn bump_pre_filter_arc(hooks: &Hooks, raw: &[u8]) {
     if tag == 1 || tag == 2 {
         let ptr = read_usize(raw, hooks.layout.pre_filter + 8);
         if ptr != 0 {
-            // SAFETY: tag 1/2 `SemanticColorsRef` holds a live `ArcInner` whose
-            // first word is the `AtomicUsize` strong count.
             let strong = unsafe { &*(ptr as *const AtomicUsize) };
             strong.fetch_add(1, Ordering::Relaxed);
         }
     }
 }
 
-/// Clones `base_raw` with balanced `ThemeRef` refcounts, clears `pre_filter`
-/// to `None` (without bumping it), and installs `colors` into the next
-/// `color_ring` slot as tag 0.
 fn make_patched_theme(
     hooks: &Hooks,
     state: &mut ThemeState,
@@ -1785,8 +1532,6 @@ fn make_patched_theme(
     patched
 }
 
-/// Clones `base_raw` and restores Discord's original `pre_filter`, Nitro
-/// gradient tag, and static `SemanticColors` pointer (when static).
 fn make_restored_theme(
     hooks: &Hooks,
     state: &mut ThemeState,
@@ -1806,10 +1551,6 @@ fn make_restored_theme(
     restored
 }
 
-/// Copies `table` into the next slot of `state.color_ring`, allocating up to
-/// [`COLOR_RING_SLOTS`] stable 8-byte-aligned heap buffers once and reusing
-/// them round-robin so every `set_global` receives a distinct pointer with
-/// zero unbounded heap leak.
 fn publish_color_table(state: &mut ThemeState, table: &AlignedBuf) -> *const u8 {
     let words_len = table.words.len();
     let slot_idx = state.ring_next;
@@ -1824,9 +1565,6 @@ fn publish_color_table(state: &mut ThemeState, table: &AlignedBuf) -> *const u8 
     slot.as_ptr().cast::<u8>()
 }
 
-/// Applies pre-resolved `spec` (if present) onto `base` colors in `base_mode`
-/// via Discord's `get_mut`, returning the mutated table, effective mode, count
-/// of matched Mana tokens, and resolved `--radius-scale`.
 fn build_active_colors(
     hooks: &Hooks,
     base: &AlignedBuf,
@@ -1838,12 +1576,9 @@ fn build_active_colors(
         return (table, base_mode, 0, None);
     };
     let mut resolved = spec.for_mode(base_mode);
-    // Its surfaces are translucent for the shader under them, and with none
-    // drawing the window behind Discord would show through instead.
     let opaque;
     if spec.shader && !crate::backdrop::drawn() {
         let lowest = lookup_token_mut(hooks.get_mut, &mut table, LOWEST_BACKGROUND)
-            // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
             .map_or(Color::rgb(0, 0, 0), |ptr| {
                 Color::from_rgba_u32(unsafe { ptr.read() })
             });
@@ -1853,7 +1588,6 @@ fn build_active_colors(
     let mut hits = 0usize;
     for (name, color) in &resolved.tokens {
         if let Some(ptr) = lookup_token_mut(hooks.get_mut, &mut table, name) {
-            // SAFETY: `lookup_token_mut` verified `ptr` is 4-aligned and inside `table`.
             unsafe { ptr.write(color.to_rgba_u32()) };
             hits += 1;
         }
@@ -1919,14 +1653,11 @@ pub(crate) mod tests {
         publish_watch(gen_id, None);
     }
 
-    /// The color the theme showing gives `token` in dark mode.
     pub fn shown(token: &str) -> Option<raven_themes::Color> {
         let state = STATE.lock().unwrap_or_else(PoisonError::into_inner);
         state.active_spec.as_ref()?.dark.tokens.get(token).copied()
     }
 
-    /// The rules follow a mode Discord sets through `set_global` or for one
-    /// window, and the next flush repaints for it once.
     #[test]
     fn a_mode_switch_outside_the_flush_leaves_a_repaint_pending() {
         const COLORS: usize = 16;
@@ -1937,7 +1668,6 @@ pub(crate) mod tests {
         unsafe extern "C" fn sync_theme(_: *mut c_void) {}
         unsafe extern "C" fn drop_in_place(_: *mut u8) {}
         unsafe extern "C" fn get_mut(table: *mut u8, name: *const u8, len: usize) -> *mut u32 {
-            // SAFETY: a token's name, as `lookup_token_mut` passes it.
             match unsafe { std::slice::from_raw_parts(name, len) } {
                 b"background-base-low" => table.cast(),
                 b"text-default" => table.wrapping_add(4).cast(),
@@ -2006,16 +1736,12 @@ pub(crate) mod tests {
         reset_for_test();
     }
 
-    /// `SemanticColors` ends in an `f32` saturation no token names (`+0xbc0` of
-    /// 0xbc4 on 2.0.101321), which Discord reads from the table it is handed to
-    /// draw status colors.
     #[test]
     fn the_installed_table_keeps_the_unnamed_tail() {
         const COLORS: usize = 0x404;
         const TAIL: u32 = 0x1234_5678;
         static INSTALLED: AtomicUsize = AtomicUsize::new(0);
         unsafe extern "C" fn set_global(_: *mut c_void, theme: *mut u8) {
-            // SAFETY: a `ManaTheme` with its static `colors_ref` payload at 24.
             let colors = unsafe { theme.add(24).cast::<usize>().read_unaligned() };
             INSTALLED.store(colors, Ordering::Release);
         }
@@ -2025,7 +1751,6 @@ pub(crate) mod tests {
         unsafe extern "C" fn sync_theme(_: *mut c_void) {}
         unsafe extern "C" fn drop_in_place(_: *mut u8) {}
         unsafe extern "C" fn get_mut(table: *mut u8, name: *const u8, len: usize) -> *mut u32 {
-            // SAFETY: a token's name, as `lookup_token_mut` passes it.
             match unsafe { std::slice::from_raw_parts(name, len) } {
                 b"background-base-low" => table.cast(),
                 b"text-default" => table.wrapping_add(4).cast(),
@@ -2071,7 +1796,6 @@ pub(crate) mod tests {
         handle_set_global(&hooks, std::ptr::null_mut(), theme.as_mut_ptr(), &mut false);
         let installed = INSTALLED.load(Ordering::Acquire) as *const u32;
         assert_ne!(installed, table.as_ptr(), "a themed table is installed");
-        // SAFETY: a ring slot of at least `COLORS` bytes, which `STATE` keeps.
         let (text, tail) = unsafe {
             (
                 installed.add(1).read(),
@@ -2112,13 +1836,10 @@ pub(crate) mod tests {
         assert_eq!(reload_active().expect("reload updated"), Some(true));
         assert_eq!(radius_scale(), Some(1.75));
 
-        // Simulate a partial/corrupt mid-save write: reload fails cleanly without
-        // clobbering the active radius scale.
         std::fs::write(&path, "{ incomplete json").expect("write malformed json");
         assert!(reload_active().is_err());
         assert_eq!(radius_scale(), Some(1.75));
 
-        // Same protection for an empty `.theme.css` mid-save write.
         let css_path = themes_dir.join("live.theme.css");
         std::fs::write(&css_path, ":root { --radius-scale: 1.3; }").expect("write css");
         assert!(apply_file(&themes_dir, "live.theme.css").expect("apply css"));
@@ -2127,8 +1848,6 @@ pub(crate) mod tests {
         assert!(reload_active().is_err());
         assert_eq!(radius_scale(), Some(1.3));
 
-        // Inline set_css clears the watch; reload_active must return `Ok(None)`
-        // without clobbering the inline override.
         assert!(set_css(":root { --radius-scale: 1.4; }"));
         assert_eq!(reload_active().expect("no-op reload on inline css"), None);
         assert_eq!(radius_scale(), Some(1.4));
@@ -2160,13 +1879,9 @@ pub(crate) mod tests {
                 .clone()
                 .expect("watched slot populated")
         };
-        // Unchanged metadata must skip reload immediately.
         poll_watched_once(&watched());
         assert_eq!(radius_scale(), Some(1.1));
 
-        // Different byte length changes the metadata stamp even within the same
-        // filesystem timestamp granularity. The first poll only notes the new
-        // stamp, and the next one applies it once it held.
         std::fs::write(&path, ":root { --radius-scale: 1.9; /* edited */ }")
             .expect("write edited css");
         poll_watched_once(&watched());
@@ -2213,8 +1928,6 @@ pub(crate) mod tests {
         assert_eq!(persisted.active.as_deref(), Some("base.theme.css"));
         assert_eq!(persisted.quick_css, ":root { --radius-scale: 1.8; }");
 
-        // While an ephemeral JS override is active, set_quick_css persists the
-        // text but leaves the ephemeral override on screen.
         assert!(set_css(":root { --radius-scale: 0.7; }"));
         set_quick_css(":root { --radius-scale: 2.0; }").expect("persist quick css");
         assert_eq!(radius_scale(), Some(0.7));
@@ -2251,7 +1964,6 @@ pub(crate) mod tests {
         assert!(!show_saved(false));
         load_persisted(&tmp);
         assert_eq!(radius_scale(), None);
-        // Quick CSS saved while hidden waits with the theme.
         set_quick_css(":root { --radius-scale: 1.6; }").expect("save quick css");
         assert_eq!(radius_scale(), None);
         let saved = load_config(&tmp.join("themes.json"));

@@ -1,5 +1,3 @@
-//! The bridge sink that splices plugin nodes into Rust's UI batches.
-
 use std::{
    collections::{
       HashMap,
@@ -52,8 +50,6 @@ use crate::{
    },
 };
 
-/// Swaps hooked text Rust puts in an input back to what Discord has. Returns
-/// whether it swapped any.
 fn restore_originals(ops: &mut [Op]) -> bool {
    let originals = ORIGINALS.lock().unwrap_or_else(PoisonError::into_inner);
    let original = |text: &str| {
@@ -90,13 +86,6 @@ fn restore_originals(ops: &mut [Op]) -> bool {
    restored
 }
 
-/// Unwraps custom badge icon URLs encoded as `/badge-icons/phx_u_<hex>.png`
-/// (from `phoenix.discord.onResponse` plugins injecting entries into profile
-/// `badges[]` and the badge directory) back to their real `https://` image URI.
-///
-/// The badge sheet draws animated art at 180 inside a 120 slot with negative
-/// margins. Unwrapped art keeps the static 120 size so small GIFs are not
-/// scaled up.
 fn unwrap_badge_uris(ops: &mut [Op]) -> bool {
    const MARKER: &str = "/badge-icons/phx_u_";
    const BADGE_ART: i32 = 120;
@@ -146,8 +135,6 @@ fn unwrap_badge_uris(ops: &mut [Op]) -> bool {
    changed
 }
 
-/// Feeds a batch to the mirror while no patch is active, so one turned on
-/// later starts from the live tree.
 fn track(ops: &[Op], debug: bool) {
    let mut state = patches();
    state.mirror.apply(ops, debug);
@@ -185,8 +172,6 @@ impl Sink for PatchSink {
             return Action::Pass;
          },
       };
-      // A rewrite below may add or drop word lists, which would point the
-      // batch's later patches at other lists.
       if !raven_ui_mobile::resolve_word_patches(&mut ops) {
          log::warn!("patches: a word patch did not resolve, leaving the batch as sent");
          return Action::Pass;
@@ -226,8 +211,6 @@ impl Sink for PatchSink {
 }
 
 impl Patches {
-   /// Mirrors `ops` and splices plugin nodes in. `None` leaves the batch as
-   /// it was.
    fn rewrite(&mut self, ops: Vec<Op>, restored: bool) -> Option<Vec<Op>> {
       let mut mine = Vec::new();
       let mut touched = HashSet::new();
@@ -497,7 +480,6 @@ impl Patches {
             if self.shown.contains_key(&id) || self.static_tabs.contains(&id) =>
          {
             if let Some(page) = get_prop(&props, PAGE) {
-               // Rust opened one of its tabs.
                if self.shown.contains_key(&id) {
                   splice.left.push(id);
                }
@@ -513,7 +495,6 @@ impl Patches {
                   .get(&id)
                   .and_then(|shown| self.page_heights.get(&(id, *shown)))
             {
-               // Rust sized the pager to its own page, under ours.
                set_prop(&mut props, Prop::HEIGHT, Some(Value::F64(*height)));
             }
             out.push(Op::Update { id, props });
@@ -565,14 +546,8 @@ struct Splice {
    recolor:       Vec<(i32, Option<usize>)>,
 }
 
-/// Plugins already told about, so a screen that keeps updating toasts once.
 static BLAMED: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-/// Names the plugins whose nodes `ops` carries, by the `phoenix.<plugin>.<id>`
-/// accessibility ids Raven gives them, when Discord would reject the batch.
-/// The batch goes on as Discord sent it, so the screen keeps working without
-/// them. ponytail: the patch state still counts their nodes as shown, so later
-/// batches touching them may be rejected too; undo the splice if that bites.
 fn blame(ops: &[Op], why: &str) {
    let mut plugins = ops
       .iter()

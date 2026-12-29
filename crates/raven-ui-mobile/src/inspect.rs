@@ -1,7 +1,3 @@
-//! JSON for the debug shell. Keys are prop names, or `#<key>` past
-//! [`PROPS`](crate::PROPS). Motion words and worklet patches show only their
-//! size.
-
 use raven_wire::Value;
 use serde::{
    Serialize,
@@ -97,8 +93,6 @@ pub(crate) fn props<S: Serializer>(
    map.end()
 }
 
-/// The first words of a motion op, enough to read its commands' layout, and
-/// how many it has.
 pub(crate) fn count<S: Serializer>(words: &[i32], serializer: S) -> Result<S::Ok, S::Error> {
    let mut map = serializer.serialize_map(Some(2))?;
    map.serialize_entry("count", &words.len())?;
@@ -106,7 +100,6 @@ pub(crate) fn count<S: Serializer>(words: &[i32], serializer: S) -> Result<S::Ok
    map.end()
 }
 
-/// The live subtree under `id`, cut off below `depth` levels.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TreeJson<'a> {

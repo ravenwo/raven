@@ -1,14 +1,3 @@
-//! Updates Discord itself to a build CI checked against the release the site
-//! serves (`.github/workflows/discord.yml`), which lists it in
-//! `web/discord.json` with each split's SHA-256. Prerelease phones read their
-//! channel's copy instead (`Channel::android_builds`).
-//!
-//! The splits this phone needs come from the tracker the file names, each
-//! checked against its hash, and merge with the site's loader and the
-//! installed APK's native libraries into one APK, signed like the site's, under
-//! the installed package and label, so it installs over this one and keeps the
-//! login.
-
 use std::{
    collections::{
       BTreeMap,
@@ -42,13 +31,9 @@ use sha2::{
    Sha256,
 };
 
-/// Under [`fetch::LIMIT`], which caps one response.
 const CHUNK: usize = 4 << 20;
-/// Mobile networks stall for longer than the read timeout mid-split, and a
-/// range costs little to fetch again.
 const RETRIES: u32 = 3;
 const RETRY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-/// This phone's ABI split and the directory its libraries sit in.
 const ABI: (&str, &str) = if cfg!(target_arch = "x86_64") {
    ("config.x86_64", "x86_64")
 } else if cfg!(target_arch = "arm") {
@@ -56,7 +41,6 @@ const ABI: (&str, &str) = if cfg!(target_arch = "x86_64") {
 } else {
    ("config.arm64_v8a", "arm64-v8a")
 };
-/// Android's density buckets, by split name.
 const DENSITIES: [(&str, u32); 7] = [
    ("ldpi", 120),
    ("mdpi", 160),
@@ -67,14 +51,11 @@ const DENSITIES: [(&str, u32); 7] = [
    ("xxxhdpi", 640),
 ];
 
-/// `web/discord.json`: the Android build CI checked, if any, beside the
-/// desktop builds kept by hand.
 #[derive(serde::Deserialize)]
 struct Builds {
    android: Option<Build>,
 }
 
-/// The Android build `web/discord.json` lists.
 #[derive(Clone, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Build {
@@ -90,28 +71,22 @@ struct Split {
    size:   usize,
 }
 
-/// A running update: its steps in order, the one under way, and the bytes
-/// downloaded of all its splits.
 #[derive(Clone)]
 pub struct Progress {
    pub steps:   Vec<Step>,
    pub at:      usize,
    pub done:    usize,
    pub total:   usize,
-   /// When the downloads began, for their speed.
    pub started: Option<Instant>,
 }
 
 #[derive(Clone)]
 pub struct Step {
-   /// What it does, like "Download native libraries".
    pub label: String,
-   /// The bytes a download fetches.
    pub size:  Option<usize>,
 }
 
 impl Progress {
-   /// The bytes step `index` has fetched.
    #[must_use]
    pub fn fetched(&self, index: usize) -> usize {
       let before = self.steps[..index.min(self.steps.len())]
@@ -126,7 +101,6 @@ impl Progress {
       self.done.saturating_sub(before).min(size)
    }
 
-   /// How much of the download is done, from 0 to 1.
    #[must_use]
    pub fn fraction(&self) -> f64 {
       #[expect(
@@ -152,7 +126,6 @@ impl Progress {
       percent
    }
 
-   /// Bytes a second so far, and the seconds left at that pace.
    #[must_use]
    pub fn pace(&self) -> Option<(f64, u64)> {
       let seconds = self.started?.elapsed().as_secs_f64();
@@ -177,24 +150,19 @@ impl Progress {
 
 #[derive(Clone)]
 pub enum State {
-   /// Unchecked, or no newer build.
    Current,
    Available(Build),
    Running(Build, Progress),
    Failed {
       build:    Build,
       error:    String,
-      /// How far it got, which the page marks the failed step in.
       progress: Option<Progress>,
    },
-   /// Android's installer has it.
    Handed(Build),
 }
 
 static STATE: Mutex<State> = Mutex::new(State::Current);
-/// The installed version's name, from the check.
 static INSTALLED: Mutex<String> = Mutex::new(String::new());
-/// Set by the banner, so the update page opens once Settings shows.
 static OPEN_PAGE: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn state_mut() -> MutexGuard<'static, State> {
@@ -211,7 +179,6 @@ pub fn state() -> State {
    state_mut().clone()
 }
 
-/// The installed Discord's version name, once checked.
 #[must_use]
 pub fn installed_name() -> String {
    INSTALLED
@@ -220,7 +187,6 @@ pub fn installed_name() -> String {
       .clone()
 }
 
-/// The bytes this phone downloads for `build`.
 #[must_use]
 pub fn download_size(build: &Build) -> usize {
    wanted(build).map_or(0, |names| {
@@ -228,9 +194,7 @@ pub fn download_size(build: &Build) -> usize {
    })
 }
 
-/// Whether Settings should open the update page, once.
 pub fn take_open_page() -> bool {
-   /// Settings shows well within this after the banner's tap.
    const FRESH: std::time::Duration = std::time::Duration::from_secs(15);
    OPEN_PAGE
       .lock()
@@ -239,7 +203,6 @@ pub fn take_open_page() -> bool {
       .is_some_and(|tapped| tapped.elapsed() < FRESH)
 }
 
-/// Opens Settings, which then shows the update page.
 pub fn open_page() {
    *OPEN_PAGE.lock().unwrap_or_else(PoisonError::into_inner) = Some(Instant::now());
    if let Err(err) = crate::install::open_in_app("discord://app/settings") {
@@ -248,7 +211,6 @@ pub fn open_page() {
    }
 }
 
-/// Looks for a newer checked build, and offers it once no other banner shows.
 pub fn check() {
    match newer() {
       Ok(Some(build)) => {
@@ -259,11 +221,9 @@ pub fn check() {
             &build.version_code.to_string(),
          );
          set(State::Available(build));
-         // The Updater page keeps offering it after the banner's one showing.
          if !first {
             return;
          }
-         // A banner replaces the one showing, so this waits its turn.
          for _ in 0..60 {
             if !crate::patches::banners::busy() {
                break;
@@ -275,7 +235,6 @@ pub fn check() {
             Some(format!("{name}, checked for Raven. Tap to update")),
             Some("res://ic_mana_puzzle_piece_retry".to_owned()),
             Some(crate::ACCENT),
-            // Stays until tapped, since it shows once per build.
             0,
             crate::patches::banners::BannerAction::OpenDiscordUpdate,
          );
@@ -286,9 +245,7 @@ pub fn check() {
 }
 
 fn newer() -> Result<Option<Build>, String> {
-   /// Discord's largest split is a few hundred MB.
    const LARGEST: usize = 1 << 30;
-   // The site ships no x86_64 loader, so such a phone could not finish.
    if cfg!(target_arch = "x86_64") {
       return Ok(None);
    }
@@ -313,22 +270,18 @@ fn newer() -> Result<Option<Build>, String> {
    Ok((build.version_code > installed.version_code).then_some(build))
 }
 
-/// The running Discord's version name and code, as its manifest says.
 pub fn running() -> Option<String> {
    installed()
       .ok()
       .map(|info| format!("{} ({})", info.version_name, info.version_code))
 }
 
-/// What the running APK's manifest says.
 fn installed() -> Result<Info, String> {
    let base = crate::host::base_apk().map_err(|err| err.to_string())?;
    let map = crate::host::Map::open(&base).map_err(|err| format!("{base}: {err}"))?;
    raven_patcher::manifest_info(map.bytes()).map_err(|err| err.to_string())
 }
 
-/// Starts the update the page offers, unless one runs. One already handed to
-/// the installer opens it again.
 pub fn start() {
    let build = {
       let mut state = state_mut();
@@ -367,7 +320,6 @@ pub fn start() {
    };
    raven_runtime::refresh_settings();
    thread::spawn(move || {
-      // A retry takes a build CI listed since, if any.
       let build = newer().ok().flatten().unwrap_or(build);
       match update(&build) {
          Ok(()) => set(State::Handed(build)),
@@ -387,7 +339,6 @@ pub fn start() {
    });
 }
 
-/// What a split holds, for the step list.
 fn label(name: &str) -> String {
    match name.strip_prefix("config.") {
       None => "Discord".to_owned(),
@@ -446,7 +397,6 @@ fn update(build: &Build) -> Result<(), String> {
    progress.at = names.len();
    set(State::Running(build.clone(), progress.clone()));
    let loader = crate::loader::download()?;
-   // `wanted` puts the ABI split second.
    let mut libraries = carried(&apks[1])?;
    libraries.push(loader);
    let prepared = Payload {
@@ -481,15 +431,8 @@ fn update(build: &Build) -> Result<(), String> {
    crate::install::open(&path)
 }
 
-/// The libraries the installed APK carries beside the loader that Discord's
-/// own ABI split lacks, like `ShadowHook`'s probe, so the update keeps them.
-/// The loader and the plugin bundle are made anew. The site's Frida gadget
-/// stays behind, since its script still bundles the plugins it was patched
-/// with.
 fn carried(abi: &[u8]) -> Result<Vec<Library>, String> {
    let base = crate::host::base_apk().map_err(|err| err.to_string())?;
-   // An install from separate splits keeps its libraries in the ABI split
-   // beside the base.
    let split = std::path::Path::new(&base)
       .with_file_name(format!("split_{}.apk", ABI.0))
       .to_str()
@@ -527,8 +470,6 @@ fn carried(abi: &[u8]) -> Result<Vec<Library>, String> {
    Ok(libraries)
 }
 
-/// The base, this phone's ABI and nearest density, and its language plus
-/// English, as far as the build has them.
 fn wanted(build: &Build) -> Result<Vec<String>, String> {
    let mut names = Vec::new();
    for need in ["base", ABI.0] {
@@ -555,7 +496,6 @@ fn wanted(build: &Build) -> Result<Vec<String>, String> {
       .as_deref()
       .and_then(|locale| locale.split(['-', '_']).next())
       .unwrap_or("en");
-   // Android names some language splits by their legacy codes.
    let legacy = match language {
       "he" => "iw",
       "id" => "in",
@@ -571,11 +511,8 @@ fn wanted(build: &Build) -> Result<Vec<String>, String> {
    Ok(names)
 }
 
-/// A system property, or `None` when unset.
 pub fn property(name: &CStr) -> Option<String> {
    let mut value = [0u8; libc::PROP_VALUE_MAX as usize];
-   // SAFETY: `value` holds PROP_VALUE_MAX bytes, the most the call writes,
-   // NUL included.
    let len = unsafe { libc::__system_property_get(name.as_ptr(), value.as_mut_ptr().cast()) };
    if len <= 0 {
       return None;
@@ -587,8 +524,6 @@ pub fn property(name: &CStr) -> Option<String> {
       .map(str::to_owned)
 }
 
-/// Downloads split `name` in ranges, each within one response's limit, and
-/// checks it against the build's hash.
 fn download(build: &Build, name: &str, progress: &mut Progress) -> Result<Vec<u8>, String> {
    let split = &build.splits[name];
    let url = format!("{}{name}", build.url);

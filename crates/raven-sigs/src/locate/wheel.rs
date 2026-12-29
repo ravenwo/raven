@@ -1,18 +1,3 @@
-//! The mouse wheel's distance per line in the message list and the DM list,
-//! which `wheel-line-height` makes GPUI's own line height.
-//!
-//! GPUI's scrolling boxes, like Settings, turn a wheel's lines into pixels
-//! with `Window::line_height()`, the root text style's line height in pixels,
-//! so they follow Discord's zoom. The message list (`mana-gpui`'s
-//! `virtual_list`) and the DM list (its `wheel_glide`) use a fixed 53/3 px per
-//! line instead, Chromium's 53 px per
-//! notch on Linux, where GPUI reports a notch as 3 lines. They glide when the
-//! lines are whole notches (a multiple of 3). Otherwise the list scrolls a
-//! fixed `step` px per line at once and the glide leaves the event to GPUI.
-//!
-//! Both handlers take `(self, &ScrollWheelEvent, phase, &mut Window, &mut
-//! App)` and load the 53/3 from one `f64` constant no other code reads.
-
 use raven_hook::image::Format;
 
 use crate::{
@@ -20,28 +5,17 @@ use crate::{
     index::{Index, Isa, Op},
 };
 
-/// Why a build other than Linux reports no wheel handlers: other platforms
-/// take another branch of the handlers, with other distances.
 pub const LINUX_ONLY: &str = "Linux only";
-/// arm64 loads the constant through an FP load the index does not record as
-/// a global access, so the 53/3 constant has no loaders there.
 pub const X86_ONLY: &str = "arm64 not supported yet";
 
-/// What the handlers scroll per line of a whole notch.
 pub const PER_LINE: f64 = 53.0 / 3.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Wheel {
-    /// The message list's handler.
     pub list: usize,
-    /// `wheel_glide`'s handler, the DM list's, when this build has it.
     pub glide: Option<usize>,
-    /// The `f64` [`PER_LINE`] both handlers load.
     pub per_line: usize,
-    /// The list's px per line for lines that are not whole notches, which it
-    /// scrolls at once (20 on build 459899112).
     pub step: Option<f64>,
-    /// `Window::line_height(&Window) -> f32`.
     pub line_height: usize,
 }
 
@@ -82,7 +56,6 @@ pub fn wheel(ix: &Index<'_>) -> Found<Wheel> {
             .and_then(|bytes| bytes.try_into().ok())
             .map(f64::from_le_bytes)
     };
-    // The notch test divides the lines by 3.0 and rounds them.
     let loads_three =
         |op| matches!(op, Op::Global { target, store: false } if f32_at(target) == Some(3.0));
     let round = steps
@@ -95,7 +68,6 @@ pub fn wheel(ix: &Index<'_>) -> Found<Wheel> {
             })
         })
         .ok_or("the wheel handler's notch test did not decode")?;
-    // The list multiplies other lines by `-step`, its one negative constant.
     let mut negative = steps
         .iter()
         .filter_map(|step| match step.op {
@@ -121,9 +93,6 @@ pub fn wheel(ix: &Index<'_>) -> Found<Wheel> {
     })
 }
 
-/// `Window::line_height`: it reads the rem size off a `SmallVec` of overrides
-/// (`cmp len, 9` for its eight inline slots) and tail calls `round` on
-/// `TextStyle::line_height_in_pixels`.
 fn line_height(ix: &Index<'_>, round: usize) -> Found<usize> {
     let mut found = ix
         .call_sites(round)

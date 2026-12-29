@@ -1,10 +1,3 @@
-//! Field offsets from Discord's derived `Debug` impls.
-//!
-//! Each impl hands Discord's formatter one string naming the struct and its
-//! fields, space separated, and an array of `(&field, vtable)` pairs in the
-//! same order. Builds from 101321 dropped the serde impls of some UI types,
-//! while their `Debug` impls stayed on every build.
-
 use crate::{
     Found,
     index::{
@@ -15,8 +8,6 @@ use crate::{
     locate,
 };
 
-/// One field as a `Debug` impl lends it: its offset in the struct and the
-/// `dyn Debug` vtable formatting it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Field {
     pub offset: usize,
@@ -24,21 +15,14 @@ pub struct Field {
 }
 
 impl Field {
-    /// The size the vtable records for the field's type. The last field is
-    /// lent as `&&T`, so its vtable is a reference's.
     pub fn size(self, ix: &Index<'_>) -> Option<usize> {
         ix.image.read_usize(self.vtable + 8)
     }
 
-    /// The vtable's `fmt`.
     pub fn fmt(self, ix: &Index<'_>) -> Option<usize> {
         ix.image.read_usize(self.vtable + 24)
     }
 
-    /// The first steps of the vtable's `fmt` and of the one it jumps on to,
-    /// as `&&T`'s does after loading `&T`. Small ones such as `String`'s are
-    /// often not split out as functions, so this decodes windows rather than
-    /// looking functions up.
     pub fn fmt_head(self, ix: &Index<'_>) -> Vec<Step> {
         const WINDOW: usize = 64;
         let Some(fmt) = self.fmt(ix) else {
@@ -68,9 +52,6 @@ impl Field {
     }
 }
 
-/// The discriminant a fieldless enum's derived `Debug`, `field`'s, names
-/// `variant`. The impl maps the discriminant byte through a table to a word
-/// of one space-separated string of variant names.
 pub fn variant(ix: &Index<'_>, field: Field, variant: &[u8]) -> Found<u8> {
     let (this, text, text_len) = (
         ix.isa.arg(0).ok_or("no argument registers")?,
@@ -125,9 +106,6 @@ pub fn variant(ix: &Index<'_>, field: Field, variant: &[u8]) -> Found<u8> {
     )
 }
 
-/// Each of `wanted`'s fields in struct `name`, as every `Debug` impl of it
-/// that decodes agrees. Each impl's own vtables are kept per field, since
-/// duplicate impls carry duplicate vtables.
 pub fn fields(ix: &Index<'_>, name: &[u8], wanted: &[&[u8]]) -> Found<Vec<Field>> {
     let mut found: Option<Vec<Field>> = None;
     for func in impls(ix, name) {
@@ -169,7 +147,6 @@ pub fn fields(ix: &Index<'_>, name: &[u8], wanted: &[&[u8]]) -> Found<Vec<Field>
     found.ok_or_else(|| format!("no {} Debug impl decodes", String::from_utf8_lossy(name)))
 }
 
-/// The functions loading a field-name string that starts with `name `.
 fn impls<'a>(ix: &'a Index<'a>, name: &[u8]) -> Vec<Func<'a>> {
     let needle = [name, b" "].concat();
     let mut funcs = ix
@@ -182,13 +159,6 @@ fn impls<'a>(ix: &'a Index<'a>, name: &[u8]) -> Vec<Func<'a>> {
     funcs
 }
 
-/// The field names a `Debug` impl passes, and the field it lends for each.
-///
-/// Discord's formatter takes `(f, names, names_len)` and then either the
-/// `(&field, vtable)` pairs themselves, for up to five fields, or a pointer to
-/// an array of them and their count. The impl's `self` is the struct, or a
-/// reference to it for `&T`'s impl, and the last field goes through a local
-/// holding its address, as `&&T`.
 fn decode(ix: &Index<'_>, func: Func<'_>) -> Option<(Vec<Vec<u8>>, Vec<Field>)> {
     let (this, text, text_len) = (ix.isa.arg(0)?, ix.isa.arg(1)?, ix.isa.arg(2)?);
     let steps = locate::seeded_steps(ix, func.steps(), &[(this, 0)]);
@@ -252,8 +222,6 @@ fn decode(ix: &Index<'_>, func: Func<'_>) -> Option<(Vec<Vec<u8>>, Vec<Field>)> 
     Some((names, lent))
 }
 
-/// Integer argument `index` at a call whose registers are `regs`, reading
-/// stack arguments through `word`.
 fn arg(
     ix: &Index<'_>,
     regs: &Regs,
@@ -274,7 +242,6 @@ fn arg(
     word(sp + shadow + isize::try_from(8 * (index - registers)).ok()?)
 }
 
-/// The last word `steps` store or push into stack slot `slot`.
 fn word_at(ix: &Index<'_>, steps: &[Step], regs: &[Regs], slot: isize) -> Option<Val> {
     steps.iter().zip(regs).rev().find_map(|(step, regs)| {
         if let Op::Store {
@@ -297,7 +264,6 @@ fn word_at(ix: &Index<'_>, steps: &[Step], regs: &[Regs], slot: isize) -> Option
     })
 }
 
-/// The register an x86 `push r64` stores, which `Op` leaves as `Op::Other`.
 fn pushed_reg(ix: &Index<'_>, step: &Step) -> Option<Reg> {
     use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
     if !matches!(step.native, Native::X86(Mnemonic::Push)) {

@@ -1,33 +1,18 @@
-//! Register values through a function's steps, walked forward once.
-//!
-//! - A call clobbers the ISA's caller-saved registers, through a register or a
-//!   slot too.
-//! - A register an instruction writes without its [`Op`] saying how becomes
-//!   [`Val::Unknown`].
-//! - A branch target starts from what every earlier branch to it agrees on, met
-//!   with the fall-through unless a jump or return ends it. Back edges and jump
-//!   tables end the fall-through but are not followed.
-
 use std::collections::HashMap;
 
 use crate::index::{Isa, Native, Op, Reg, Step, Value};
 
-/// What a register holds before a step, as far as the walk can tell.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Val {
     #[default]
     Unknown,
-    /// The stack pointer at entry plus this.
     Stack(isize),
-    /// The word loaded from the stack slot at entry `sp` plus `slot`, plus
-    /// `bias`.
     Spilled {
         slot: isize,
         bias: isize,
     },
     Addr(usize),
     Imm(u64),
-    /// What the first call returned plus this, in [`walk_returned`].
     Returned(isize),
 }
 
@@ -59,10 +44,8 @@ impl Val {
     }
 }
 
-/// Each register's value, indexed by [`Reg`].
 pub type Regs = [Val; 32];
 
-/// The immediate a store of `value` writes, as far as `regs` tell.
 #[cfg(desktop_locators)]
 pub(crate) fn imm_of(value: Value, regs: &Regs) -> Option<u64> {
     match value {
@@ -74,8 +57,6 @@ pub(crate) fn imm_of(value: Value, regs: &Regs) -> Option<u64> {
     }
 }
 
-/// A direct call, or one [`Op`] leaves as [`Op::Other`] since its target
-/// is only in a register or memory.
 #[must_use]
 pub const fn calls(step: &Step) -> bool {
     match step.native {
@@ -83,20 +64,16 @@ pub const fn calls(step: &Step) -> bool {
         #[cfg(desktop_locators)]
         Native::X86(iced_x86::Mnemonic::Call) => true,
         Native::Arm64(raven_hook::arm64::Insn::Blr { .. }) => true,
-        // `blx rm`.
         Native::Thumb(word) => word >> 16 == 0 && word & 0xFF87 == 0x4780,
         _ => false,
     }
 }
 
-/// An indirect jump, a jump table or a tail call through a register, which
-/// [`Op`] leaves as [`Op::Other`].
 pub(crate) const fn jumps_away(step: &Step) -> bool {
     match step.native {
         #[cfg(desktop_locators)]
         Native::X86(iced_x86::Mnemonic::Jmp) => matches!(step.op, Op::Other),
         Native::Arm64(raven_hook::arm64::Insn::Br { .. }) => true,
-        // `bx rm`.
         Native::Thumb(word) => word >> 16 == 0 && word & 0xFF87 == 0x4700,
         _ => false,
     }
@@ -110,13 +87,10 @@ fn meet(into: &mut Regs, other: &Regs) {
     }
 }
 
-/// Calls `visit(index, step, regs)` for each step with the registers before
-/// it, `sp` starting at `Val::Stack(0)`.
 pub fn walk(isa: Isa, steps: &[Step], visit: impl FnMut(usize, &Step, &Regs)) {
     walk_from(isa, steps, false, visit);
 }
 
-/// [`walk`], with the first call's return register as `Val::Returned(0)`.
 pub fn walk_returned(isa: Isa, steps: &[Step], visit: impl FnMut(usize, &Step, &Regs)) {
     walk_from(isa, steps, true, visit);
 }
@@ -202,11 +176,6 @@ fn walk_from(
     }
 }
 
-/// Calls `visit(step, holds)` for each step with what carries `entry`'s value.
-///
-/// `holds(reg)` tells whether `reg` carries the value `entry` held on entry: a
-/// copy of it, or a reload of a slot it was spilled to through a base register
-/// left alone since (pairs included). A call clobbers the caller-saved copies.
 pub fn follow(
     isa: Isa,
     steps: &[Step],
@@ -275,10 +244,6 @@ pub fn follow(
     }
 }
 
-/// Whether the call at `steps[index]` is Windows' `__chkstk`, which a frame
-/// over a page opens with as `mov eax, size; call __chkstk` on x86-64 (keeping
-/// every register but `rax`) and `mov x15, size / 16; bl __chkstk` on arm64
-/// (keeping all but `x16` and `x17`).
 #[cfg(desktop_locators)]
 pub(crate) fn probes_stack(isa: Isa, steps: &[Step], index: usize) -> bool {
     let size = match isa {
@@ -297,7 +262,6 @@ pub(crate) const fn probes_stack(_isa: Isa, _steps: &[Step], _index: usize) -> b
     false
 }
 
-/// Where `steps` first read or write through what `entry` held on entry.
 #[must_use]
 pub fn dereferenced(isa: Isa, steps: &[Step], entry: Reg) -> Option<usize> {
     let mut found = None;
@@ -309,7 +273,6 @@ pub fn dereferenced(isa: Isa, steps: &[Step], entry: Reg) -> Option<usize> {
     found
 }
 
-/// The register `op` reads or writes memory through.
 #[must_use]
 pub const fn base(op: Op) -> Option<Reg> {
     match op {

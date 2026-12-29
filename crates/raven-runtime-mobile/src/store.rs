@@ -1,7 +1,3 @@
-//! Read-only SQL over Phoenix's own cache,
-//! `files/store/<account>/cache.sqlite`, through Android's `SQLiteDatabase` so
-//! phoenix ships no SQLite.
-
 use std::{
    ffi::CString,
    path::Path,
@@ -42,23 +38,18 @@ const SQLITE_DATABASE: Class = class!(android::database::sqlite::SQLiteDatabase)
 const CURSOR_FACTORY: Class = class!(android::database::sqlite::SQLiteDatabase.CursorFactory);
 const CURSOR: Class = class!(android::database::Cursor);
 
-/// `SQLiteDatabase.OPEN_READONLY | NO_LOCALIZED_COLLATORS`.
 const OPEN_FLAGS: jint = 0x01 | 0x10;
-/// `Cursor.FIELD_TYPE_*`.
 const FIELD_INTEGER: jint = 1;
 const FIELD_FLOAT: jint = 2;
 const FIELD_STRING: jint = 3;
 const FIELD_BLOB: jint = 4;
 
-/// Runs `sql` with `args` bound to its `?`s.
 pub fn query(database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
    on_thread_stack(|| query_here(database, sql, args)).unwrap_or(Err(JniError::NoVm.into()))
 }
 
 fn query_here(database: &Path, sql: &str, args: &[String]) -> Result<Rows, StoreError> {
    let env = env().ok_or(JniError::NoVm)?;
-   // SAFETY: `env` belongs to this thread, and every call below passes
-   // references made on it with the argument types its signature names.
    unsafe {
       if jni!(env, PushLocalFrame, 64) != 0 {
          return Err(sql_error(env));
@@ -69,16 +60,12 @@ fn query_here(database: &Path, sql: &str, args: &[String]) -> Result<Rows, Store
    }
 }
 
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv` inside a local frame.
 unsafe fn run(
    env: *mut JNIEnv,
    database: &Path,
    sql: &str,
    args: &[String],
 ) -> Result<Rows, StoreError> {
-   // SAFETY: forwarded from the caller.
    unsafe {
       let string = |text: &str| -> Result<jobject, StoreError> {
          let text = CString::new(text).map_err(|_| JniError::Nul)?;
@@ -139,13 +126,7 @@ unsafe fn run(
    }
 }
 
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv` inside a local frame, and `cursor` a
-/// live `Cursor`, closed here.
 unsafe fn rows(env: *mut JNIEnv, cursor: jobject) -> Result<Rows, StoreError> {
-   // SAFETY: forwarded from the caller. Each column value is a local ref
-   // deleted after it is read, so a long result does not fill the frame.
    unsafe {
       let class = jni!(env, GetObjectClass, cursor);
       let column_count = method(env, class, c"getColumnCount", signature!(() -> int))?;
@@ -219,13 +200,7 @@ unsafe fn rows(env: *mut JNIEnv, cursor: jobject) -> Result<Rows, StoreError> {
    }
 }
 
-/// The pending exception as `Throwable.toString()`, cleared.
-///
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`.
 unsafe fn sql_error(env: *mut JNIEnv) -> StoreError {
-   // SAFETY: forwarded from the caller.
    let message = unsafe { take_exception(env) };
    StoreError::Sql {
       message: message.unwrap_or_else(|| "a Java call failed".to_owned()),

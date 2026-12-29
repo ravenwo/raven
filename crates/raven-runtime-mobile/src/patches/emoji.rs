@@ -1,8 +1,3 @@
-//! Custom emoji and sticker presses in the picker under the message box, for
-//! `phoenix.messages.onEmojiPick` and `onStickerPick`, and Phoenix's emoji
-//! check, which while a handler exists stops locking emojis that need Nitro in
-//! the message box.
-
 use raven_ui_mobile::Op;
 
 use crate::{
@@ -21,9 +16,6 @@ use crate::{
    },
 };
 
-/// Puts what an `onEmojiPick` handler returned at the end of the message box,
-/// or gives Phoenix the press back when none returned anything. Nothing is
-/// written once `input` is no longer the open message box.
 pub(super) fn pick(input: i32, id: &str, frame: &[u8]) -> Vec<Op> {
    let context = press_context(&Place::Screen);
    let channel = context.channel_id.as_deref().and_then(|id| id.parse().ok());
@@ -53,7 +45,6 @@ pub(super) fn pick(input: i32, id: &str, frame: &[u8]) -> Vec<Op> {
    vec![commands::force_text(input, &text)]
 }
 
-/// Gives Phoenix the press back unless an `onStickerPick` handler took it.
 pub(super) fn pick_sticker_press(id: &str, frame: &[u8]) -> Vec<Op> {
    let context = press_context(&Place::Screen);
    let channel = context.channel_id.as_deref().and_then(|id| id.parse().ok());
@@ -76,8 +67,6 @@ pub fn give_back(frame: &[u8]) {
 }
 
 impl Patches {
-   /// Whether `id` is in the emoji picker under the message box (`xp-sheet`),
-   /// not the one for reactions, which opens in a sheet of its own.
    pub(super) fn in_message_picker(&self, mut id: i32) -> bool {
       while let Some(parent) = self.mirror.parent(id) {
          if self.mirror.accessibility_id(parent) == Some(aids::EMOJI_SHEET) {
@@ -89,9 +78,6 @@ impl Patches {
    }
 }
 
-/// Hooks Phoenix's emoji check. Runs from the loader's constructor, before any
-/// thread can be inside the check, since the hook patches its first
-/// instruction.
 #[cfg_attr(
    not(any(
       all(
@@ -113,10 +99,6 @@ pub(super) fn install() {
    check::install();
 }
 
-/// While `on`, emojis Phoenix keeps for Nitro count as usable in the message
-/// box: the picker and autocomplete offer them without a lock. Reactions,
-/// statuses and the rest keep Phoenix's answer, and nothing else about Nitro
-/// changes.
 #[cfg_attr(
    not(any(
       all(
@@ -142,8 +124,6 @@ pub(super) fn unlock(on: bool) {
    check::unlock(on);
 }
 
-/// The hook on Phoenix's `getEmojiUnavailableReason`, `u8 f(&Emoji,
-/// &EmojiContext)`, where 0xFF means usable and 2 premium locked.
 #[cfg(any(
    all(
       target_os = "android",
@@ -165,13 +145,11 @@ mod check {
       Inline,
    };
 
-   /// `EmojiContext.intention`'s value for the message box.
    const CHAT: u8 = 3;
    const PREMIUM_LOCKED: u8 = 2;
    const USABLE: u8 = 0xFF;
 
    static UNLOCKED: AtomicBool = AtomicBool::new(false);
-   /// The hook and `EmojiContext.intention`'s offset.
    static CHECK: OnceLock<Option<(Inline, usize)>> = OnceLock::new();
 
    pub fn install() {
@@ -187,8 +165,6 @@ mod check {
       let found = crate::located::get("emoji_check", image, true, raven_sigs::locate::emoji_check)
          .inspect_err(|err| log::warn!("emoji check: {err}, Nitro-locked emojis stay locked"))
          .ok()?;
-      // On Android, ShadowHook picks ARM or Thumb by bit 0, and arm32 code is
-      // Thumb.
       let target = if cfg!(target_arch = "arm") {
          found.func | 1
       } else {
@@ -196,8 +172,6 @@ mod check {
       };
       let target = std::ptr::NonNull::new(target as *mut std::ffi::c_void)?;
       let detour = std::ptr::NonNull::new(unavailable_reason as *mut std::ffi::c_void)?;
-      // SAFETY: the index found the start of the check, and the detour has
-      // its ABI.
       match unsafe { Inline::attach(target, detour) } {
          Ok(hook) => Some((hook, found.intention)),
          Err(err) => {
@@ -208,18 +182,15 @@ mod check {
    }
 
    extern "C" fn unavailable_reason(emoji: *const u8, context: *const u8) -> u8 {
-      // A call can land here before `CHECK` holds the hook that sent it.
       let Some((hook, intention_at)) = CHECK.wait() else {
          return USABLE;
       };
-      // SAFETY: the trampoline runs the original check, which has this ABI.
       let original: extern "C" fn(*const u8, *const u8) -> u8 =
          unsafe { std::mem::transmute(hook.original().as_ptr()) };
       let reason = original(emoji, context);
       if reason != PREMIUM_LOCKED || !UNLOCKED.load(Ordering::Acquire) {
          return reason;
       }
-      // SAFETY: Phoenix passes a live context, and the intention byte is in it.
       let intention = unsafe { *context.add(*intention_at) };
       if intention == CHAT { USABLE } else { reason }
    }

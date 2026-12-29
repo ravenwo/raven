@@ -1,8 +1,3 @@
-//! Links a Windows `VERSIONINFO`, and optionally a manifest, into the binary
-//! being built. Defender scores unversioned binaries that inject into another
-//! process as droppers. Shared by the loader's and the launcher's build
-//! scripts.
-
 use std::{env, fs, path::PathBuf};
 
 #[derive(Clone, Copy)]
@@ -15,9 +10,6 @@ pub enum Kind {
 const RT_VERSION: u16 = 16;
 const RT_MANIFEST: u16 = 24;
 
-/// Does nothing off Windows. MSVC links the `.res` file, and GNU `ld`, which
-/// takes resources only as a COFF object, gets one written here, so no build
-/// depends on `windres` being installed.
 pub fn embed(kind: Kind, file_name: &str, description: &str, manifest: Option<&str>) {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -41,7 +33,6 @@ pub fn embed(kind: Kind, file_name: &str, description: &str, manifest: Option<&s
         ],
     );
 
-    // Sorted by type, as a resource directory must be.
     let mut resources = vec![(RT_VERSION, info)];
     if let Some(manifest) = manifest {
         resources.push((RT_MANIFEST, manifest.as_bytes().to_vec()));
@@ -65,9 +56,7 @@ pub fn embed(kind: Kind, file_name: &str, description: &str, manifest: Option<&s
     println!("{link}={}", path.display());
 }
 
-/// A `.res` file holding `resources`.
 fn res(resources: &[(u16, Vec<u8>)]) -> Vec<u8> {
-    // The empty entry every `.res` file starts with.
     let mut res: Vec<u8> = [0u32, 32, 0xFFFF, 0xFFFF]
         .iter()
         .flat_map(|word| word.to_le_bytes())
@@ -79,9 +68,6 @@ fn res(resources: &[(u16, Vec<u8>)]) -> Vec<u8> {
     res
 }
 
-/// A COFF object with one `.rsrc` section holding `resources`, each with ID 1
-/// and language en-US, as `windres -O coff` writes it. `resources` are
-/// sorted by type.
 fn coff(arch: &str, resources: &[(u16, Vec<u8>)]) -> Vec<u8> {
     const HEADER: usize = 20;
     const SECTION: usize = 40;
@@ -89,7 +75,6 @@ fn coff(arch: &str, resources: &[(u16, Vec<u8>)]) -> Vec<u8> {
     const ENTRY: usize = 8;
     const DATA_ENTRY: usize = 16;
     const SUBDIRECTORY: u32 = 0x8000_0000;
-    // `IMAGE_SCN_CNT_INITIALIZED_DATA | IMAGE_SCN_MEM_READ`.
     const CHARACTERISTICS: u32 = 0x4000_0040;
     const STATIC: u8 = 3;
     let (machine, rva_relocation): (u16, u16) = match arch {
@@ -101,8 +86,6 @@ fn coff(arch: &str, resources: &[(u16, Vec<u8>)]) -> Vec<u8> {
 
     let count = resources.len();
     let directory = |entries: usize| DIRECTORY + entries * ENTRY;
-    // The type directory, then a name and a language directory per type,
-    // then the data entries, then the data.
     let names_at = directory(count);
     let languages_at = names_at + count * directory(1);
     let entries_at = languages_at + count * directory(1);
@@ -131,8 +114,6 @@ fn coff(arch: &str, resources: &[(u16, Vec<u8>)]) -> Vec<u8> {
         section.extend(0x0409u32.to_le_bytes());
         section.extend(u32_at(entries_at + index * DATA_ENTRY).to_le_bytes());
     }
-    // Each entry's address is an RVA the linker fills in through a relocation
-    // against the section, from the offset written here.
     let mut relocations = Vec::new();
     for (_, data) in resources {
         relocations.push(u32_at(section.len()));
@@ -179,13 +160,11 @@ fn coff(arch: &str, resources: &[(u16, Vec<u8>)]) -> Vec<u8> {
         out.extend(0u32.to_le_bytes());
         out.extend(rva_relocation.to_le_bytes());
     }
-    // Symbol 0, the section itself, which every relocation names.
     out.extend(*b".rsrc\0\0\0");
     out.extend(0u32.to_le_bytes());
     out.extend(1i16.to_le_bytes());
     out.extend(0u16.to_le_bytes());
     out.extend([STATIC, 0]);
-    // An empty string table is its own 4-byte length.
     out.extend(4u32.to_le_bytes());
     out
 }
@@ -194,7 +173,6 @@ fn pad(bytes: &mut Vec<u8>) {
     bytes.resize(bytes.len().next_multiple_of(4), 0);
 }
 
-/// A `.res` entry with ID 1 and language en-US.
 fn resource(res: &mut Vec<u8>, kind: u16, data: &[u8]) {
     let size = u32::try_from(data.len()).expect("a resource under 4 GiB");
     let header = [
@@ -219,7 +197,6 @@ fn utf16(text: &str) -> Vec<u8> {
         .collect()
 }
 
-/// A `VERSIONINFO` block, whose length the first field holds.
 fn node(key: &str, value_len: usize, text: bool, value: &[u8], children: &[Vec<u8>]) -> Vec<u8> {
     let value_len = u16::try_from(value_len).expect("a short value");
     let mut out: Vec<u8> = [0, value_len, u16::from(text)]
@@ -245,8 +222,6 @@ fn version_info(kind: Kind, parts: [u16; 4], strings: &[(&str, &str)]) -> Vec<u8
         Kind::App => 1,
         Kind::Dll => 2,
     };
-    // `VS_FIXEDFILEINFO`: signature, struct version, file and product versions,
-    // flags mask and flags, `VOS_NT_WINDOWS32`, type, subtype and date.
     let fixed: Vec<u8> = [
         0xFEEF_04BD,
         0x0001_0000,

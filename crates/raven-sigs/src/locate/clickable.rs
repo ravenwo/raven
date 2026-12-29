@@ -1,6 +1,3 @@
-//! Mana's `Clickable`, the hoverable wrapper Discord's toolbar buttons are,
-//! with the tooltip it draws from its label.
-
 use std::collections::{BTreeMap, HashMap};
 
 use crate::{
@@ -17,8 +14,6 @@ use crate::{
     },
 };
 
-/// `(destination, length)` register pairs of a block copy: `rep movsb` or,
-/// from 101557, `memcpy` on x86-64, `memcpy(x0, x1, x2)` on arm64.
 fn copy_regs(isa: Isa) -> Option<[(Reg, Reg); 2]> {
     const RDI: Reg = 7;
     const RCX: Reg = 1;
@@ -31,47 +26,25 @@ fn copy_regs(isa: Isa) -> Option<[(Reg, Reg); 2]> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Clickable {
-    /// `new(out, id.., label: &mut SharedString) -> out`, whose label the
-    /// tooltip shows, with the id as [`Clickable::id`] says.
     pub new: usize,
     pub id: IdArg,
-    /// `into_any(out: &mut AnyElement, clickable) -> out`.
     pub into_any: usize,
     pub size: usize,
-    /// Where the `Div` the content goes in sits, and the bytes `new` copies
-    /// there.
     pub inner: usize,
     pub inner_size: usize,
-    /// The tooltip placement byte: none while `0xFF`, 0 above, 1 below.
     pub tooltip: usize,
 }
 
-/// How `Clickable::new` takes its id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum IdArg {
-    /// `new(out, id: *const u8, id_len, label)`, naming the id itself.
     Str,
-    /// `new(out, id: &mut ElementId, label)`, moving in an id the caller built.
-    /// 101321 on arm64 takes it this way.
     Element(IdLayout),
 }
 
 const TYPE_NAME: &[u8] = b"mana_gpui::components::clickable::Clickable";
 
-/// `into_any(out, clickable) -> out`.
 const INTO_ANY: Abi = Abi::sret(&[Arg::Ptr]);
 
-/// The channel toolbar's button builder makes a `Clickable` and sets its
-/// tooltip placement with struct update syntax right after:
-///
-/// ```text
-/// call Clickable::new; ..; mov ecx, tooltip; rep movsb; mov [rdx + tooltip], cl
-/// ```
-///
-/// where the copy before the field is as long as the field's offset.
-/// `Clickable::new` copies the inner `Div` it built into place the same way
-/// (`lea rdi, [out + inner]; mov ecx, size; rep movsb`), and `into_any` is the
-/// busiest function naming the type.
 pub fn clickable(ix: &Index<'_>) -> Found<Clickable> {
     let into_any = ix
         .literal(TYPE_NAME)
@@ -108,10 +81,6 @@ pub fn clickable(ix: &Index<'_>) -> Found<Clickable> {
     })
 }
 
-/// Whether `new` still reads a label after an id's data and length, or reads
-/// its label right after an id it loads through, from what its opening does
-/// with each argument before writing it or calling out. The second takes the
-/// named `ElementId` `ScaleFade` decodes, a `u64` key beside its name.
 fn id_arg(ix: &Index<'_>, new: &Func<'_>) -> Found<IdArg> {
     let first = usize::from(ix.isa.arg(0) == Some(ix.isa.sret()));
     let steps = new.flat_steps();
@@ -163,7 +132,6 @@ fn id_arg(ix: &Index<'_>, new: &Func<'_>) -> Found<IdArg> {
     }
 }
 
-/// `(new, size, tooltip)` from the channel toolbar's button builder.
 fn toolbar_placement(ix: &Index<'_>) -> Found<(usize, usize, usize)> {
     let toolbar = channel::channel_toolbar(ix)?;
     let builder = ix.func(toolbar.button)?;
@@ -194,10 +162,6 @@ fn toolbar_placement(ix: &Index<'_>) -> Found<(usize, usize, usize)> {
     Ok((new, toolbar.button_size, tooltip))
 }
 
-/// `(new, size, tooltip)` for builds whose toolbar buttons are no longer
-/// `Clickable`s: `new` is the function building an inner `Div` that the most
-/// callers of `into_any` call, the placement is the byte `new` leaves `0xFF`
-/// that its callers set, and the size is what `into_any` moves the value in.
 fn element_placement(
     ix: &Index<'_>,
     into_any: &Func<'_>,
@@ -213,10 +177,6 @@ fn element_placement(
             *built.entry(callee).or_default() += 1;
         }
     }
-    // A plain `Div` builder copies one too, but sets no byte past it. With
-    // `simd`, 101321's arm64 copies made with SIMD stores count too. The
-    // busiest builder whose callers place the tooltip and whose id decodes
-    // wins, since 101557 adds one taking an `ElementId` x86-64 cannot decode.
     let inner = |func: &Func<'_>| {
         if simd {
             inner_block(ix, func)
@@ -267,8 +227,6 @@ fn element_placement(
             .then(|| usize::try_from(value).ok())?
         })
     };
-    // Flattening turns an ELF `memcpy` PLT stub's `br` into plain steps, so
-    // its call is only seen unflattened.
     let size = copied(&into_any.flat_steps())
         .or_else(|| copied(&into_any.steps()))
         .ok_or_else(|| format!("Clickable::into_any {:#x} copies no value", into_any.start))?;
@@ -280,13 +238,9 @@ fn element_placement(
     Ok((new, size, tooltip))
 }
 
-/// The byte `new` leaves `0xFF` that its callers set right after copying the
-/// value they built with it.
 fn tooltip_of(ix: &Index<'_>, new: &Func<'_>, simd: bool) -> Found<usize> {
     let unset = unset_bytes(ix, new, simd);
-    // Each placement, and whether a caller stores a constant there.
     let mut placements = BTreeMap::<usize, bool>::new();
-    // arm64 builds reach `new` through outlined stubs that end in a jump to it.
     let stubs = new
         .callers()
         .iter()
@@ -362,12 +316,6 @@ fn stored_after(isa: Isa, func: &Func<'_>, targets: &[usize], unset: &[usize]) -
     fields
 }
 
-/// The placements `new`'s callers set through byte setters, which macOS x64
-/// calls from 101557 in place of storing the byte themselves:
-///
-/// ```text
-/// mov [rsi + field], dl; mov edx, size; call memcpy
-/// ```
 fn setter_placements(ix: &Index<'_>, new: &Func<'_>, unset: &[usize]) -> BTreeMap<usize, bool> {
     const SETTER: usize = 0x40;
     let (Some(this), Some(byte)) = (ix.isa.arg(1), ix.isa.arg(2)) else {
@@ -405,10 +353,6 @@ fn setter_placements(ix: &Index<'_>, new: &Func<'_>, unset: &[usize]) -> BTreeMa
     placements
 }
 
-/// `(calls, field, value)`: a copy as long as a byte field's offset, the field
-/// stored right after, and the calls before them that built the value,
-/// nearest first. Windows arm64 2.0.101557 calls a builder method between
-/// `new` and the copy.
 fn placement(isa: Isa, func: &Func<'_>, simd: bool) -> Option<(Vec<usize>, usize, Value)> {
     let pairs = copy_regs(isa)?;
     let steps = func.steps();
@@ -418,8 +362,6 @@ fn placement(isa: Isa, func: &Func<'_>, simd: bool) -> Option<(Vec<usize>, usize
         };
         let &(destination, _) = pairs.iter().find(|&&(_, length)| length == reg)?;
         let field = isize::try_from(value).ok().filter(|&field| field > 0x100)?;
-        // arm64 copies to a value in the frame (`add x0, sp, #n`), so the byte
-        // goes to `sp + n + field`.
         let (base, start) = match isa {
             Isa::Aarch64 => steps[..at]
                 .iter()
@@ -434,8 +376,6 @@ fn placement(isa: Isa, func: &Func<'_>, simd: bool) -> Option<(Vec<usize>, usize
             _ => (None, 0),
         };
         let byte = start.checked_add(field)?;
-        // 101321's arm64 callers set the byte in the copy's source instead, and
-        // further on, after copying the rest back.
         let (source, reach) = match isa {
             Isa::Aarch64 if simd => {
                 let from = isa.arg(1)?;
@@ -468,8 +408,6 @@ fn placement(isa: Isa, func: &Func<'_>, simd: bool) -> Option<(Vec<usize>, usize
                 _ => None,
             },
         )?;
-        // arm64 stores a constant through a register it set just before, or
-        // the zero register.
         let stored = match stored {
             _ if isa.is_zero(stored) => Value::Imm(0),
             Value::Reg(held) => steps[at + 1..store]
@@ -482,7 +420,6 @@ fn placement(isa: Isa, func: &Func<'_>, simd: bool) -> Option<(Vec<usize>, usize
                 .unwrap_or(stored),
             Value::Imm(_) => stored,
         };
-        // A `memcpy` copy is itself a call, which never builds the value.
         let copy = steps[at + 1..]
             .iter()
             .take(3)
@@ -503,13 +440,9 @@ fn placement(isa: Isa, func: &Func<'_>, simd: bool) -> Option<(Vec<usize>, usize
     })
 }
 
-/// The offsets `new` writes `0xFF` to, the `None` of a byte `Option` such as
-/// the tooltip placement.
 fn unset_bytes(ix: &Index<'_>, new: &Func<'_>, simd: bool) -> Vec<usize> {
     let isa = ix.isa;
     let mut held = HashMap::new();
-    // 101321's arm64 `new` stores eight of them from a constant in a `d`
-    // register.
     let mut vectors = HashMap::new();
     let mut moved = HashMap::new();
     let mut unset = Vec::new();
@@ -558,7 +491,6 @@ fn unset_bytes(ix: &Index<'_>, new: &Func<'_>, simd: bool) -> Vec<usize> {
                 }
             }
             Op::Other | Op::Call(_) => vectors.clear(),
-            // arm64 reaches unaligned fields through `add x9, x19, #n`.
             Op::Offset { reg, base, offset } if base != isa.sp() => {
                 moved.insert(reg, offset);
             }
@@ -587,11 +519,8 @@ fn unset_bytes(ix: &Index<'_>, new: &Func<'_>, simd: bool) -> Vec<usize> {
     unset
 }
 
-/// `(offset, bytes)` of the largest block `new` copies into its return slot.
-/// macOS also copies a smaller one with `rep movsb` before it.
 fn inner_copy(ix: &Index<'_>, new: &Func<'_>) -> Option<(usize, usize)> {
     let pairs = copy_regs(ix.isa)?;
-    // arm64 builds make the copy in an outlined stub.
     let steps = new.flat_steps();
     let copies = steps.iter().enumerate().filter_map(|(at, step)| {
         let Op::Offset { reg, offset, .. } = step.op else {
@@ -611,14 +540,10 @@ fn inner_copy(ix: &Index<'_>, new: &Func<'_>) -> Option<(usize, usize)> {
     copies.max_by_key(|&(_, size)| size)
 }
 
-/// [`inner_copy`], or the block `new` moves with loads and stores.
 fn inner_block(ix: &Index<'_>, new: &Func<'_>) -> Option<(usize, usize)> {
     inner_copy(ix, new).or_else(|| moved_block(ix.isa, &new.flat_steps()))
 }
 
-/// `(offset, bytes)` of the longest block moved by loads and stores at a
-/// fixed distance from one base to another outside the frame, the copy
-/// 101321's arm64 `new` makes with `ldur q` and `stp q` in place of `memcpy`.
 pub(super) fn moved_block(isa: Isa, steps: &[Step]) -> Option<(usize, usize)> {
     let mut pieces = moved_pieces(isa, steps);
     pieces.sort_unstable();
@@ -646,11 +571,8 @@ pub(super) fn moved_block(isa: Isa, steps: &[Step]) -> Option<(usize, usize)> {
     ))
 }
 
-/// Each store of a value loaded before it, as `(root, source base,
-/// distance, destination offset, bytes)`, for stores outside the frame.
 fn moved_pieces(isa: Isa, steps: &[Step]) -> Vec<(Reg, Reg, isize, isize, u8)> {
     let sp = isa.sp();
-    // Where each register's value was loaded from, the SIMD ones apart.
     let mut loaded = HashMap::<(bool, Reg), (Reg, isize, u8)>::new();
     let mut derived = HashMap::<Reg, (Reg, isize)>::new();
     let mut pieces = Vec::new();

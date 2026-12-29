@@ -1,29 +1,17 @@
-//! Keyboard shortcuts for `raven.ui.addShortcut`. Discord's UI thread only
-//! checks the pressed key against what plugins registered and hands a match to
-//! a worker, which runs the handlers, so the window never waits for the
-//! plugin engine.
-
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, mpsc};
 
 use raven_runtime::ShortcutSpec as Shortcut;
 
-/// The keys plugins registered, each with how many handlers hold it.
 static KEYS: Mutex<Vec<(Shortcut, usize)>> = Mutex::new(Vec::new());
 static WORKER: OnceLock<mpsc::Sender<Shortcut>> = OnceLock::new();
-/// The wasm plugins' shortcuts by their ids.
 static WASM: Mutex<Vec<(u64, Shortcut)>> = Mutex::new(Vec::new());
-/// Takes the next shortcut pressed instead of its handlers while a settings
-/// page records one, and says whether it did.
 type Recorder = Box<dyn FnOnce(&Shortcut) -> bool + Send>;
 static RECORDING: Mutex<Option<Recorder>> = Mutex::new(None);
 
-/// Hands the next key pressed with Ctrl or Alt to `then` instead of its
-/// handlers, unless `then` declines it.
 pub fn record(then: impl FnOnce(&Shortcut) -> bool + Send + 'static) {
     *RECORDING.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(then));
 }
 
-/// Stops a [`record`] that has caught no key yet.
 pub fn stop_recording() {
     RECORDING
         .lock()
@@ -31,7 +19,6 @@ pub fn stop_recording() {
         .take();
 }
 
-/// Holds `shortcut` for wasm shortcut `id`.
 pub fn hold_wasm(id: u64, shortcut: Shortcut) {
     hold(&shortcut);
     WASM.lock()
@@ -39,7 +26,6 @@ pub fn hold_wasm(id: u64, shortcut: Shortcut) {
         .push((id, shortcut));
 }
 
-/// Lets wasm shortcut `id` go.
 pub fn release_wasm(id: u64) {
     let mut wasm = WASM.lock().unwrap_or_else(PoisonError::into_inner);
     let Some(at) = wasm.iter().position(|(held, _)| *held == id) else {
@@ -50,7 +36,6 @@ pub fn release_wasm(id: u64) {
     release(&shortcut);
 }
 
-/// Starts taking `shortcut` from Discord, until the matching [`release`].
 pub fn hold(shortcut: &Shortcut) {
     if !native_available() {
         raven_ui_desktop::set_shortcut_handler(take_legacy);
@@ -62,7 +47,6 @@ pub fn hold(shortcut: &Shortcut) {
     }
 }
 
-/// Leaves `shortcut` to Discord again once no handler holds it.
 pub fn release(shortcut: &Shortcut) {
     let mut keys = KEYS.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, holders)) = keys.iter_mut().find(|(key, _)| key == shortcut) {
@@ -116,9 +100,7 @@ pub struct Modifiers {
     pub alt: bool,
 }
 
-/// Matches GPUI's key name without allocating or waiting for a plugin.
 pub fn take(key: &str, mods: Modifiers, held: bool) -> bool {
-    // A modifier pressed alone comes as a key of its own name.
     const MODIFIERS: [&str; 7] = ["control", "shift", "alt", "platform", "cmd", "super", "fn"];
     if !held && !MODIFIERS.iter().any(|name| key.eq_ignore_ascii_case(name)) {
         let recording = RECORDING
@@ -177,10 +159,6 @@ fn worker() -> &'static mpsc::Sender<Shortcut> {
     })
 }
 
-/// Linux GPUI reads keys from libwayland-client and libxcb, both shared
-/// libraries, so their event paths are hooked there and need no locator.
-/// Keys are matched by evdev code, the physical key, as `X11` key codes are
-/// evdev codes plus 8.
 #[cfg(target_os = "linux")]
 pub mod linux {
     use std::{
@@ -195,8 +173,6 @@ pub mod linux {
     use raven_hook::Inline;
     use raven_ui_desktop::Shortcut;
 
-    /// libwayland-client's `wl_dispatcher_func_t`, with `union wl_argument`
-    /// read as the 8-byte words it is.
     type Dispatcher =
         unsafe extern "C" fn(*const c_void, *mut c_void, u32, *const c_void, *const u64) -> c_int;
     type AddDispatcher =
@@ -204,9 +180,6 @@ pub mod linux {
     type GetClass = unsafe extern "C" fn(*mut c_void) -> *const c_char;
     type NextEvent = unsafe extern "C" fn(*mut c_void) -> *mut u8;
 
-    /// The same bits in `X11` key state and in a Wayland keymap's modifier
-    /// mask, whose first indices xkbcommon fixes as Shift, Lock, Control and
-    /// Mod1 (Alt).
     const SHIFT: u32 = 1 << 0;
     const CONTROL: u32 = 1 << 2;
     const ALT: u32 = 1 << 3;
@@ -218,7 +191,6 @@ pub mod linux {
     static GET_CLASS: OnceLock<GetClass> = OnceLock::new();
     static KEYBOARD: OnceLock<Dispatcher> = OnceLock::new();
     static MODIFIERS: AtomicU32 = AtomicU32::new(0);
-    /// The evdev code of the taken key still held down, 0 for none.
     static HELD: AtomicU32 = AtomicU32::new(0);
 
     pub fn tap_modifiers() -> raven_runtime::TapModifiers {
@@ -229,10 +201,6 @@ pub mod linux {
         }
     }
 
-    /// Hooks both libraries before GPUI connects, loading libwayland-client
-    /// early when it is installed. libxkbcommon-x11, which Discord links,
-    /// always loads libxcb. Whether any hook landed, since each one hears the
-    /// pointer as well as the keys.
     pub fn install() -> bool {
         let mut hooked = false;
         if let Some(xcb) = open(c"libxcb.so.1") {
@@ -243,13 +211,11 @@ pub mod linux {
             log::info!("shortcuts: no libwayland-client, X11 keys only");
             return hooked;
         };
-        // SAFETY: a live handle and a NUL-terminated name.
         let get_class = unsafe { libc::dlsym(wayland, c"wl_proxy_get_class".as_ptr()) };
         if get_class.is_null() {
             log::warn!("shortcuts: libwayland-client has no wl_proxy_get_class");
             return hooked;
         }
-        // SAFETY: `wl_proxy_get_class` has this signature.
         let _ = GET_CLASS.set(unsafe { std::mem::transmute::<*mut c_void, GetClass>(get_class) });
         attach(
             wayland,
@@ -260,7 +226,6 @@ pub mod linux {
     }
 
     fn open(name: &CStr) -> Option<*mut c_void> {
-        // SAFETY: a NUL-terminated library name.
         let lib = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW) };
         (!lib.is_null()).then_some(lib)
     }
@@ -271,14 +236,11 @@ pub mod linux {
         detour: *const (),
         slot: &'static AtomicPtr<c_void>,
     ) -> bool {
-        // SAFETY: a live handle and a NUL-terminated name.
         let target = NonNull::new(unsafe { libc::dlsym(lib, name.as_ptr()) });
         let (Some(target), Some(detour)) = (target, NonNull::new(detour.cast_mut().cast())) else {
             log::warn!("shortcuts: {} not found", name.to_string_lossy());
             return false;
         };
-        // SAFETY: each detour has its target's C signature and reads the
-        // original from `slot`, which sunhook fills before the jump.
         match unsafe { Inline::attach_into(target, detour, slot) } {
             Ok(_) => {
                 log::info!("shortcuts: hooked {}", name.to_string_lossy());
@@ -291,8 +253,6 @@ pub mod linux {
         }
     }
 
-    /// Whether Discord loses the key with evdev `code`. Releases and repeats of
-    /// a taken key go with it, so GPUI never sees half a key.
     fn filter(code: u32, pressed: bool, mods: u32) -> bool {
         const ROWS: [(u32, &[u8]); 4] = [
             (2, b"1234567890"),
@@ -309,7 +269,6 @@ pub mod linux {
         if HELD.load(Ordering::Relaxed) == code {
             return true;
         }
-        // `HELD` drops F1's repeats and release along with the press.
         if code == KEY_F1 && raven_ui_desktop::f1_taken() {
             HELD.store(code, Ordering::Relaxed);
             return true;
@@ -333,23 +292,18 @@ pub mod linux {
         taken
     }
 
-    /// Frees the key events [`filter`] takes and reads the next one.
     fn next_event(connection: *mut c_void, slot: &AtomicPtr<c_void>) -> *mut u8 {
         const KEY_PRESS: u8 = 2;
         const KEY_RELEASE: u8 = 3;
         const EVDEV: u32 = 8;
 
-        // SAFETY: sunhook filled `slot` with the original before hooking.
         let next =
             unsafe { std::mem::transmute::<*mut c_void, NextEvent>(slot.load(Ordering::Acquire)) };
         loop {
-            // SAFETY: forwards the caller's connection.
             let event = unsafe { next(connection) };
             if event.is_null() {
                 return event;
             }
-            // SAFETY: every xcb event is at least 32 bytes; a key event has its
-            // key code at 1 and its `u16` modifier state at 28.
             let (kind, code, state) = unsafe {
                 (
                     *event & 0x7F,
@@ -359,17 +313,13 @@ pub mod linux {
             };
             let key = matches!(kind, KEY_PRESS | KEY_RELEASE)
                 && filter(code.wrapping_sub(EVDEV), kind == KEY_PRESS, state);
-            // X11 button, motion and crossing events carry the same modifier
-            // field.
             if matches!(kind, 4..=8) {
                 MODIFIERS.store(state, Ordering::Relaxed);
             }
             if !key {
-                // SAFETY: `event` is a live xcb event returned by `next`.
                 unsafe { input::x11_event(event) };
                 return event;
             }
-            // SAFETY: xcb hands the caller each event to free.
             unsafe { libc::free(event.cast()) };
         }
     }
@@ -382,23 +332,18 @@ pub mod linux {
         next_event(connection, &WAIT)
     }
 
-    /// Puts [`keyboard_detour`] in front of wayland-backend's dispatcher on
-    /// each `wl_keyboard`.
     unsafe extern "C" fn add_dispatcher_detour(
         proxy: *mut c_void,
         dispatcher: Dispatcher,
         implementation: *const c_void,
         data: *mut c_void,
     ) -> c_int {
-        // SAFETY: sunhook filled the slot with the original before hooking.
         let original = unsafe {
             std::mem::transmute::<*mut c_void, AddDispatcher>(
                 ADD_DISPATCHER.load(Ordering::Acquire),
             )
         };
         let class = GET_CLASS.get().and_then(|get_class| {
-            // SAFETY: `proxy` is live and has its interface from creation, whose
-            // name is a static NUL-terminated string.
             unsafe {
                 let class = get_class(proxy);
                 (!class.is_null()).then(|| CStr::from_ptr(class))
@@ -414,12 +359,9 @@ pub mod linux {
             Some(class) => input::wayland_detour(class, dispatcher).unwrap_or(dispatcher),
             None => dispatcher,
         };
-        // SAFETY: forwards the caller's arguments.
         unsafe { original(proxy, dispatcher, implementation, data) }
     }
 
-    /// Tracks `wl_keyboard.modifiers` and which surface has focus, and drops
-    /// `wl_keyboard.key` events that [`filter`] takes.
     unsafe extern "C" fn keyboard_detour(
         implementation: *const c_void,
         proxy: *mut c_void,
@@ -432,14 +374,9 @@ pub mod linux {
         const KEY: u32 = 3;
         const MODIFIERS_EVENT: u32 = 4;
 
-        // SAFETY: libwayland passes the event's arguments, `key(serial, time,
-        // key, state)`, `enter(serial, surface, keys)` or `modifiers(serial,
-        // depressed, latched, locked, group)`, each a word whose low half is
-        // the `u32`.
         let word = |at: usize| unsafe { args.add(at).cast::<u32>().read() };
         match opcode {
             MODIFIERS_EVENT => MODIFIERS.store(word(1) | word(2), Ordering::Relaxed),
-            // SAFETY: `enter(serial, surface, keys)`, whose surface is a word.
             ENTER => input::keyboard_focus(usize::try_from(unsafe { args.add(1).read() }).ok()),
             LEAVE => {
                 MODIFIERS.store(0, Ordering::Relaxed);
@@ -453,13 +390,9 @@ pub mod linux {
         let Some(dispatcher) = KEYBOARD.get() else {
             return 0;
         };
-        // SAFETY: forwards the event to the dispatcher it was meant for.
         unsafe { dispatcher(implementation, proxy, opcode, message, args) }
     }
 
-    /// Formats the last observed pointer, left-button, focus and scale for a
-    /// Wayland surface (`wayland:<addr>`) or X11 window (`x11:<id>`), for
-    /// `Api::query("window-input:...")`.
     pub fn query_window_input(target: &str) -> Option<String> {
         let window = if let Some(addr) = target.strip_prefix("wayland:") {
             input::Window::Wayland(addr.parse().ok()?)
@@ -477,13 +410,6 @@ pub mod linux {
         })
     }
 
-    /// The pointer now, for `raven_ui_desktop`'s drags, in the points GPUI
-    /// lays out in: a Wayland surface reports its coordinates in points
-    /// already, and an X11 window in device pixels, which are the same where X
-    /// is unscaled.
-    ///
-    /// Unscaled on purpose, unlike [`query_window_input`], which multiplies by
-    /// the surface scale for the physical pixels a plugin asks in.
     pub fn pointer_now() -> Option<raven_ui_desktop::Pointer> {
         let ([x, y], down) = input::pointer_now()?;
         Some(raven_ui_desktop::Pointer {
@@ -493,8 +419,6 @@ pub mod linux {
         })
     }
 
-    /// Tracks pointer, focus and buffer scale across Discord's Linux windows
-    /// from the Wayland and XCB hooks above.
     mod input {
         use super::{CStr, Dispatcher, Mutex, MutexGuard, OnceLock, PoisonError, c_int, c_void};
 
@@ -511,7 +435,6 @@ pub mod linux {
             pub scale: f32,
         }
 
-        /// Windows remembered at once: the main one, and popups.
         const REMEMBERED: usize = 8;
 
         struct State {
@@ -581,8 +504,6 @@ pub mod linux {
             }
         }
 
-        /// The last position reported for the window the pointer is over, with
-        /// the left button, unscaled.
         pub fn pointer_now() -> Option<([f32; 2], bool)> {
             let state = state();
             let over = state.over?;
@@ -631,7 +552,6 @@ pub mod linux {
             let Some(dispatcher) = DISPATCHER.get() else {
                 return 0;
             };
-            // SAFETY: forwarded from the caller.
             unsafe { dispatcher(implementation, proxy, opcode, message, args) }
         }
 
@@ -648,8 +568,6 @@ pub mod linux {
             const BUTTON: u32 = 3;
             const BTN_LEFT: i32 = 0x110;
 
-            // SAFETY: libwayland passes as many words as the event has arguments,
-            // and each arm reads only those.
             let word = |at: usize| unsafe { args.add(at).read() };
             {
                 let mut state = state();
@@ -675,7 +593,6 @@ pub mod linux {
                     _ => {}
                 }
             }
-            // SAFETY: forwarding the event to the dispatcher it was meant for.
             unsafe { forward(implementation, proxy, opcode, message, args) }
         }
 
@@ -689,7 +606,6 @@ pub mod linux {
             const PREFERRED_BUFFER_SCALE: u32 = 2;
 
             if opcode == PREFERRED_BUFFER_SCALE {
-                // SAFETY: the event has one argument.
                 let factor = word_i32(unsafe { args.read() });
                 let surface = proxy.addr();
                 let mut state = state();
@@ -699,7 +615,6 @@ pub mod linux {
                 }
                 state.buffer_scales.push((surface, factor));
             }
-            // SAFETY: forwarding the event to the dispatcher it was meant for.
             unsafe { forward(implementation, proxy, opcode, message, args) }
         }
 
@@ -713,18 +628,12 @@ pub mod linux {
             const PREFERRED_SCALE: u32 = 0;
 
             if opcode == PREFERRED_SCALE {
-                // SAFETY: the event has one argument.
                 let scale = word_i32(unsafe { args.read() });
                 state().fractional = u32::try_from(scale).unwrap_or(0);
             }
-            // SAFETY: forwarding the event to the dispatcher it was meant for.
             unsafe { forward(implementation, proxy, opcode, message, args) }
         }
 
-        /// # Safety
-        ///
-        /// `event` is an event xcb returned: 32 bytes, and for a generic event 4
-        /// more for its full sequence and the 4-byte words its length counts.
         pub unsafe fn x11_event(event: *const u8) {
             const BUTTON_PRESS: u8 = 4;
             const BUTTON_RELEASE: u8 = 5;
@@ -737,12 +646,8 @@ pub mod linux {
             const LEFT: u32 = 1;
             const NOTIFY_POINTER: u8 = 5;
 
-            // SAFETY: forwarded from the caller; each kind below reads only within
-            // its own size.
             let read_u8 = |at: usize| unsafe { *event.add(at) };
-            // SAFETY: as above.
             let read_u16 = |at: usize| unsafe { event.add(at).cast::<u16>().read_unaligned() };
-            // SAFETY: as above.
             let read_u32 = |at: usize| unsafe { event.add(at).cast::<u32>().read_unaligned() };
             let kind = read_u8(0) & 0x7F;
             let (ty, window, at, detail) = match kind {

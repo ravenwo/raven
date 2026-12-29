@@ -1,8 +1,3 @@
-//! macOS desktop backend. Clipboard, links, notifications and the file picker
-//! go through the system's own command-line tools, and the tray is an
-//! `NSStatusItem` made through the Objective-C runtime on Discord's main
-//! thread, so the crate links nothing beyond libSystem.
-
 use std::{
     ffi::{CStr, CString, c_char, c_void},
     io::Write as _,
@@ -19,8 +14,6 @@ use std::{
 
 use crate::{Autostart, DesktopHost, Error, Pick, Pointer, TrayAction};
 
-/// Spawns `command` and waits for it on a background thread, so it never
-/// lingers as a zombie.
 fn spawn_reaped(command: &mut Command) -> Result<(), Error> {
     let mut child = command
         .env_remove("DYLD_INSERT_LIBRARIES")
@@ -37,9 +30,6 @@ fn spawn_reaped(command: &mut Command) -> Result<(), Error> {
     Ok(())
 }
 
-/// Runs an `AppleScript` that reads its text from `argv`, never from the
-/// script itself, so a quote in `title` or `body` can't change what runs.
-/// Returns what it printed, `None` when it failed or was cancelled.
 fn osascript(line: &str, title: &str, body: &str) -> Option<String> {
     let output = Command::new("/usr/bin/osascript")
         .env_remove("DYLD_INSERT_LIBRARIES")
@@ -71,7 +61,6 @@ fn launch_agent() -> Option<PathBuf> {
         .map(|home| PathBuf::from(home).join(format!("Library/LaunchAgents/{AGENT_LABEL}.plist")))
 }
 
-/// `&`, `<` and `>` escaped for a plist string.
 fn xml_text(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -111,8 +100,6 @@ impl DesktopHost for Host {
         .is_some_and(|button| button == "Yes")
     }
 
-    /// `$RAVEN`, which `raven-macos.sh` sets in the copy's
-    /// `LSEnvironment`, else where it installs `Raven.app`.
     fn launcher() -> Option<PathBuf> {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         std::env::var_os("RAVEN")
@@ -180,14 +167,11 @@ impl DesktopHost for Host {
 
     fn pick_path(pick: &Pick) -> Option<PathBuf> {
         let (title, extensions) = (pick.title, pick.extensions);
-        // SAFETY: only reads the calling thread's identity.
         if unsafe { pthread_main_np() } != 0 {
-            // SAFETY: on the main thread inside its run loop's autorelease pool.
             return unsafe { open_panel(title, extensions) };
         }
         let (tx, rx) = mpsc::channel();
         on_main(move || {
-            // SAFETY: on the main thread inside its autorelease pool.
             let picked = unsafe { open_panel(title, extensions) };
             let _ = tx.send(picked);
         });
@@ -195,8 +179,6 @@ impl DesktopHost for Host {
     }
 
     fn notify(title: &str, body: &str) {
-        // The text travels as arguments, never inside the script, so a plugin's
-        // quote can't change what runs.
         let mut script = Command::new("/usr/bin/osascript");
         script.args([
             "-e",
@@ -223,13 +205,8 @@ impl DesktopHost for Host {
     }
 }
 
-/// Re-renders every visible window, from any thread. A dirty layer alone only
-/// presents GPUI's last frame, while a key status change makes GPUI refresh
-/// the whole window.
 pub fn redraw_windows() {
     on_main(|| {
-        // SAFETY: on the main thread, where AppKit may be used; every object is
-        // checked for nil before it is messaged.
         unsafe {
             let app = send(class(c"NSApplication"), sel(c"sharedApplication"));
             let windows = send(app, sel(c"windows"));
@@ -255,25 +232,18 @@ pub fn redraw_windows() {
 }
 
 fn copy_pasteboard(text: &str) -> bool {
-    // SAFETY: only reads the calling thread's identity.
     if unsafe { pthread_main_np() } != 0 {
-        // SAFETY: on the main thread, inside its run loop's autorelease pool.
         return unsafe { write_pasteboard(text) };
     }
     let (tx, rx) = mpsc::channel();
     let text = text.to_owned();
     on_main(move || {
-        // SAFETY: on the main thread inside its autorelease pool.
         let _ = tx.send(unsafe { write_pasteboard(&text) });
     });
     rx.recv().unwrap_or(false)
 }
 
-/// # Safety
-///
-/// Must run on the main thread inside an autorelease pool.
 unsafe fn write_pasteboard(text: &str) -> bool {
-    // SAFETY: forwarded from the caller.
     unsafe {
         let cls = class(c"NSPasteboard");
         if cls.is_null() {
@@ -297,12 +267,8 @@ unsafe fn write_pasteboard(text: &str) -> bool {
     }
 }
 
-/// # Safety
-///
-/// Must run on the main thread inside an autorelease pool.
 unsafe fn open_panel(title: &str, extensions: &[&str]) -> Option<PathBuf> {
     const MODAL_OK: isize = 1;
-    // SAFETY: on the main thread; every AppKit object is checked for nil.
     unsafe {
         let cls = class(c"NSOpenPanel");
         if cls.is_null() {
@@ -317,7 +283,6 @@ unsafe fn open_panel(title: &str, extensions: &[&str]) -> Option<PathBuf> {
         send_bool(panel, sel(c"setCanChooseDirectories:"), false);
         send_bool(panel, sel(c"setAllowsMultipleSelection:"), false);
         let types = send(class(c"NSMutableArray"), sel(c"array"));
-        // No extensions allow any file, which an empty list would not.
         if !types.is_null() && !extensions.is_empty() {
             for ext in extensions {
                 send_id(types, sel(c"addObject:"), ns_string(ext));
@@ -374,25 +339,17 @@ unsafe extern "C" {
 }
 
 fn class(name: &CStr) -> Id {
-    // SAFETY: a lookup by NUL-terminated name, nil when missing.
     unsafe { objc_getClass(name.as_ptr()) }
 }
 
 fn sel(name: &CStr) -> Sel {
-    // SAFETY: registers or finds a selector by NUL-terminated name.
     unsafe { sel_registerName(name.as_ptr()) }
 }
 
-/// `objc_msgSend` cast to one method's exact signature, which arm64 needs
-/// since it passes variadic arguments differently.
 macro_rules! msg_send {
    ($name:ident ($($arg:ident: $ty:ty),* $(,)?) -> $ret:ty) => {
-      /// # Safety
-      ///
-      /// `object` is nil or responds to `selector` with this signature.
       #[allow(clippy::too_many_arguments, reason = "one per argument of the method")]
       unsafe fn $name(object: Id, selector: Sel $(, $arg: $ty)*) -> $ret {
-         // SAFETY: the caller matches the method's signature.
          unsafe {
             let send: unsafe extern "C" fn(Id, Sel $(, $ty)*) -> $ret =
                std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
@@ -423,17 +380,9 @@ msg_send!(send_tag() -> isize);
 
 pub mod input;
 
-/// An autoreleased `NSString`, stripping interior NUL bytes so `AppKit` calls
-/// that reject `nil` never throw `NSInvalidArgumentException`.
-///
-/// # Safety
-///
-/// On the main thread, inside its autorelease pool.
 unsafe fn ns_string(text: &str) -> Id {
     let cstr = CString::new(text)
         .unwrap_or_else(|_| CString::new(text.replace('\0', "")).unwrap_or_default());
-    // SAFETY: forwarded from the caller; `cstr` outlives the call, which copies
-    // it.
     unsafe {
         send_str(
             class(c"NSString"),
@@ -443,28 +392,19 @@ unsafe fn ns_string(text: &str) -> Id {
     }
 }
 
-/// Runs `work` on the main thread, where `AppKit` lives, through its dispatch
-/// queue, which GPUI's `NSApplication` run loop drains.
 fn on_main(work: impl FnOnce() + Send + 'static) {
     type Work = Box<dyn FnOnce() + Send>;
     extern "C" fn run(context: *mut c_void) {
-        // SAFETY: `context` is the `Box<Work>` `on_main` leaked, read back
-        // once.
         let work = unsafe { Box::from_raw(context.cast::<Work>()) };
         work();
     }
     let work: Box<Work> = Box::new(Box::new(work));
-    // SAFETY: the main queue lives as long as the process, and `run` takes
-    // back the box exactly once.
     unsafe {
         dispatch_async_f(&raw const _dispatch_main_q, Box::into_raw(work).cast(), run);
     }
 }
 
-/// The status item's menu calls this with the clicked item, whose tag is its
-/// index in [`TrayAction::MENU`]. Actions may block, so they run elsewhere.
 extern "C" fn tray_clicked(_this: Id, _selector: Sel, sender: Id) {
-    // SAFETY: AppKit passes the `NSMenuItem` that was clicked.
     let tag = unsafe { send_tag(sender, sel(c"tag")) };
     let Some(action) = usize::try_from(tag)
         .ok()
@@ -475,21 +415,13 @@ extern "C" fn tray_clicked(_this: Id, _selector: Sel, sender: Id) {
     spawn("raven-tray", move || action.run());
 }
 
-/// Runs `work` on a thread of its own, since `AppKit`'s may not block.
 fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
     let _ = thread::Builder::new().name(name.to_owned()).spawn(work);
 }
 
-/// One instance of a new `NSObject` subclass `name`, kept for the life of the
-/// process, whose methods are `(selector, imp, types)` tuples.
-///
-/// # Safety
-///
-/// On the main thread, and each `imp` matches its Objective-C `types` encoding.
 unsafe fn target_object(name: &CStr, methods: &[(&CStr, *const c_void, &CStr)]) -> Id {
     let mut target = class(name);
     if target.is_null() {
-        // SAFETY: registers a new subclass with the caller's methods.
         unsafe {
             target = objc_allocateClassPair(class(c"NSObject"), name.as_ptr(), 0);
             if target.is_null() {
@@ -501,17 +433,12 @@ unsafe fn target_object(name: &CStr, methods: &[(&CStr, *const c_void, &CStr)]) 
             objc_registerClassPair(target);
         }
     }
-    // SAFETY: a fresh instance of an `NSObject` subclass, owned forever.
     unsafe { send(send(target, sel(c"alloc")), sel(c"init")) }
 }
 
 fn start_status_item() {
-    /// `NSVariableStatusItemLength`.
     const VARIABLE_LENGTH: f64 = -1.0;
 
-    // SAFETY: on the main thread; every object is checked for nil before
-    // anything depends on it, and the item, menu and target are kept for the
-    // life of the process.
     unsafe {
         let bar = send(class(c"NSStatusBar"), sel(c"systemStatusBar"));
         let target = target_object(
@@ -574,9 +501,6 @@ struct Shortcut {
     run: fn(),
 }
 
-/// Raven's shortcuts while Discord is focused: Command-Shift-X opens its
-/// `DevTools`, which Discord leaves free. Matched by physical key code so
-/// non-Latin layouts (Russian, Greek, etc.) trigger the same key.
 const KVK_F1: u16 = 0x7A;
 const SHORTCUTS: [Shortcut; 0] = [];
 
@@ -584,12 +508,9 @@ const SHIFT: usize = 1 << 17;
 const CONTROL: usize = 1 << 18;
 const OPTION: usize = 1 << 19;
 const COMMAND: usize = 1 << 20;
-/// `NSEventModifierFlagShift | NSEventModifierFlagCommand`, and the mask of
-/// Shift, Control, Option and Command (ignoring Caps Lock and Fn).
 const COMMAND_SHIFT: usize = SHIFT | COMMAND;
 const MODIFIERS: usize = SHIFT | CONTROL | OPTION | COMMAND;
 
-/// An Objective-C block, laid out as the runtime reads one.
 #[repr(C)]
 struct Block {
     isa: *const c_void,
@@ -609,10 +530,7 @@ unsafe extern "C" {
     static _NSConcreteGlobalBlock: c_void;
 }
 
-/// `NSEvent *(^)(NSEvent *)`: runs a shortcut and swallows its key, or hands
-/// every other key on.
 extern "C" fn key_down(_block: *const Block, event: Id) -> Id {
-    // SAFETY: AppKit passes the `NSEvent` being dispatched.
     let (code, flags) = unsafe {
         (
             send_u16(event, sel(c"keyCode")),
@@ -627,7 +545,6 @@ extern "C" fn key_down(_block: *const Block, event: Id) -> Id {
         .iter()
         .find(|shortcut| shortcut.modifiers == pressed && code == shortcut.code)
     else {
-        // SAFETY: as above.
         let repeat = unsafe { send_get_bool(event, sel(c"isARepeat")) };
         return if take_plugin_key(code, pressed, repeat) {
             ptr::null_mut()
@@ -636,17 +553,11 @@ extern "C" fn key_down(_block: *const Block, event: Id) -> Id {
         };
     };
     log::info!("shortcuts: key {}", shortcut.label);
-    // Opening spawns a browser, which must not block the main thread.
     spawn("raven-shortcut", shortcut.run);
     ptr::null_mut()
 }
 
-/// Whether a plugin's `raven.ui.addShortcut` takes the key `code` pressed
-/// with `pressed`. Command stands in for Control, and Control itself is left
-/// to Discord. Repeats of a taken key are kept from Discord without running
-/// the plugin again.
 fn take_plugin_key(code: u16, pressed: usize, repeat: bool) -> bool {
-    /// `kVK_ANSI_*` key codes to their letter or digit, `?` for other keys.
     const ANSI: &[u8] = b"ASDFHGZXCV?BQWERYT123465?97?80?OU?IP?LJ?K????NM";
     static TAKEN: AtomicUsize = AtomicUsize::new(usize::MAX);
 
@@ -675,16 +586,13 @@ fn take_plugin_key(code: u16, pressed: usize, repeat: bool) -> bool {
 }
 
 fn start_shortcuts() {
-    /// `NSEventMaskKeyDown`.
     const KEY_DOWN: u64 = 1 << 10;
-    /// `BLOCK_IS_GLOBAL`: the runtime never copies or frees it.
     const IS_GLOBAL: i32 = 1 << 28;
     static DESCRIPTOR: BlockDescriptor = BlockDescriptor {
         reserved: 0,
         size: size_of::<Block>(),
     };
 
-    // Leaked, since the monitor keeps it for the life of the process.
     let block = Box::leak(Box::new(Block {
         isa: &raw const _NSConcreteGlobalBlock,
         flags: IS_GLOBAL,
@@ -692,8 +600,6 @@ fn start_shortcuts() {
         invoke: key_down,
         descriptor: &raw const DESCRIPTOR,
     }));
-    // SAFETY: on the main thread; the block has the handler's signature and
-    // outlives the monitor, which AppKit retains.
     let monitor = unsafe {
         send_monitor(
             class(c"NSEvent"),

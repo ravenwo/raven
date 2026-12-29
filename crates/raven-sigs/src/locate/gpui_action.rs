@@ -1,25 +1,3 @@
-//! GPUI's unit actions, by name with Discord's own `dyn Action` vtable, and
-//! `Window::dispatch_action`, which runs a boxed one on a window.
-//!
-//! Every `#[derive(Action)]` submits an `inventory` node, `{ value: &'static
-//! dyn ErasedNode, next }`, at start. Its value is a `MacroActionBuilder`,
-//! one pointer to a builder that writes the action's `MacroActionData`
-//! through the result slot, and `ActionRegistry::load_actions` walks the list
-//! calling each. Nothing in the image holds the list, which constructors link
-//! up at start, but every node's value shares the vtable whose `submit`
-//! loads the registry `load_actions` reads, so the nodes are the pointers to
-//! that vtable.
-//!
-//! A builder only stores constants: the name as `(ptr, len)` and the action's
-//! `build`, among others. A unit action's `build` is `Ok(Box::new(Unit))`
-//! dropping the JSON it took: it stores the dangling box, 1, and the action's
-//! vtable in its result slot and calls the JSON's drop, branching nowhere.
-//! Actions with a payload deserialize it or refuse with an error instead, and
-//! are left out.
-//!
-//! `Window::dispatch_action` is what `App::dispatch_action` hands the active
-//! window a `boxed_clone` of the action with.
-
 use std::iter;
 
 use raven_hook::arm64::Insn;
@@ -35,50 +13,29 @@ use crate::{
     only,
 };
 
-/// `ActionRegistry::load_actions` panics on a name registered twice.
 const LOAD_ACTIONS: &[u8] = b"Action with name `";
-/// `App::dispatch_action` logs this when the active window is gone.
 const WINDOW_NOT_FOUND: &[u8] = b"window not found";
-/// `submit` loads the registry and tail-calls `Registry::submit`, inside a
-/// frame on macOS x86-64.
 const MOST_SUBMIT: usize = 0x20;
 const SUBMIT_STEPS: usize = 6;
-/// Builders run 0x4e to 0x80 bytes.
 const MOST_BUILDER: usize = 0x200;
-/// A unit action's `build` runs 0x23 bytes on x86-64.
 const MOST_BUILD: usize = 0x80;
 const MOST_STEPS: usize = 0x40;
-/// Longer than any action's name.
 const MOST_NAME: u64 = 0x100;
-/// `Any::type_id`, the first method of a `dyn Action` vtable, past its drop,
-/// size and alignment.
 const TYPE_ID: isize = 0x18;
-/// `Action::boxed_clone`, the next.
 const BOXED_CLONE: isize = 0x20;
-/// Larger than the closure `App::dispatch_action` updates the window with.
 const MOST_CLOSURE: usize = 0x100;
 const WORD: usize = size_of::<u64>();
-/// Where [`app_dispatch`]'s walk seeds the App and the action's vtable, apart.
 const APP: isize = 0;
 const VTABLE: isize = 1 << 20;
 
-/// Discord's own unit actions and the function that dispatches one.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Actions {
-    /// `Window::dispatch_action(&mut Window, Box<dyn Action>, &mut App)`,
-    /// Rust's ABI: the Window, the box's data and vtable, then the App. It
-    /// keeps the box and drops it once the window ran the action.
     pub dispatch: usize,
-    /// Every action whose `build` makes a unit, in the order of their nodes'
-    /// addresses.
     pub units: Vec<Unit>,
 }
 
-/// An action that holds nothing, which a dangling pointer and its vtable
-/// make a whole `Box<dyn Action>` of.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Unit {
-    /// Its registered name, `namespace::Name`.
     pub name: String,
     pub vtable: usize,
 }
@@ -95,7 +52,6 @@ impl std::fmt::Display for Actions {
 }
 
 impl Actions {
-    /// The unit action registered as `name`.
     #[must_use]
     pub fn unit(&self, name: &str) -> Option<&Unit> {
         self.units.iter().find(|unit| unit.name == name)
@@ -136,10 +92,6 @@ pub fn actions(ix: &Index<'_>) -> Found<Actions> {
     })
 }
 
-/// The vtables of the action nodes' values, `[null drop, 8, 8, submit]`,
-/// one per codegen unit on some builds. Their `submit` loads the registry
-/// `load_actions` reads the list's head from, or the slot holding its address,
-/// and tail-calls `Registry::submit`.
 fn node_vtables(ix: &Index<'_>) -> Found<Vec<usize>> {
     let load = ix
         .literal(LOAD_ACTIONS)
@@ -193,14 +145,9 @@ fn node_vtables(ix: &Index<'_>) -> Found<Vec<usize>> {
     Ok(vtables)
 }
 
-/// What straight-line code leaves in each register: the constant it holds,
-/// an address, an immediate or a pointer read from a fixed slot, and whether
-/// it still holds what the result slot or one argument held on entry.
 struct Held {
     known: [Option<u64>; 32],
-    /// A bit per register holding the result slot.
     slots: u32,
-    /// A bit per register holding the argument.
     args: u32,
 }
 
@@ -221,7 +168,6 @@ impl Held {
         }
     }
 
-    /// The 8-byte stores `step` makes through the result slot, by offset.
     fn stores(&self, ix: &Index<'_>, step: &Step) -> Vec<(isize, Option<u64>)> {
         match step.op {
             Op::Store {
@@ -245,8 +191,6 @@ impl Held {
         }
     }
 
-    /// What the registers hold after `step`, a call aside. A load from a fixed
-    /// slot holds the pointer in it, as Linux reads one out of its GOT.
     fn step(&mut self, ix: &Index<'_>, step: &Step) {
         let set = match step.op {
             Op::Addr { reg, target } => Some((reg, u64::try_from(target).ok())),
@@ -285,7 +229,6 @@ impl Held {
         }
     }
 
-    /// What the registers hold after a call.
     fn call(&mut self, ix: &Index<'_>) {
         let clobbered = ix.isa.caller_saved();
         (self.slots, self.args) = (self.slots & !clobbered, self.args & !clobbered);
@@ -297,9 +240,6 @@ impl Held {
     }
 }
 
-/// The steps of the function at `start`, with macOS arm64's outlined stubs
-/// in place, or of its first `most` bytes where the unwind table leaves a leaf
-/// out, as Windows does.
 fn steps_of(ix: &Index<'_>, start: usize, most: usize) -> Vec<Step> {
     ix.func(start).map_or_else(
         |_| op::decode_head(ix.image, ix.isa, start, start + most, MOST_STEPS),
@@ -307,8 +247,6 @@ fn steps_of(ix: &Index<'_>, start: usize, most: usize) -> Vec<Step> {
     )
 }
 
-/// What a builder stores through its result slot, by offset, before it
-/// returns without calling or branching.
 fn stored(ix: &Index<'_>, builder: usize) -> Option<Vec<(isize, Option<u64>)>> {
     let (slot, arg) = (ix.isa.slot()?, ix.isa.slot_arg(0)?);
     let mut held = Held::new(slot, arg);
@@ -326,8 +264,6 @@ fn stored(ix: &Index<'_>, builder: usize) -> Option<Vec<(isize, Option<u64>)>> {
     None
 }
 
-/// The unit a builder describes, with the offsets of its name and `build`:
-/// one `(ptr, len)` naming it and one `build` of [`unit_vtable`]'s shape.
 fn built_unit(ix: &Index<'_>, builder: usize) -> Option<((isize, isize), Unit)> {
     let stores = stored(ix, builder)?;
     let at = |offset: isize| {
@@ -370,7 +306,6 @@ fn built_unit(ix: &Index<'_>, builder: usize) -> Option<((isize, isize), Unit)> 
     ))
 }
 
-/// `namespace::Name`, as `#[derive(Action)]` names an action.
 fn action_name(name: &str) -> bool {
     name.contains("::")
         && name
@@ -378,11 +313,6 @@ fn action_name(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b':')
 }
 
-/// The vtable a unit action's `build` returns: it stores 1 and the vtable
-/// through its result slot, at most dropping the JSON it took first and
-/// touching no memory but those and its own frame, branching nowhere. What
-/// follows drops the JSON, which macOS x86-64 2.0.101557 inlines with
-/// branches. The vtable must describe a type of size 0 and alignment 1.
 fn unit_vtable(ix: &Index<'_>, build: usize) -> Option<usize> {
     let (slot, json, first) = (ix.isa.slot()?, ix.isa.slot_arg(0)?, ix.isa.arg(0)?);
     let sp = ix.isa.sp();
@@ -442,12 +372,6 @@ fn unit_vtable(ix: &Index<'_>, build: usize) -> Option<usize> {
     .then_some(vtable)
 }
 
-/// `App::dispatch_action`: of the functions logging [`WINDOW_NOT_FOUND`], from
-/// the literal or from its own address, which macOS x86-64 0.1.0.2498 keeps in
-/// its code segment too, the one that falls back to the global listeners the
-/// way only it does: it raises `propagate_event`, a flag of the App, and
-/// reads `type_id` out of the vtable of the action it takes, which
-/// `App::is_action_available` reads too.
 fn app_dispatch(ix: &Index<'_>) -> Found<usize> {
     let (Some(app), Some(vtable)) = (ix.isa.arg(0), ix.isa.arg(2)) else {
         return Err("ISA has no argument registers".to_owned());
@@ -492,10 +416,6 @@ fn app_dispatch(ix: &Index<'_>) -> Found<usize> {
     only(found, "App::dispatch_action")
 }
 
-/// `Window::dispatch_action`: what `App::dispatch_action`, `app_dispatch`,
-/// hands the active window `action.boxed_clone()` with, the call right after
-/// the clone taking the box it returned. The clone runs in the closure the
-/// window is updated with, or inline.
 fn window_dispatch(ix: &Index<'_>, app_dispatch: usize) -> Found<usize> {
     let closures = ix
         .func(app_dispatch)?
@@ -528,8 +448,6 @@ fn window_dispatch(ix: &Index<'_>, app_dispatch: usize) -> Found<usize> {
     only(found, "Window::dispatch_action")
 }
 
-/// The functions `steps` call right after a `boxed_clone`, with the box's data
-/// as their second argument.
 fn handed_clones(ix: &Index<'_>, steps: &[Step]) -> Vec<usize> {
     let Some(data) = ix.isa.arg(1) else {
         return Vec::new();
@@ -552,9 +470,6 @@ fn handed_clones(ix: &Index<'_>, steps: &[Step]) -> Vec<usize> {
     handed
 }
 
-/// Whether the indirect call at `steps[at]` goes through a vtable's
-/// `boxed_clone`: its own operand on x86-64, or the register it calls, `rax`
-/// for Windows' CFG dispatch, last loaded from there.
 fn clones(ix: &Index<'_>, steps: &[Step], at: usize) -> bool {
     let target = match steps[at].native {
         Native::Arm64(Insn::Blr { rn }) => rn,

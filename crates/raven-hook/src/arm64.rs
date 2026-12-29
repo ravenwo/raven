@@ -1,113 +1,88 @@
-//! `AArch64` decoding for the locators that read arm64 code (macOS Phoenix):
-//! the few instruction forms they match on, and the `adrp` pairs that load an
-//! address.
-
 use std::ops::Range;
 
 use crate::image::{Format, Image};
 
-/// A register number, 31 for `sp`/`xzr` depending on the instruction.
 pub type Reg = u8;
 
-/// One decoded instruction. Anything else is [`Insn::Other`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Insn {
-    /// `adrp rd, page`.
     Adrp {
         rd: Reg,
         page: usize,
     },
-    /// `adr rd, target`, which ELF linkers relax an in-reach `adrp; add` to.
     Adr {
         rd: Reg,
         target: usize,
     },
-    /// `add rd, rn, #imm` (`mov rd, sp` included).
     AddImm {
         rd: Reg,
         rn: Reg,
         imm: usize,
     },
-    /// `cmp rn, #imm`, `subs xzr/wzr, rn, #imm`.
     CmpImm {
         rn: Reg,
         imm: usize,
         wide: bool,
     },
-    /// `cmn rn, #imm`, `adds xzr/wzr, rn, #imm`: a compare with `-imm`.
     CmnImm {
         rn: Reg,
         imm: usize,
         wide: bool,
     },
-    /// `cmp rn, rm`, `subs xzr/wzr, rn, rm` with no shift.
     CmpReg {
         rn: Reg,
         rm: Reg,
         wide: bool,
     },
-    /// `ldr`/`ldrb`/`ldrh` with an unsigned scaled offset: `size` bytes at
-    /// `[rn, #offset]`.
     Load {
         rt: Reg,
         rn: Reg,
         offset: usize,
         size: usize,
     },
-    /// `ldr`/`ldrb`/`ldrh` of `size` bytes at `[rn, rm]`, with any extend or
-    /// shift of `rm`.
     LoadReg {
         rt: Reg,
         rn: Reg,
         rm: Reg,
         size: usize,
     },
-    /// `str`/`strb`/`strh` with an unsigned scaled offset.
     Store {
         rt: Reg,
         rn: Reg,
         offset: usize,
         size: usize,
     },
-    /// `movz rd, #imm, lsl #shift`.
     MovZ {
         rd: Reg,
         imm: u64,
         wide: bool,
     },
-    /// `movk rd, #imm, lsl #shift`, which keeps `rd`'s other bits.
     MovK {
         rd: Reg,
         imm: u16,
         shift: u8,
         wide: bool,
     },
-    /// `movn rd, #imm` (the value is `!imm`).
     MovN {
         rd: Reg,
         imm: u64,
         wide: bool,
     },
-    /// `bic rd, rn, rm` with no shift, `rn & !rm`.
     Bic {
         rd: Reg,
         rn: Reg,
         rm: Reg,
         wide: bool,
     },
-    /// `mov rd, rm` (`orr rd, xzr, rm`).
     MovReg {
         rd: Reg,
         rm: Reg,
         wide: bool,
     },
-    /// `and rd, rn, #0xff` style masks are left as [`Insn::Other`]; this is
-    /// `cset rd, cond`.
     Cset {
         rd: Reg,
         cond: u8,
     },
-    /// `csinc rd, rn, rm, cond`: `rd = cond ? rn : rm + 1`.
     Csinc {
         rd: Reg,
         rn: Reg,
@@ -136,15 +111,12 @@ pub enum Insn {
         nonzero: bool,
         target: usize,
     },
-    /// A pre- or post-indexed load or store (`[rn, #imm]!`, `[rn], #imm`),
-    /// integer or SIMD, which moves `rn` by `imm`.
     Writeback {
         rt: Reg,
         rn: Reg,
         imm: isize,
         load: bool,
     },
-    /// `ldadd rs, rt, [rn]` of `size` bytes, in any memory ordering.
     LdAdd {
         rs: Reg,
         rt: Reg,
@@ -161,7 +133,6 @@ pub enum Insn {
     Other(u32),
 }
 
-/// Condition codes as encoded.
 pub mod cond {
     pub const EQ: u8 = 0;
     pub const NE: u8 = 1;
@@ -176,7 +147,6 @@ const fn rel(pc: usize, imm: u32, bits: u32) -> usize {
     pc.wrapping_add_signed(sign_extend(imm, bits) * 4)
 }
 
-/// Decodes `word` at `pc`.
 #[must_use]
 #[expect(
     clippy::too_many_lines,
@@ -214,7 +184,6 @@ pub fn decode(word: u32, pc: usize) -> Insn {
                 target: pc.wrapping_add_signed(sign_extend((immhi << 2) | immlo, 21)),
             }
         }
-        // add (immediate), 32 or 64 bit, flags not set.
         _ if word & 0x7F80_0000 == 0x1100_0000 => {
             let shift = (word >> 22) & 1;
             let imm = ((word >> 10) & 0xFFF) as usize;
@@ -224,7 +193,6 @@ pub fn decode(word: u32, pc: usize) -> Insn {
                 imm: imm << (12 * shift),
             }
         }
-        // subs (immediate) to the zero register: cmp.
         _ if word & 0x7F80_0000 == 0x7100_0000 && rd == 31 => {
             let shift = (word >> 22) & 1;
             let imm = ((word >> 10) & 0xFFF) as usize;
@@ -234,7 +202,6 @@ pub fn decode(word: u32, pc: usize) -> Insn {
                 wide,
             }
         }
-        // adds (immediate) to the zero register: cmn.
         _ if word & 0x7F80_0000 == 0x3100_0000 && rd == 31 => {
             let shift = (word >> 22) & 1;
             let imm = ((word >> 10) & 0xFFF) as usize;
@@ -244,20 +211,17 @@ pub fn decode(word: u32, pc: usize) -> Insn {
                 wide,
             }
         }
-        // subs (shifted register, unshifted) to the zero register: cmp.
         _ if word & 0x7FE0_FC00 == 0x6B00_0000 && rd == 31 => Insn::CmpReg {
             rn,
             rm: ((word >> 16) & 0x1F) as Reg,
             wide,
         },
-        // ldr/str (immediate, pre- or post-index), integer or SIMD.
         _ if word & 0x3B20_0400 == 0x3800_0400 => Insn::Writeback {
             rt: rd,
             rn,
             imm: sign_extend((word >> 12) & 0x1FF, 9),
             load: (word >> 22) & 1 == 1,
         },
-        // ldr/str (unsigned immediate), integer registers: size 0..3, opc 0/1.
         _ if word & 0x3B00_0000 == 0x3900_0000 && (word >> 26) & 1 == 0 => {
             let size = 1usize << (word >> 30);
             let opc = (word >> 22) & 3;
@@ -300,27 +264,23 @@ pub fn decode(word: u32, pc: usize) -> Insn {
                 wide,
             }
         }
-        // ldr (register offset), integer registers.
         _ if word & 0x3FE0_0C00 == 0x3860_0800 => Insn::LoadReg {
             rt: rd,
             rn,
             rm: ((word >> 16) & 0x1F) as Reg,
             size: 1 << (word >> 30),
         },
-        // bic rd, rn, rm (no shift).
         _ if word & 0x7FE0_FC00 == 0x0A20_0000 => Insn::Bic {
             rd,
             rn,
             rm: ((word >> 16) & 0x1F) as Reg,
             wide,
         },
-        // orr rd, zr, rm (no shift).
         _ if word & 0x7FE0_FFE0 == 0x2A00_03E0 => Insn::MovReg {
             rd,
             rm: ((word >> 16) & 0x1F) as Reg,
             wide,
         },
-        // csinc rd, zr, zr, invert(cond).
         _ if word & 0x7FFF_0FE0 == 0x1A9F_07E0 => Insn::Cset {
             rd,
             cond: (((word >> 12) & 0xF) ^ 1) as u8,
@@ -357,7 +317,6 @@ pub fn decode(word: u32, pc: usize) -> Insn {
     }
 }
 
-/// The instructions of `code` at `pc`, one per word.
 pub fn decode_all(code: &[u8], pc: usize) -> impl Iterator<Item = (usize, Insn)> + '_ {
     code.as_chunks::<4>()
         .0
@@ -370,7 +329,6 @@ pub fn decode_all(code: &[u8], pc: usize) -> impl Iterator<Item = (usize, Insn)>
         })
 }
 
-/// Decodes up to `count` arm64 instructions starting at `pc` into `(addr, text)`.
 #[must_use]
 pub fn disasm(code: &[u8], pc: usize, count: usize) -> Vec<(usize, String)> {
     code.as_chunks::<4>()
@@ -525,7 +483,6 @@ fn format_insn(word: u32, pc: usize) -> String {
     }
 }
 
-/// The decoded body of the function holding `addr`, from its start.
 #[must_use]
 pub fn function(image: &Image<'_>, addr: usize) -> Option<(usize, Vec<(usize, Insn)>)> {
     let (start, end) = image.function_bounds(addr)?;
@@ -533,17 +490,13 @@ pub fn function(image: &Image<'_>, addr: usize) -> Option<(usize, Vec<(usize, In
     Some((start, decode_all(code, start).collect()))
 }
 
-/// How far after an `adrp` its `add` or `ldr` is looked for. Compilers keep
-/// the pair close but schedule other instructions between them.
 const PAIR_REACH: usize = 12;
 
-/// Words each worker thread scans when building the reference index.
 const CHUNK_WORDS: usize = 1 << 21;
 
 struct RefIndex {
     base: usize,
     exec_bytes: usize,
-    // packed `((target - base) << 32) | (site - base)`, sorted for binary search
     refs: Vec<u64>,
 }
 
@@ -559,7 +512,6 @@ fn exec_summary(image: &Image<'_>) -> Option<(usize, usize, usize)> {
         }
         max_end = max_end.max(seg.addr.saturating_add(seg.bytes.len()));
     }
-    // Only cache real binaries; small test images scan directly.
     if exec_bytes < (1 << 20) || max_end.saturating_sub(base) > u32::MAX as usize {
         return None;
     }
@@ -611,9 +563,6 @@ fn indexed_ranges(image: &Image<'_>, targets: &[Range<usize>]) -> Option<Vec<(us
     })
 }
 
-/// Scans `words[from..to]` (warming `adrp` pages up to `PAIR_REACH` words
-/// early) and invokes `on_ref(site, target)` for every `adrp` pair and direct
-/// branch in `[from, to)`.
 fn scan_chunk_refs(
     segment_addr: usize,
     words: &[[u8; 4]],
@@ -622,7 +571,6 @@ fn scan_chunk_refs(
     veneer: &(dyn Fn(usize) -> Option<usize> + Sync),
     mut on_ref: impl FnMut(usize, usize),
 ) {
-    // The last `adrp` each register got, by its instruction index.
     let mut pages = [(usize::MAX, 0usize); 32];
     let warm = from.saturating_sub(PAIR_REACH);
     for (offset, &raw) in words[warm..to].iter().enumerate() {
@@ -656,9 +604,6 @@ fn scan_chunk_refs(
     }
 }
 
-/// Where the linker veneer at `target` jumps, on ELF builds past the 128 MB
-/// `bl` reach that put a lone `b` in front of far callees. A branch to the
-/// veneer then also counts as one to its target. Mach-O builds have none.
 fn veneer_target(image: &Image<'_>, target: usize) -> Option<usize> {
     if image.function_starts.is_some() {
         return None;
@@ -673,9 +618,6 @@ fn veneer_target(image: &Image<'_>, target: usize) -> Option<usize> {
     }
 }
 
-/// Where the PE range extension thunk at `target` jumps. The MSVC and lld
-/// linkers put `adrp x16, P; add x16, x16, #lo; br x16` between a `bl` and
-/// a callee past its 128 MB reach.
 #[must_use]
 pub fn thunk_target(image: &Image<'_>, target: usize) -> Option<usize> {
     let word = |at: usize| Some(u32::from_le_bytes(image.read(at, 4)?.try_into().ok()?));
@@ -734,11 +676,6 @@ fn build_ref_index(image: &Image<'_>, base: usize, max_end: usize) -> Option<Vec
     Some(crate::sorted::join(runs))
 }
 
-/// `(site, target)` for every `adrp` pair (`add` or load) and direct branch in
-/// executable code that lands in one of `targets`. The site is the pair's
-/// second instruction.
-///
-/// `targets` are sorted and disjoint, so many anchors cost one pass.
 #[must_use]
 pub fn code_refs(image: &Image<'_>, targets: &[Range<usize>]) -> Vec<(usize, usize)> {
     if targets.is_empty() {
@@ -783,11 +720,8 @@ pub fn code_refs(image: &Image<'_>, targets: &[Range<usize>]) -> Vec<(usize, usi
     found
 }
 
-/// Bytes [`absolute_jump`] writes over a hooked function's start.
 pub const JUMP_LEN: usize = 16;
 
-/// `ldr x16, #8; br x16; .quad to`, which clobbers only `x16`, the
-/// intra-procedure scratch register calls may already clobber.
 #[must_use]
 pub fn absolute_jump(to: usize) -> [u8; JUMP_LEN] {
     let mut jump = [0; JUMP_LEN];
@@ -797,9 +731,6 @@ pub fn absolute_jump(to: usize) -> [u8; JUMP_LEN] {
     jump
 }
 
-/// `ldr x3, #16; ldr x3, [x3]; ldr x16, #16; br x16; .quad slot; .quad
-/// detour`: jumps to `detour` with the word at `slot` in `x3`, preserving
-/// `x0..=x2`.
 #[must_use]
 pub fn pass_x3_stub(detour: usize, slot: usize) -> [u8; 32] {
     let mut stub = [0; 32];
@@ -812,38 +743,31 @@ pub fn pass_x3_stub(detour: usize, slot: usize) -> [u8; 32] {
     stub
 }
 
-/// `nop`.
 const NOP: u32 = 0xD503_201F;
 
-/// `mov xd, xm`.
 const fn mov(d: u32, m: u32) -> u32 {
     0xAA00_03E0 | (m << 16) | d
 }
 
-/// Code that calls `target`, which returns through `x8`, the x86-64 way.
-///
-/// The runtime is written for x86-64's convention: the return slot comes
-/// first, the arguments follow (up to eight, the eighth on the stack), and the
-/// slot comes back in `x0`.
 #[must_use]
 pub fn sret_caller(target: usize) -> Vec<u8> {
     let mut words = vec![
-        0xA9BE_7BFD, // stp x29, x30, [sp, #-32]!
-        0x9100_03FD, // mov x29, sp
-        0xF900_0BF3, // str x19, [sp, #16]
+        0xA9BE_7BFD,
+        0x9100_03FD,
+        0xF900_0BF3,
         mov(19, 0),
         mov(8, 0),
     ];
     words.extend((0..7).map(|reg| mov(reg, reg + 1)));
     words.extend([
-        0xF940_13E7, // ldr x7, [sp, #32]: the caller's first stack word
-        NOP,         // keeps the target below 8-byte aligned
-        0x5800_00D0, // ldr x16, #24: the target below
-        0xD63F_0200, // blr x16
+        0xF940_13E7,
+        NOP,
+        0x5800_00D0,
+        0xD63F_0200,
         mov(0, 19),
-        0xF940_0BF3, // ldr x19, [sp, #16]
-        0xA8C2_7BFD, // ldp x29, x30, [sp], #32
-        0xD65F_03C0, // ret
+        0xF940_0BF3,
+        0xA8C2_7BFD,
+        0xD65F_03C0,
     ]);
     let mut code = words
         .iter()
@@ -853,12 +777,6 @@ pub fn sret_caller(target: usize) -> Vec<u8> {
     code
 }
 
-/// Code that takes an arm64 call and hands it to `detour` the x86-64 way.
-///
-/// The return slot moves from `x8` to the first argument and the arguments
-/// after it, as [`sret_caller`] passes them. The arm64 caller ignores `x0` on
-/// return. With `return_arg`, the caller's return address also arrives in
-/// that argument register, past the function's own arguments.
 #[must_use]
 pub fn sret_callee(detour: usize, return_arg: Option<u32>) -> Vec<u8> {
     let mut words = (1..8)
@@ -875,28 +793,23 @@ pub fn sret_callee(detour: usize, return_arg: Option<u32>) -> Vec<u8> {
     code
 }
 
-/// [`sret_callee`] for a function that reads all eight argument registers.
-///
-/// It calls `detour` instead of jumping there, so `x7` can follow the slot and
-/// `x0` to `x6` as the ninth argument, on the stack, where [`sret_caller`]
-/// reads it back.
 #[must_use]
 pub fn sret_callee_full(detour: usize) -> Vec<u8> {
     let mut words = vec![
-        0xD100_83FF, // sub sp, sp, #32
-        0xA901_7BFD, // stp x29, x30, [sp, #16]
-        0x9100_43FD, // add x29, sp, #16
-        0xF900_03E7, // str x7, [sp]
+        0xD100_83FF,
+        0xA901_7BFD,
+        0x9100_43FD,
+        0xF900_03E7,
     ];
     words.extend((1..8).rev().map(|reg| mov(reg, reg - 1)));
     words.extend([
         mov(0, 8),
-        0x5800_00D0, // ldr x16, #24: the detour below
-        0xD63F_0200, // blr x16
-        0xA941_7BFD, // ldp x29, x30, [sp, #16]
-        0x9100_83FF, // add sp, sp, #32
-        0xD65F_03C0, // ret
-        NOP,         // keeps the detour below 8-byte aligned
+        0x5800_00D0,
+        0xD63F_0200,
+        0xA941_7BFD,
+        0x9100_83FF,
+        0xD65F_03C0,
+        NOP,
     ]);
     let mut code = words
         .iter()
@@ -906,34 +819,25 @@ pub fn sret_callee_full(detour: usize) -> Vec<u8> {
     code
 }
 
-/// The argument registers an [`observe_stub`] saves for its observer, as they
-/// were on entry.
 #[cfg(all(any(target_os = "macos", windows), target_arch = "aarch64"))]
 #[repr(C)]
 pub struct Regs {
-    /// `x0` to `x8`, `x8` holding the return slot of a large return.
     pub x: [u64; 9],
-    /// `x30`, the caller's return address.
     pub ret: u64,
     pub v: [u128; 8],
 }
 
 #[cfg(all(any(target_os = "macos", windows), target_arch = "aarch64"))]
 impl Regs {
-    /// The first four integer arguments, `x0` to `x3`.
     #[must_use]
     pub const fn args(&self) -> [u64; 4] {
         [self.x[0], self.x[1], self.x[2], self.x[3]]
     }
 }
 
-/// Called on every entry of an observed function, on the caller's thread,
-/// with the context passed to [`observe`]. It must not unwind.
 #[cfg(all(any(target_os = "macos", windows), target_arch = "aarch64"))]
 pub type Observer = extern "C" fn(ctx: usize, regs: &Regs);
 
-/// Code that saves `x0` to `x8`, `x30` and `q0` to `q7` as a `Regs`, calls
-/// `observer(ctx, &regs)`, restores them and jumps to the word at `slot`.
 #[must_use]
 pub fn observe_stub(observer: usize, ctx: usize, slot: usize) -> Vec<u8> {
     const FRAME: u32 = 0xD0;
@@ -980,12 +884,6 @@ pub fn observe_stub(observer: usize, ctx: usize, slot: usize) -> Vec<u8> {
     code
 }
 
-/// Makes every call to the function at `addr` run `observer(ctx, regs)` first,
-/// then the function unchanged, through a sunhook entry hook.
-///
-/// # Safety
-///
-/// `addr` starts a function.
 #[cfg(all(any(target_os = "macos", windows), target_arch = "aarch64"))]
 pub unsafe fn observe(
     image: &Image<'static>,
@@ -1007,9 +905,6 @@ pub unsafe fn observe(
         message: "no memory for the stub".to_owned(),
     })?;
     let (target, stub) = image.hook_targets(addr, stub)?;
-    // SAFETY: forwarded from the caller, the stub keeps the function's
-    // arguments, and sunhook fills `slot` before the jump to the stub is
-    // written.
     let hook = unsafe { crate::Inline::attach_into(target, stub, slot) }?;
     Ok(crate::Observed { addr, hook })
 }
@@ -1052,7 +947,6 @@ mod tests {
 
     #[test]
     fn decodes_writeback_loads() {
-        // ldr q0, [x3, #0xb8]!
         assert_eq!(
             decode(0x3CCB_8C60, 0),
             Insn::Writeback {
@@ -1062,7 +956,6 @@ mod tests {
                 load: true,
             }
         );
-        // ldr w8, [x3, #0xe8]!
         assert_eq!(
             decode(0xB84E_8C68, 0),
             Insn::Writeback {
@@ -1123,7 +1016,6 @@ mod tests {
                 wide: false,
             }
         );
-        // bl -0x30a8 at 0x10000.
         assert_eq!(
             decode(0x97FF_F3D6, 0x10000),
             Insn::Bl {

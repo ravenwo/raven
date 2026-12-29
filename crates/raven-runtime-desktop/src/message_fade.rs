@@ -1,11 +1,3 @@
-//! Skips message arrival and deletion fades for the
-//! `no-animation-message-fade` tweak ([`raven_sigs::locate::message_fade`]).
-//!
-//! Redirects only the arrival and deletion renders' calls to Mana's
-//! instant-motion check so that while enabled they take the instant path (the
-//! same path used when the window is unfocused), leaving every other caller
-//! untouched.
-
 use std::sync::{
     OnceLock,
     atomic::{AtomicBool, Ordering},
@@ -14,7 +6,6 @@ use std::sync::{
 use raven_hook::image::Image;
 use raven_sigs::locate::message_fade;
 
-/// `fn(&App) -> bool`.
 type InstantFn = unsafe extern "C" fn(*mut u8) -> bool;
 
 static INSTANT: OnceLock<InstantFn> = OnceLock::new();
@@ -32,14 +23,12 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
         }
     };
     let detour = instant_detour as *const () as usize;
-    // SAFETY: runs before Discord's threads; `detour` matches the check's ABI.
     let Some(orig) = (unsafe {
         crate::hook_call::<InstantFn>(image, found.arrival, detour, "message fade arrival")
     }) else {
         return;
     };
     let _ = INSTANT.set(orig);
-    // SAFETY: runs before Discord's threads; same check ABI at the deletion site.
     if unsafe {
         crate::hook_call::<InstantFn>(image, found.deletion, detour, "message fade deletion")
     }
@@ -66,6 +55,5 @@ extern "C" fn instant_detour(app: *mut u8) -> bool {
     if ON.load(Ordering::Acquire) {
         return true;
     }
-    // SAFETY: forwards to Mana's original instant-motion check with its argument.
     unsafe { INSTANT.wait()(app) }
 }

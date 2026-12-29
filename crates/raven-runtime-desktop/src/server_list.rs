@@ -1,11 +1,3 @@
-//! Plugin buttons under Home in the server list, for
-//! `raven.ui.addServerListButton`.
-//!
-//! A detour on the function that draws the list's entries puts the buttons in
-//! a column under Home's, the first entry. The list keeps the height it
-//! measured for each entry, so when the buttons come or go, the list's render
-//! first has it measure them all again.
-
 use std::{
     ffi::c_void,
     panic::{self, AssertUnwindSafe},
@@ -30,16 +22,11 @@ use crate::{
     modal,
 };
 
-/// A plugin's button, as drawn.
 pub struct Button {
     pub id: u64,
     pub label: String,
 }
 
-/// `fn(out, &Rail, index, u32, bool, window, cx) -> out`, with one more
-/// word before the window from build 2383. The small arguments ride in whole
-/// registers or stack slots, so all pass through as `usize`, and older builds
-/// never read the extra last one.
 type ItemFn = unsafe extern "C" fn(
     *mut RawAnyElement,
     *mut u8,
@@ -51,42 +38,29 @@ type ItemFn = unsafe extern "C" fn(
     usize,
 ) -> *mut RawAnyElement;
 
-/// `fn(out, &Rail, window, cx) -> out`, the list's render.
 type RenderFn = unsafe extern "C" fn(*mut u8, *mut u8, *mut c_void, *mut c_void) -> *mut u8;
-/// `ListState::remeasure(&self)`.
 type RemeasureFn = unsafe extern "C" fn(*mut u8);
 
-/// The list's render and what it takes to measure the entries again.
 struct Heights {
     render: RenderFn,
     list: rail::List,
     remeasure: RemeasureFn,
 }
 
-/// Home's index among the entries.
 const HOME: usize = 0;
-/// Space between Home and the buttons, and under the last button.
 const GAP_PX: f32 = 8.0;
-/// `AlignItems::Center`, and `JustifyContent::Center`.
 const ALIGN_CENTER: u8 = 4;
 const JUSTIFY_CENTER: u8 = 4;
-/// `CursorStyle::PointingHand`.
 const CURSOR_POINTING_HAND: u8 = 5;
-/// A server's icon is this wide, and so are the buttons.
 const BUTTON_PX: f32 = 48.0;
 const FONT_PX: f32 = 11.0;
 const SEMIBOLD: f32 = 600.0;
 
 static ORIGINAL: OnceLock<ItemFn> = OnceLock::new();
 static HEIGHTS: OnceLock<Heights> = OnceLock::new();
-/// Set when the buttons came or went since the list last measured Home.
 static REMEASURE: AtomicBool = AtomicBool::new(false);
 static BUTTONS: Mutex<Vec<Button>> = Mutex::new(Vec::new());
 
-/// Hooks the server list's entries and its render from [`crate::prepare`].
-/// Both are found before either is hooked: the entries without the render
-/// would leave the buttons over the first server, and the render alone draws
-/// nothing.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     if !gpui::supports_push_any() {
         log::warn!("server list: GPUI push primitives unavailable, no plugin buttons");
@@ -102,8 +76,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             return;
         }
     };
-    // SAFETY: runs before Discord's threads, and `render` has the list
-    // render's ABI with the return slot first.
     let Some(original) = (unsafe {
         crate::hook_sret::<RenderFn>(
             image,
@@ -117,11 +89,8 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     let _ = HEIGHTS.set(Heights {
         render: original,
         list,
-        // SAFETY: the locator found `ListState::remeasure(&self)` there.
         remeasure: unsafe { std::mem::transmute::<usize, RemeasureFn>(list.remeasure) },
     });
-    // SAFETY: as above, and `item` has the entry renderer's ABI with the
-    // return slot first.
     if let Some(original) = unsafe {
         crate::hook_sret::<ItemFn>(image, entries, item as *const () as usize, "server list")
     } {
@@ -130,15 +99,12 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     }
 }
 
-/// Whether buttons can be drawn: both hooks are in.
 pub fn ready() -> bool {
     ORIGINAL.get().is_some() && HEIGHTS.get().is_some()
 }
 
-/// Adds or replaces the button with `button.id` and redraws.
 pub fn set(button: Button) {
     let mut buttons = BUTTONS.lock().unwrap_or_else(PoisonError::into_inner);
-    // A new label can wrap to another line, so Home's height changes too.
     if let Some(known) = buttons.iter_mut().find(|known| known.id == button.id) {
         *known = button;
     } else {
@@ -169,18 +135,11 @@ pub fn invalidate() {
 
 extern "C" fn render(out: *mut u8, rail: *mut u8, window: *mut c_void, cx: *mut c_void) -> *mut u8 {
     #[cfg(any(x86_desktop, target_os = "macos"))]
-    // SAFETY: Rail::render receives the live Window on GPUI's UI thread.
     unsafe {
         crate::redraw::capture(crate::redraw::Target::ServerRail, window)
     };
-    // The jump is written just before `HEIGHTS` is set, all before Discord
-    // runs.
     let heights = HEIGHTS.wait();
     if !rail.is_null() && REMEASURE.swap(false, Ordering::AcqRel) {
-        // SAFETY: Discord hands its live `Rail`, whose list field points at the
-        // box of its `RefCell`d state, an `Rc` allocation and so 8-aligned.
-        // `remeasure` panics on a held borrow, so a borrowed list waits for the
-        // next render.
         unsafe {
             let field = rail.offset(heights.list.field);
             let state = field.cast::<*const u8>().read_unaligned();
@@ -198,7 +157,6 @@ extern "C" fn render(out: *mut u8, rail: *mut u8, window: *mut c_void, cx: *mut 
             }
         }
     }
-    // SAFETY: the trampoline runs the original with Phoenix's arguments.
     unsafe { (heights.render)(out, rail, window, cx) }
 }
 
@@ -212,10 +170,7 @@ extern "C" fn item(
     a6: usize,
     a7: usize,
 ) -> *mut RawAnyElement {
-    // The jump is written just before `ORIGINAL` is set, all before Discord
-    // runs.
     let original = *ORIGINAL.wait();
-    // SAFETY: the trampoline runs the original with Phoenix's arguments.
     let returned = unsafe { original(out, rail, index, a3, a4, a5, a6, a7) };
     if index == HOME && !returned.is_null() {
         let _ = panic::catch_unwind(AssertUnwindSafe(|| decorate(returned)));
@@ -223,7 +178,6 @@ extern "C" fn item(
     returned
 }
 
-/// Puts Home's element, which `sret` holds, in a column above the buttons.
 fn decorate(sret: *mut RawAnyElement) {
     let buttons = BUTTONS.lock().unwrap_or_else(PoisonError::into_inner);
     if buttons.is_empty() {
@@ -236,11 +190,8 @@ fn decorate(sret: *mut RawAnyElement) {
         s.set(s.at.align_items, ALIGN_CENTER);
         s.length(s.at.padding[2], gpui_px(GAP_PX));
     });
-    // SAFETY: moves Home's element out of `sret`, which gets it back or the
-    // column holding it.
     let mut home = unsafe { ptr::read(sret) };
     if !push_any(&mut column, &mut home) {
-        // SAFETY: puts back the element read above, which nothing took.
         unsafe { ptr::write(sret, home) };
         return;
     }
@@ -254,8 +205,6 @@ fn decorate(sret: *mut RawAnyElement) {
     crate::health::slot_drawn(raven_runtime::MountSlot::ServerList);
 }
 
-/// A button as wide as a server's icon, its label small and centered on the
-/// surface the server list's own controls use.
 fn pill(button: &Button) -> Option<RawDiv> {
     let palette = raven_palette();
     let mut pill = h_row(0.0, false)?;
@@ -280,7 +229,6 @@ fn pill(button: &Button) -> Option<RawDiv> {
         s.length(s.at.line_height, gpui_px(FONT_PX + 3.0));
         s.hsla(s.at.text_color, color_to_hsla(palette.text_muted, None));
         if let Some(field) = s.at.font_weight {
-            // `Some(FontWeight(weight))`, laid out as `Some(f32)`.
             s.float(field, SEMIBOLD);
         }
     });
@@ -289,13 +237,10 @@ fn pill(button: &Button) -> Option<RawDiv> {
         return None;
     }
     pill = push_div(pill, label);
-    // The id is never 0, so the data pointer is never null.
     modal::listen_mouse_down(&mut pill, button.id as *mut u8, &PRESS_VTBL);
     Some(pill)
 }
 
-/// A press on a button. It is zero-sized, so the button's id rides in its data
-/// pointer, which GPUI never reads or frees.
 static PRESS_VTBL: RcFnVtbl = RcFnVtbl {
     drop_in_place: noop_drop as *const c_void,
     size: 0,
@@ -308,7 +253,6 @@ static PRESS_VTBL: RcFnVtbl = RcFnVtbl {
 
 const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
 
-/// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
 unsafe fn press(
     data: *const u8,
     _event: *mut u8,
@@ -327,7 +271,6 @@ unsafe fn press(
     });
 }
 
-/// The thread that runs presses, kept only once it started.
 fn worker() -> Option<&'static mpsc::Sender<u64>> {
     static WORKER: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
     static STARTING: Mutex<()> = Mutex::new(());

@@ -1,11 +1,3 @@
-//! Keeps a theme with a background shader from leaving Discord see-through.
-//!
-//! Such a theme makes its surfaces translucent for shader-background's
-//! shader under them. Where nothing draws there, GPUI's window clears to
-//! transparent and the desktop shows through, so [`drawn`] lets
-//! `mana_theme` show the surfaces opaque until a native library says it
-//! draws, and [`check`] tells the user once why none does.
-
 use std::{
     collections::BTreeSet,
     sync::{Mutex, PoisonError},
@@ -15,27 +7,19 @@ use raven_runtime::native::{self, Backdrop};
 
 use crate::notices;
 
-/// The plugin that draws theme background shaders.
 const SHADER_PLUGIN: &str = "shader-background";
 
-/// Why no shader draws, each shown once a run.
 static SHOWN: Mutex<BTreeSet<Reason>> = Mutex::new(BTreeSet::new());
 
-/// Whether a native library draws behind the window, so translucent
-/// surfaces have something opaque under them.
 pub fn drawn() -> bool {
     native::backdrop() == Backdrop::Drawn
 }
 
-/// After a native library said whether it draws, or the user answered its
-/// plugin's native code question.
 pub fn changed() {
     crate::mana_theme::backdrop_changed();
     check();
 }
 
-/// [`check`] on a thread of its own, for callers that hold Discord's UI
-/// thread or a theme lock.
 pub fn check_soon() {
     if let Err(err) = std::thread::Builder::new()
         .name("raven-backdrop-check".to_owned())
@@ -47,13 +31,9 @@ pub fn check_soon() {
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Reason {
-    /// shader-background is off or not installed.
     PluginOff,
-    /// The user didn't let shader-background run its native code.
     Declined,
-    /// shader-background failed to start, with its error.
     Failed(String),
-    /// Its library stopped drawing, with the reason it gave.
     Stopped(String),
 }
 
@@ -75,8 +55,6 @@ impl Reason {
     }
 }
 
-/// Why no shader draws under the theme showing, when one should and a
-/// reason is known. `None` while one draws or is still starting.
 fn reason() -> Option<Reason> {
     if !crate::mana_theme::background_shader() || drawn() {
         return None;
@@ -99,8 +77,6 @@ fn reason() -> Option<Reason> {
     }
 }
 
-/// Shows why the theme's background shader doesn't draw, once a run for each
-/// reason, in a banner that stays until it is closed.
 pub fn check() {
     let Some(reason) = reason() else {
         return;
@@ -136,7 +112,6 @@ pub fn check() {
         actions,
     });
     if shown.is_none() {
-        // Banners can't draw yet, so the next check tries again.
         SHOWN
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

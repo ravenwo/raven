@@ -1,5 +1,3 @@
-//! Paints a theme into the four mobile color tables.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Base, Rgba, SlotMap, from_rgba, to_rgba};
@@ -8,23 +6,18 @@ use crate::{
     spec::{LOWEST_BACKGROUND, ThemeSpec},
 };
 
-/// What a theme reached on one base.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Coverage {
-    /// Slots the theme wrote.
     pub written: usize,
-    /// Names the theme sets that reach no mobile slot, snake case and sorted.
     pub unmatched: Vec<String>,
 }
 
-/// The four tables to hand Phoenix, in [`Base`] order, and what reached them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Painted {
     pub tables: [Vec<Rgba>; 4],
     pub coverage: [Coverage; 4],
 }
 
-/// One table being painted, with the slots written so far.
 struct Canvas<'a> {
     table: &'a mut [Rgba],
     written: Vec<bool>,
@@ -40,12 +33,8 @@ impl Canvas<'_> {
     }
 }
 
-/// The colors a stylesheet or manifest gives on `base`, keyed by snake case
-/// name.
 fn spec_colors(spec: &ThemeSpec, base: Base, backdrop: Color) -> BTreeMap<String, Color> {
     let palette = spec.resolve(base.mode());
-    // No shader draws on mobile, so translucent surfaces meant to show one
-    // would show stale content instead.
     let palette = if spec.has_shader {
         palette.opaque(backdrop)
     } else {
@@ -59,9 +48,6 @@ fn spec_colors(spec: &ThemeSpec, base: Base, backdrop: Color) -> BTreeMap<String
 }
 
 impl SlotMap {
-    /// Paints `layers` over this build's stock tables, each layer over the one
-    /// before (a theme, then quick CSS). No layers gives the stock tables, and
-    /// painting the same layers twice gives the same tables.
     #[must_use]
     pub fn paint(&self, layers: &[ThemeSpec]) -> Painted {
         let mut tables = self.stock.clone();
@@ -87,8 +73,6 @@ impl SlotMap {
         Painted { tables, coverage }
     }
 
-    /// Writes every slot whose own name, tie, or alias `colors` sets, and
-    /// notes the names that reach none.
     fn paint_names(&self, colors: &BTreeMap<String, Color>, canvas: &mut Canvas<'_>) {
         for (at, sources) in &self.plan {
             if let Some(&color) = sources.iter().find_map(|name| colors.get(*name)) {

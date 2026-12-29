@@ -1,5 +1,3 @@
-//! Which `discord.endpoint` a request path is, and the ids in it.
-
 use std::str::FromStr;
 
 use crate::{
@@ -8,7 +6,6 @@ use crate::{
     wasm::bindings::raven::plugin::discord::{Endpoint, Method, Request},
 };
 
-/// The endpoints `endpoint.named` can name.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Known {
     Messages,
@@ -62,7 +59,6 @@ impl FromStr for Known {
     }
 }
 
-/// A request path taken apart.
 #[derive(Default)]
 struct Parts {
     endpoint: Option<Known>,
@@ -144,7 +140,6 @@ impl Parts {
     }
 }
 
-/// The request a hook sees for `method` on `path`.
 #[must_use]
 pub fn request(method: Method, path: &str) -> Request {
     let (bare, query) = path.split_once('?').unwrap_or((path, ""));
@@ -169,7 +164,6 @@ pub fn request(method: Method, path: &str) -> Request {
     }
 }
 
-/// Whether `path` is `endpoint`.
 #[must_use]
 pub fn is(endpoint: &Endpoint, path: &str) -> bool {
     let bare = path.split(['?', '#']).next().unwrap_or(path);
@@ -187,9 +181,6 @@ pub fn is(endpoint: &Endpoint, path: &str) -> bool {
     }
 }
 
-/// A filter that lets through at least every path of `endpoint`, for the
-/// runtime's hook lists, or `None` for a name this host doesn't know. [`is`]
-/// narrows it to the endpoint itself.
 #[must_use]
 pub fn filter(method: Option<&str>, endpoint: &Endpoint) -> Option<RequestFilter> {
     let (prefix, suffix, known) = match endpoint {

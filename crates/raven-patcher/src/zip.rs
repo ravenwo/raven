@@ -1,9 +1,3 @@
-//! The zip subset APKs use.
-//!
-//! Unchanged entries keep their compressed bytes. Stored entries are aligned
-//! through zero-filled local extra fields, 16 KiB for native libraries so the
-//! linker can map them on 16 KiB page kernels.
-
 use std::{
    borrow::Cow,
    io::{
@@ -23,12 +17,9 @@ use crate::{
 const LOCAL: u32 = 0x0403_4B50;
 const CENTRAL: u32 = 0x0201_4B50;
 const END: u32 = 0x0605_4B50;
-/// 1981-01-01 00:00, so output does not depend on the clock.
 const DOS_TIME: u32 = 0x0021_0000;
-/// General-purpose bit 11: UTF-8 filename and comment.
 const UTF8_FLAG: u16 = 1 << 11;
 
-/// Per-entry metadata preserved across archive rewrites.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attributes {
    pub made_by:  u16,
@@ -47,8 +38,6 @@ impl Default for Attributes {
 }
 
 impl Attributes {
-   /// Unix `version_made_by` and POSIX mode in `external` (file type +
-   /// permissions).
    #[must_use]
    pub const fn unix(mode: u32) -> Self {
       Self {
@@ -81,8 +70,6 @@ impl Method {
    }
 }
 
-/// Random access to an archive, so a large one is read in pieces and never
-/// held whole, like the 230 MB IPA the site patches in a phone's browser.
 pub trait Source {
    fn size(&self) -> usize;
    fn read(&self, range: Range<usize>) -> Result<Cow<'_, [u8]>, Error>;
@@ -98,8 +85,6 @@ impl Source for [u8] {
    }
 }
 
-/// An entry as the central directory lists it, with its compressed bytes as a
-/// range of the archive.
 pub struct Record {
    pub name:   String,
    pub method: Method,
@@ -122,7 +107,6 @@ impl Record {
       }
    }
 
-   /// The uncompressed bytes, read from `archive` a mebibyte at a time.
    pub fn contents<S: Source + ?Sized>(&self, archive: &S) -> Result<Vec<u8>, Error> {
       let inflate = |source| {
          Error::Inflate {
@@ -172,7 +156,6 @@ pub struct Entry<'a> {
    pub method: Method,
    pub crc:    u32,
    pub size:   u32,
-   /// The bytes as they sit in the archive, compressed when `method` says so.
    pub raw:    Cow<'a, [u8]>,
    pub attrs:  Attributes,
 }
@@ -221,7 +204,6 @@ pub fn read(archive: &[u8]) -> Result<Vec<Record>, Error> {
    read_from(archive)
 }
 
-/// The central directory as the end record places it.
 pub struct Directory {
    pub count: u16,
    pub range: Range<usize>,
@@ -291,11 +273,8 @@ pub fn read_from<S: Source + ?Sized>(archive: &S) -> Result<Vec<Record>, Error> 
    Ok(records)
 }
 
-/// A written archive as parts, entry data borrowed from the inputs, so a
-/// 280 MB APK costs no second copy.
 pub struct Archive<'a> {
    pub parts:     Vec<Cow<'a, [u8]>>,
-   /// The part holding the central directory, followed by the end record.
    pub directory: usize,
 }
 
@@ -321,8 +300,6 @@ pub fn write(entries: Vec<Entry<'_>>) -> Result<Archive<'_>, Error> {
    Ok(Archive { parts, directory })
 }
 
-/// Lays entries out one after another and collects the central directory, so
-/// a caller can hand each entry's bytes on as soon as it has them.
 #[derive(Default)]
 pub struct Writer {
    central:   Vec<u8>,
@@ -332,9 +309,6 @@ pub struct Writer {
 }
 
 impl Writer {
-   /// A writer that omits Android's 4-byte / 16 KiB `extra_field` zero
-   /// padding, so strict ZIP parsers (such as `AltStore` on iOS) never see
-   /// 1-3 byte extra fields.
    #[must_use]
    pub fn unaligned() -> Self {
       Self {
@@ -343,8 +317,6 @@ impl Writer {
       }
    }
 
-   /// The local header of an entry whose `raw` bytes, compressed by `method`,
-   /// come right after it.
    pub fn local(
       &mut self,
       name: &str,
@@ -356,8 +328,6 @@ impl Writer {
       self.local_with_attrs(name, method, crc, size, raw, Attributes::default())
    }
 
-   /// Like [`Self::local`], preserving `attrs` in the local and central
-   /// headers.
    pub fn local_with_attrs(
       &mut self,
       name: &str,
@@ -473,8 +443,6 @@ mod tests {
          let local = writer
             .local_with_attrs(name, Method::Stored, crc, size, data.len(), attrs)
             .unwrap();
-         // Local header extra_len at offset 28 must be 0 so strict IPA parsers
-         // never see 1-3 byte zero padding.
          assert_eq!(u16::from_le_bytes([local[28], local[29]]), 0);
          archive.extend_from_slice(&local);
          archive.extend_from_slice(data);

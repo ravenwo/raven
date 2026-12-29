@@ -1,6 +1,3 @@
-//! Wasm plugins' decorators, message actions and buttons as contributions,
-//! drawn where JS plugins' are. Their callbacks run in the wasm host.
-
 use std::{
    collections::{
       HashMap,
@@ -55,10 +52,8 @@ use crate::patches::{
    },
 };
 
-/// Discord's blurple, for a button that is on.
 const ACTIVE: i64 = 0xFF58_65F2;
 
-/// What a contribution stands in for, by the wasm host's id for it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Owned {
    Decorator(u64),
@@ -74,28 +69,24 @@ fn contributions() -> MutexGuard<'static, HashMap<Owned, ContributionId>> {
    CONTRIBUTIONS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The sheet a wasm action with children opens.
 #[derive(Clone)]
 struct Submenu {
    title: String,
    rows:  Vec<ChoiceSpec>,
 }
 
-/// By action id.
 static SUBMENUS: LazyLock<Mutex<HashMap<u64, Submenu>>> = LazyLock::new(Mutex::default);
 
 fn submenus() -> MutexGuard<'static, HashMap<u64, Submenu>> {
    SUBMENUS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Decorators whose text is Discord markup, which phones show as plain text.
 static MARKUP: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Mutex::default);
 
 fn markup() -> MutexGuard<'static, HashSet<u64>> {
    MARKUP.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `text` as plain text under message `id`, names and dates filled in.
 fn plain_markup(text: &str, id: u64) -> String {
    use raven_runtime::markup;
    let parsed = markup::parse(text);
@@ -113,7 +104,6 @@ fn owner(contribution: ContributionId) -> Option<Owned> {
       .map(|(owned, _)| *owned)
 }
 
-/// `icon` as a drawable URI. Phones draw no SVG.
 pub fn uri(icon: Option<&IconSpec>) -> Option<String> {
    match icon? {
       IconSpec::Mana(name) => {
@@ -143,7 +133,6 @@ fn take_down(owned: Owned) {
    }
 }
 
-/// Where phones draw `decoration`, if they do.
 const fn decorated(decoration: Decoration) -> Option<Target> {
    match decoration {
       Decoration::MessageContent | Decoration::MessageContentMarkup => Some(Target::Content),
@@ -219,8 +208,6 @@ pub fn tab_removed(tab: &WasmTab) {
    take_down(Owned::Tab(tab.id));
 }
 
-/// Tells the wasm tab behind `contribution` it opened on `user`'s profile,
-/// returning whether a wasm tab owns `contribution`.
 pub fn tab_opened(contribution: ContributionId, user: &str) -> bool {
    let Some(Owned::Tab(tab)) = owner(contribution) else {
       return false;
@@ -231,16 +218,11 @@ pub fn tab_opened(contribution: ContributionId, user: &str) -> bool {
    true
 }
 
-/// The contribution standing in for wasm tab `tab`.
 pub fn tab_contribution(tab: u64) -> Option<ContributionId> {
    contributions().get(&Owned::Tab(tab)).copied()
 }
 
 pub fn action_added(action: &WasmAction) -> Result<(), UiRefusal> {
-   // Phones draw these menus too, but as sheets with no accessibility id of
-   // their own and nothing in the tree naming the channel, server or person
-   // they were opened on, so refuse them rather than landing them in the
-   // message menu.
    action.target.on_mobile()?;
 
    if !action.children.is_empty() {
@@ -344,8 +326,6 @@ pub fn choose(
    Ok(u32::try_from(picked).ok())
 }
 
-/// What the wasm decorator behind `contribution` draws for item `id`, or
-/// `None` when a wasm decorator does not own it.
 pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
    let Some(Owned::Decorator(decorator)) = owner(contribution) else {
       return None;
@@ -370,8 +350,6 @@ pub fn render(contribution: ContributionId, id: &str) -> Option<Outcome> {
    Some(Outcome::Text(rendered))
 }
 
-/// Whether the wasm action behind `contribution` shows for `message`, or
-/// `None` when a wasm action does not own it.
 pub fn visible(contribution: ContributionId, message: Option<&str>) -> Option<Outcome> {
    let Some(Owned::Action(action)) = owner(contribution) else {
       return None;
@@ -381,8 +359,6 @@ pub fn visible(contribution: ContributionId, message: Option<&str>) -> Option<Ou
    Some(Outcome::Shown(shown))
 }
 
-/// Sends a press of `contribution` to its wasm owner. `false` when it has
-/// none.
 pub fn press(contribution: ContributionId, message: Option<&str>) -> bool {
    match owner(contribution) {
       Some(Owned::Button(id)) => raven_runtime::wasm_button_pressed(id),

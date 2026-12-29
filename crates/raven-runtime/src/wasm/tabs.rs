@@ -1,6 +1,3 @@
-//! `ui.add-profile-tab`: plugins' tabs on profiles, each drawn from the
-//! node tree the plugin shows when the tab opens.
-
 use std::sync::{
     Mutex, Weak,
     atomic::{AtomicU64, Ordering},
@@ -27,7 +24,6 @@ struct Registration {
 
 static TABS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
 
-/// A plugin's tab, which it takes down when dropped.
 pub struct ProfileTab(WasmTab);
 
 impl Drop for ProfileTab {
@@ -92,7 +88,6 @@ impl ui::HostProfileTab for Guest {
     }
 }
 
-/// Sends `opened(user)` to the plugin behind tab `tab`.
 pub fn opened(tab: u64, user: u64) {
     let Some((session, tag)) = lock(&TABS)
         .iter()

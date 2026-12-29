@@ -1,6 +1,3 @@
-//! The Raven page shell: the content column, the hero card, the tab bar,
-//! and the toolbar shared by the plugins and catalog tabs.
-
 use std::{collections::HashSet, ffi::c_void};
 
 use raven_runtime::{PluginInfo, update};
@@ -12,7 +9,6 @@ use super::{
 };
 use crate::modal::PageField;
 
-/// Draws the whole page into `sret`, centred in Discord's settings pane.
 pub(super) fn render(
     b: &Builder,
     ui: &UiState,
@@ -58,8 +54,6 @@ pub(super) fn render(
     b.write_any(page, sret);
 }
 
-/// The one card above every tab: which Raven this is, what state it is in,
-/// and the two actions that matter everywhere.
 fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
     let total = all.len();
     let enabled = all.iter().filter(|plugin| plugin.state.is_on()).count();
@@ -72,8 +66,6 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
     let mut hero = b.card(10.0, 18.0, 12.0, 0.24);
     let mut top = b.h_row(16.0, true);
     let mut names = b.v_stack(4.0);
-    // The styled lines need optional symbols; a build without them still names
-    // Raven and its version through the required text block.
     match (
         b.text_line_weighted("Raven", b.theme.text, 24.0, Some(600.0)),
         b.text_line(&counts, b.theme.muted, 14.0),
@@ -98,7 +90,6 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
     top = b.push_div(top, actions);
     hero = b.push_div(hero, top);
 
-    // What is wrong or waiting. A healthy, current build shows no chips.
     let mut chips = b.h_row(8.0, false);
     let mut shown = false;
     let failed = crate::health::snapshot().feature_failures().len();
@@ -130,7 +121,6 @@ fn hero(b: &Builder, all: &[PluginInfo]) -> RawDiv {
     b.push_div(hero, chips)
 }
 
-/// The tab row shown when the native sidebar cannot host Raven's pages.
 fn tabs(b: &Builder, ui: &UiState) -> RawDiv {
     let mut bar = b.h_row(8.0, false);
     for tab in Tab::ALL {
@@ -151,8 +141,6 @@ fn tabs(b: &Builder, ui: &UiState) -> RawDiv {
     bar
 }
 
-/// A dropdown above the grid: its label, whether its menu shows, and each
-/// option with whether it is the chosen one.
 pub(super) struct Dropdown {
     pub(super) label: &'static str,
     pub(super) open: bool,
@@ -160,8 +148,6 @@ pub(super) struct Dropdown {
     pub(super) options: Vec<(&'static str, bool, Action)>,
 }
 
-/// The toolbar: search, then the filter picker with `actions` beside it.
-/// Returns what the search box holds.
 pub(super) fn toolbar(
     b: &Builder,
     root: RawDiv,
@@ -181,7 +167,6 @@ pub(super) fn toolbar(
     }
 
     let mut row = b.h_row(10.0, true);
-    // Discord's own select, where this build has one.
     let mut native = false;
     let names: Vec<&str> = dropdown.options.iter().map(|&(label, ..)| label).collect();
     let chosen = dropdown.options.iter().position(|&(_, chosen, _)| chosen);

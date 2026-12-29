@@ -1,6 +1,3 @@
-//! A plugin's modal page: what it is and reaches, its actions, and its
-//! settings while it is on.
-
 use std::{
     ffi::c_void,
     ptr,
@@ -12,28 +9,20 @@ use raven_runtime::{Chosen, Control};
 use super::{Action, DesktopCompat, run, supports_accessories};
 use crate::modal::{ModalButton, ModalSection, OnPress, PageModalSpec, SettingField};
 
-/// The plugin and shortcut key waiting for keys on a plugin's page.
 static RECORDING: Mutex<Option<(String, String)>> = Mutex::new(None);
 
-/// The page the last gear or info icon opened and its plugin, rebuilt after
-/// each change on it.
 static PLUGIN_PAGE: Mutex<Option<(u64, String)>> = Mutex::new(None);
-/// The plugin and setting key whose dropdown is open on a plugin's page.
 static OPEN_SELECT: Mutex<OpenSelect> = Mutex::new(OpenSelect {
     opened: 0,
     select: None,
 });
 
 struct OpenSelect {
-    /// Counts plugin pages opened, so a toggle queued on a closed page does
-    /// not open a dropdown on the next one.
     opened: u64,
     select: Option<(String, String)>,
 }
 
-/// Opens `name`'s settings page, or its details when it has no settings.
 pub(super) fn open(name: &str, window: *mut c_void, app: *mut c_void) {
-    // Without text elements every label and option on the page would be blank.
     if !supports_accessories() {
         log::warn!("desktop plugin page: GPUI text elements unavailable, not opening {name}");
         return;
@@ -52,8 +41,6 @@ pub(super) fn open(name: &str, window: *mut c_void, app: *mut c_void) {
     }
 }
 
-/// The open plugin page's id, if it is `name`'s. A press handled after
-/// another plugin's page opened must leave that page alone.
 fn page_id(name: &str) -> Option<u64> {
     PLUGIN_PAGE
         .lock()
@@ -63,7 +50,6 @@ fn page_id(name: &str) -> Option<u64> {
         .map(|(id, _)| *id)
 }
 
-/// Shows `name`'s page again with what changed, and the cards under it.
 pub(super) fn refresh(name: &str) {
     if let (Some(id), Some(spec)) = (page_id(name), page(name)) {
         crate::modal::replace_page(id, spec);
@@ -92,8 +78,6 @@ fn page_button(
     }
 }
 
-/// A plugin's modal: what it is and reaches, its actions, and its settings
-/// while it is on.
 fn page(name: &str) -> Option<PageModalSpec> {
     let plugin = raven_runtime::plugins()
         .into_iter()
@@ -135,7 +119,6 @@ fn page(name: &str) -> Option<PageModalSpec> {
     })
 }
 
-/// What the plugin is, reaches, supports on desktop, and last failed with.
 fn about(plugin: &raven_runtime::PluginInfo) -> String {
     let mut about = Vec::new();
     match (&plugin.header.version, &plugin.header.author) {
@@ -171,14 +154,11 @@ fn about(plugin: &raven_runtime::PluginInfo) -> String {
     about.join("\n")
 }
 
-/// Edit Code, then Reload while the plugin runs, or Remove while it is off.
 fn page_actions(plugin: &raven_runtime::PluginInfo) -> Vec<ModalButton> {
     let mut actions = Vec::new();
-    // A wasm plugin has no JS source to edit.
     if !raven_runtime::runs_wasm(&plugin.name) {
         let owned = plugin.name.clone();
         actions.push(page_button("Edit Code", false, move || {
-            // Edit Code does not touch the GPUI window or app context.
             run(
                 Action::EditPluginCode(owned.clone()),
                 ptr::null_mut(),
@@ -202,7 +182,6 @@ fn page_actions(plugin: &raven_runtime::PluginInfo) -> Vec<ModalButton> {
             danger: true,
             primary: false,
             on_press: Arc::new(move || {
-                // Removing a plugin does not touch the GPUI window or app context.
                 run(
                     Action::UninstallPlugin(owned.clone()),
                     ptr::null_mut(),
@@ -217,7 +196,6 @@ fn page_actions(plugin: &raven_runtime::PluginInfo) -> Vec<ModalButton> {
     actions
 }
 
-/// One setting on a plugin's modal. Each change shows the page again.
 fn setting_section(plugin: &str, setting: &raven_runtime::Setting) -> ModalSection {
     let title = |shown: Option<&str>| {
         let mut line = setting.title.clone();
@@ -283,7 +261,6 @@ fn setting_section(plugin: &str, setting: &raven_runtime::Setting) -> ModalSecti
                 initial: value.to_string(),
                 keep_text: false,
                 multiline: false,
-                // Text that is not a number yet waits for the next change.
                 on_change: Arc::new(move |text| {
                     if let Ok(number) = text.trim().parse::<f64>()
                         && number.is_finite()
@@ -293,8 +270,6 @@ fn setting_section(plugin: &str, setting: &raven_runtime::Setting) -> ModalSecti
                 }),
             }
         }
-        // A secret is never drawn, so it is typed into the editor, which starts
-        // empty.
         Control::Secret(value) => {
             let shown = if value.is_empty() { "not set" } else { "set" };
             let reopen = plugin.clone();
@@ -302,8 +277,6 @@ fn setting_section(plugin: &str, setting: &raven_runtime::Setting) -> ModalSecti
                 plugin,
                 key,
                 title: setting.title.clone(),
-                // Closing the editor brings the page back, still showing the old
-                // value.
                 then: Some(Arc::new(move || refresh(&reopen))),
             };
             ModalSection::Buttons {
@@ -316,9 +289,6 @@ fn setting_section(plugin: &str, setting: &raven_runtime::Setting) -> ModalSecti
     }
 }
 
-/// A shortcut as Discord's keybind field: Edit Keybind records the next keys
-/// pressed with Ctrl or Alt, Stop Recording gives up, and Reset goes back to
-/// the default.
 fn shortcut_section(
     plugin: String,
     key: String,
@@ -345,7 +315,6 @@ fn shortcut_section(
             let (recorder, held) = (owner.clone(), held.clone());
             crate::shortcuts::record(move |pressed| {
                 let owner = recorder;
-                // A recording left behind by a page that closed takes nothing.
                 let shown = crate::modal::is_open() && page_id(&owner).is_some();
                 RECORDING
                     .lock()
@@ -385,7 +354,6 @@ fn stop_recording() {
     crate::shortcuts::stop_recording();
 }
 
-/// What a select (one value) or multiselect (any number) setting holds.
 #[derive(Clone, Copy)]
 enum Picked<'a> {
     One(&'a str),
@@ -401,8 +369,6 @@ impl Picked<'_> {
     }
 }
 
-/// A select or multiselect setting as a dropdown, open while [`OPEN_SELECT`]
-/// names it. A multiselect's menu stays open while options are ticked.
 fn select_section(
     plugin: &str,
     key: &str,
@@ -432,8 +398,6 @@ fn select_section(
         .iter()
         .map(|option| {
             let (plugin, key, value) = (plugin.to_owned(), key.to_owned(), option.value.clone());
-            // A second tick can land before the page rebuilds, so the press reads
-            // what the setting holds then, and finds its option by value.
             let pick: OnPress = Arc::new(move || {
                 if !many {
                     let mut open = OPEN_SELECT.lock().unwrap_or_else(PoisonError::into_inner);

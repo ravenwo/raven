@@ -1,10 +1,3 @@
-//! `web/discord.json`'s pin for this OS (`distros["<os>-<arch>"]`): the
-//! Discord build this Raven release is tested with, and `previous`, the
-//! build that pin replaced. The check workflow runs `sigscan check` on both,
-//! so on any other build some features may be off. Each update channel's
-//! build publishes its own copy beside its `version.json`
-//! ([`raven_runtime::update::discord_builds`]).
-
 use std::{
     collections::HashMap,
     sync::{Mutex, PoisonError},
@@ -12,7 +5,6 @@ use std::{
 
 use raven_runtime::update::Channel;
 
-/// This OS's key in `distros`.
 pub const KEY: &str = match (
     cfg!(windows),
     cfg!(target_os = "macos"),
@@ -25,7 +17,6 @@ pub const KEY: &str = match (
     (false, false, true) => "linux-aarch64",
     (false, false, false) => "linux-x86_64",
 };
-/// The key `desktop` lists this OS's build under, which older runtimes read.
 const OS: &str = if cfg!(windows) {
     "windows"
 } else if cfg!(target_os = "macos") {
@@ -33,12 +24,7 @@ const OS: &str = if cfg!(windows) {
 } else {
     "linux"
 };
-/// This Raven's release.
 pub const RAVEN: &str = env!("CARGO_PKG_VERSION");
-/// Points the pins at a server on this machine for testing, as `RAVEN_SITE`
-/// does for the launchers. A `{channel}` in it is replaced by the channel's
-/// name, so a test can serve each channel its own pins; without one, every
-/// channel reads the same file.
 const LOCAL_BUILDS: &str = "RAVEN_DISCORD_BUILDS";
 
 #[derive(serde::Deserialize)]
@@ -49,20 +35,17 @@ struct Builds {
     distros: HashMap<String, Pin>,
 }
 
-/// A Discord package from Discord's updater.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct Pin {
     pub version: String,
     pub url: String,
     pub sha256: String,
     pub size: u64,
-    /// The build this pin replaced, still tested.
     #[serde(default)]
     pub previous: Option<Previous>,
 }
 
 impl Pin {
-    /// The package's size in MB, for showing.
     #[must_use]
     pub fn mb(&self) -> f64 {
         #[expect(
@@ -79,7 +62,6 @@ pub struct Previous {
     pub version: String,
 }
 
-/// This OS's pin, and the older `desktop` entry for it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Pins {
     pub pin: Option<Pin>,
@@ -96,7 +78,6 @@ impl Pins {
         })
     }
 
-    /// The builds this Raven is tested with, newest first.
     pub fn tested(&self) -> Vec<&str> {
         let mut tested = Vec::new();
         if let Some(pin) = &self.pin {
@@ -126,8 +107,6 @@ impl Pins {
                 .any(|version| parts(version) == installed)
     }
 
-    /// The Updater tab's line on `installed` and the builds Raven is tested
-    /// with, empty when `discord.json` pins nothing for this OS.
     pub fn summary(&self, installed: Option<&str>) -> String {
         let tested = self.tested();
         let Some((first, rest)) = tested.split_first() else {
@@ -160,16 +139,12 @@ impl Pins {
 
 static LAST: Mutex<Option<Pins>> = Mutex::new(None);
 
-/// Reads the running channel's `discord.json`, a few hundred bytes. Blocks on
-/// the network.
 pub fn fetch() -> Result<Pins, String> {
     let pins = fetch_for(raven_runtime::update::channel())?;
     *LAST.lock().unwrap_or_else(PoisonError::into_inner) = Some(pins.clone());
     Ok(pins)
 }
 
-/// Reads `channel`'s `discord.json`, which [`last`] doesn't keep. Blocks on
-/// the network.
 pub fn fetch_for(channel: Channel) -> Result<Pins, String> {
     let body = match local_origin() {
         Some(_) => {
@@ -182,17 +157,12 @@ pub fn fetch_for(channel: Channel) -> Result<Pins, String> {
     Pins::parse(&body)
 }
 
-/// What a [`LOCAL_BUILDS`] URL has in place of the channel's name.
 const CHANNEL_SLOT: &str = "{channel}";
 
-/// A [`LOCAL_BUILDS`] URL for `channel`.
 fn local_url(url: &str, channel: Channel) -> String {
     url.replace(CHANNEL_SLOT, channel.name())
 }
 
-/// Whether to offer `pinned` to someone last offered `last`: the first time,
-/// and after that only for a newer pin, so neither a restart nor a pin that
-/// went back asks again.
 #[must_use]
 pub fn should_prompt(last: Option<&str>, pinned: &str) -> bool {
     let Some(pinned) = parts(pinned) else {
@@ -201,9 +171,6 @@ pub fn should_prompt(last: Option<&str>, pinned: &str) -> bool {
     last.and_then(parts).is_none_or(|last| pinned > last)
 }
 
-/// True once per pinned build for `record`, a file in Raven's home holding
-/// the last pin shown. It is written first, so a failure past this never
-/// asks on every start.
 pub fn once_per_pin(record: &str, pinned: &str) -> bool {
     let Some(path) = raven_runtime::state().map(|state| state.home.join(record)) else {
         return false;
@@ -219,18 +186,14 @@ pub fn once_per_pin(record: &str, pinned: &str) -> bool {
     true
 }
 
-/// The pins from the last [`fetch`].
 pub fn last() -> Option<Pins> {
     LAST.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// The origin of a [`LOCAL_BUILDS`] server on this machine, whose packages
-/// the download also takes.
 pub fn local_origin() -> Option<String> {
     origin_of(&std::env::var(LOCAL_BUILDS).ok()?)
 }
 
-/// `url`'s origin when it is plain http on this machine with a port.
 fn origin_of(url: &str) -> Option<String> {
     let (origin, rest) = ["http://127.0.0.1:", "http://localhost:"]
         .into_iter()
@@ -240,7 +203,6 @@ fn origin_of(url: &str) -> Option<String> {
         .then(|| format!("{origin}{port}"))
 }
 
-/// A dotted version's numbers, `None` when it is not one.
 pub fn parts(version: &str) -> Option<Vec<u32>> {
     version.split('.').map(|part| part.parse().ok()).collect()
 }
@@ -316,15 +278,10 @@ mod tests {
     #[test]
     fn prompts_once_per_pinned_build() {
         assert!(should_prompt(None, "2.0.100825"));
-        // Prompted for this build already, on this start or an earlier one.
         assert!(!should_prompt(Some("2.0.100825"), "2.0.100825"));
-        // A pin that went back to an older build doesn't ask again.
         assert!(!should_prompt(Some("2.0.100825"), "0.1.0.2498"));
-        // A newer pin does.
         assert!(should_prompt(Some("0.1.0.2498"), "2.0.100825"));
         assert!(should_prompt(Some("2.0.100825"), "2.0.100900"));
-        // A record that doesn't read is no record; a pin that doesn't read is
-        // never offered.
         assert!(should_prompt(Some("garbage"), "2.0.100825"));
         assert!(!should_prompt(None, "2.0.x"));
     }

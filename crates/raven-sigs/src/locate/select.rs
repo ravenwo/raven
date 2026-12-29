@@ -1,9 +1,3 @@
-//! Mana's hosted `Select` (`mana_html::hosted::select::Select`).
-//!
-//! Read off the devtools Krisp model picker, which builds one by `new`,
-//! `label`, `options`, `value`, `on_change` and `into_any_element`, with its
-//! options made just before by `SelectOption::new` and `Vec::push`.
-
 use std::collections::HashMap;
 
 use crate::{
@@ -23,38 +17,23 @@ use crate::{
 };
 
 const ANCHOR: &[u8] = b"devtools-krisp-model-override";
-/// The picker builds three options.
 const OPTIONS: usize = 3;
-/// How far into the literal blob the picker's i18n keys sit.
 const BLOB: usize = 0x400;
 
-/// Discord's `Select` builders. Each builder takes its return slot first and
-/// moves `self` in from the second argument.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Select {
-    /// `Select::new(sret, id ptr, id len)`, keeping the id as a `&'static str`.
     pub new: usize,
-    /// `Select::options(sret, self, &Vec<SelectOption>)`, moving the `Vec`.
     pub options: usize,
-    /// `Select::value(sret, self, &Option<String>)`, moving the `String`.
     pub value: usize,
-    /// `Select::into_any_element(sret, &self, &Location)`.
     pub into_any: usize,
-    /// `SelectOption::new(sret, value ptr, value len, &label)`, moving the
-    /// label `SharedString`.
     pub option_new: usize,
-    /// How the picker appends each option to its `Vec<SelectOption>`.
     pub option_push: VecPush,
     pub size: usize,
     pub option_size: usize,
-    /// The `Option<Rc<dyn Fn(&SharedString, &mut Window, &mut App)>>`
-    /// `on_change` writes, its data pointer and then its vtable.
     pub on_change: usize,
 }
 
 impl Select {
-    /// `self`, once each function the runtime calls still takes what it
-    /// passes.
     fn checked(self, ix: &Index<'_>) -> Found<Self> {
         Abi::sret(&[Ptr, Scalar]).check(ix, "Select::new", self.new)?;
         Abi::sret(&[Ptr, Ptr]).check(ix, "Select::into_any", self.into_any)?;
@@ -86,7 +65,6 @@ fn builders(ix: &Index<'_>) -> Found<Select> {
     let &[(new_site, new), ref rest @ ..] = after else {
         return Err("the Krisp model picker makes no calls".to_owned());
     };
-    // `into_any_element` is `#[track_caller]`, so its call loads a `Location`.
     let mut previous = new_site;
     let mut built = Vec::new();
     let mut into_any = None;
@@ -97,7 +75,6 @@ fn builders(ix: &Index<'_>) -> Found<Select> {
             into_any = Some(callee);
             break;
         }
-        // The i18n lookups take keys from the picker's literal blob.
         if !loads
             .iter()
             .any(|target| (hit..hit + BLOB).contains(target))
@@ -120,7 +97,6 @@ fn builders(ix: &Index<'_>) -> Found<Select> {
     let [label, options, ..] = built[..] else {
         return Err("Select's label and options setters not found".to_owned());
     };
-    // Each setter moves the whole `Select` through.
     let moves_select = |setter: usize| -> Found<bool> {
         let steps = ix.func(setter)?.flat_steps();
         let regs = regs_of(ix, &steps);
@@ -128,8 +104,6 @@ fn builders(ix: &Index<'_>) -> Found<Select> {
             .iter()
             .any(|copy| copy.len == size))
     };
-    // Other calls, like a `String` clone, can sit between `value` and
-    // `on_change`.
     let value = *built[..change_at]
         .iter()
         .rev()
@@ -157,11 +131,7 @@ fn builders(ix: &Index<'_>) -> Found<Select> {
     })
 }
 
-/// `SelectOption::new` and how the picker appends each option, from the
-/// calls it makes before its anchor.
 fn option_builders(ix: &Index<'_>, before: &[(usize, usize)]) -> Found<(usize, VecPush)> {
-    // Each option is `SelectOption::new` then `Vec::push`, which copies the
-    // option in.
     let mut pairs = HashMap::<(usize, usize), usize>::new();
     for pair in before.windows(2) {
         *pairs.entry((pair[0].1, pair[1].1)).or_default() += 1;
@@ -193,9 +163,6 @@ fn option_builders(ix: &Index<'_>, before: &[(usize, usize)]) -> Found<(usize, V
     Ok(found)
 }
 
-/// What `page` calls to copy `size` bytes. arm64 builds move the `Select`
-/// between builders through `memcpy`, often from an outlined stub, which is
-/// no builder.
 fn moves(ix: &Index<'_>, page: &Func<'_>, size: usize) -> Vec<usize> {
     let flat = page.flat_steps();
     let regs = regs_of(ix, &flat);

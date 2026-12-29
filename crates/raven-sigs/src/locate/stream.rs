@@ -1,5 +1,3 @@
-//! Go Live quality gates for `raven.ui.unlockStreamQuality`.
-
 use std::collections::BTreeSet;
 
 use raven_hook::arm64::Insn;
@@ -9,8 +7,6 @@ use crate::{
     index::{Func, Index, Native, Op, Reg},
 };
 
-/// The first 3 rows (Source at 60, 30 and 15 FPS) of Phoenix's static
-/// `ApplicationStreamSettingRequirements` table.
 const TABLE_HEAD: [u8; 48] = {
     let mut head = [0; 48];
     let mut row = 0;
@@ -22,29 +18,20 @@ const TABLE_HEAD: [u8; 48] = {
     }
     head
 };
-/// 18 rows of 16 bytes.
 const TABLE_LEN: usize = 18 * 16;
 
-/// The premium features for Go Live's mid (720p 60 FPS, 1080p) and high
-/// (1440p, Source) tiers.
 pub const STREAM_FEATURES: [u8; 2] = [0x0D, 0x0E];
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub enum HdGate {
-    /// `store.can_use_hd_stream(store, high_quality) -> bool`, which also
-    /// requires a Nitro tier besides the feature check.
     Check(usize),
-    /// The premium feature check `(ctx, feature) -> bool`, which builds that
-    /// inline `can_use_hd_stream` into its callers.
     Feature(usize),
 }
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StreamQuality {
     pub hd: HdGate,
-    /// `perks(out, store) -> out`, which fills the account's `Perks` struct.
     pub perks: usize,
-    /// Byte offsets of the two stream quality booleans in `Perks`.
     pub stream_mid: u8,
     pub stream_high: u8,
 }
@@ -59,8 +46,6 @@ pub fn stream_quality(ix: &Index<'_>) -> Found<StreamQuality> {
     })
 }
 
-/// Whether `func` holds the 10 MiB and 1 GiB upload limits, itself or in
-/// a small callee as macOS x86-64 2.0.101557 does.
 fn holds_limits(ix: &Index<'_>, func: Func<'_>) -> bool {
     const LIMITS: [u64; 2] = [0x00A0_0000, 0x4000_0000];
     const SMALL: usize = 0x80;
@@ -89,11 +74,6 @@ fn has_imms(func: Func<'_>, imms: &[u64]) -> bool {
     })
 }
 
-/// Within three calls of the `"Stream in HD resolution"` banner (past
-/// Windows' `__chkstk` probe), either the function calling one feature check
-/// for both stream features (build 2383 makes one call with `high_quality +
-/// 0x0D`), or the feature check called with the high one. macOS reaches the
-/// store through two more calls of the entity read wrappers.
 fn locate_hd(ix: &Index<'_>) -> Found<HdGate> {
     let banner = ix
         .literal(b"Stream in HD resolution")
@@ -151,9 +131,6 @@ fn locate_hd(ix: &Index<'_>) -> Found<HdGate> {
     Err("stream feature check matched 0 times".into())
 }
 
-/// Whether `func` calls with `arg` set to a register plus the mid stream
-/// feature (arm64's `csinc` off a register holding it), which near the banner
-/// only `can_use_hd_stream` does.
 fn offsets_feature(func: Func<'_>, arg: Reg) -> bool {
     let mut feature = false;
     let mut mid = None;
@@ -176,10 +153,6 @@ fn offsets_feature(func: Func<'_>, arg: Reg) -> bool {
     false
 }
 
-/// Every function reading the requirements table (arm64 unrolls its loops, so
-/// they point anywhere inside it). `meetsApplicationStreamRequirements` is the
-/// one opening with two byte reads off `&Perks`, and `perks(out, store)` is
-/// the one of their callees holding the 10 MiB and 1 GiB upload limits.
 fn locate_perks(ix: &Index<'_>) -> Found<(usize, u8, u8)> {
     let users: BTreeSet<usize> = ix
         .image
@@ -196,9 +169,6 @@ fn locate_perks(ix: &Index<'_>) -> Found<(usize, u8, u8)> {
         })
         .collect();
     let (check, mid, high) = crate::one("stream quality check", &meets)?;
-    // 2.0.101056 no longer inlines the check into the perks builder's caller,
-    // and has a second function holding both limits with one caller where the
-    // builder has dozens.
     let builders: BTreeSet<usize> = users
         .iter()
         .copied()
@@ -223,8 +193,6 @@ fn locate_perks(ix: &Index<'_>) -> Found<(usize, u8, u8)> {
     }
 }
 
-/// The two byte offsets `func` reads off its first argument in its opening
-/// instructions.
 fn perk_offsets(ix: &Index<'_>, func: Func<'_>) -> Option<(u8, u8)> {
     let arg = ix.isa.arg(0)?;
     let mut offsets = Vec::new();

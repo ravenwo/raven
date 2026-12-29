@@ -1,5 +1,3 @@
-//! `phoenix.ui.mount`: raw plugin-built subtrees under any Phoenix node.
-
 use std::sync::atomic::Ordering;
 
 use raven_ui_mobile::{
@@ -27,7 +25,6 @@ use crate::{
    },
 };
 
-/// Placement of a raw JS-mounted subtree inside its parent.
 #[derive(Clone, Copy)]
 pub enum MountBefore {
    Start,
@@ -35,7 +32,6 @@ pub enum MountBefore {
    Node(i32),
 }
 
-/// A raw node specification for `phoenix.ui.mount`.
 pub struct MountNode {
    pub kind:       ViewKind,
    pub props:      Props,
@@ -44,8 +40,6 @@ pub struct MountNode {
    pub on_dismiss: Option<u32>,
 }
 
-/// Mounts a raw JS-constructed Phoenix subtree onto `parent` (or the root view
-/// when `parent` is `None`).
 pub fn mount(id: u32, parent: Option<i32>, before: MountBefore, node: MountNode) {
    ACTIVE.store(true, Ordering::Release);
    queue(Job::Mount {
@@ -56,7 +50,6 @@ pub fn mount(id: u32, parent: Option<i32>, before: MountBefore, node: MountNode)
    });
 }
 
-/// Unmounts a raw JS-constructed subtree mounted with [`mount`].
 pub fn unmount(id: u32) {
    queue(Job::Unmount(id));
 }

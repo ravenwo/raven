@@ -1,16 +1,3 @@
-//! One running copy of a plugin, and the threads every copy shares.
-//!
-//! - A [`Session`] owns one `Store` from instantiation to drop. Registrations
-//!   hold a `Weak<Session>`, so a callback can only reach the store that made
-//!   it.
-//! - Blocking hooks lock the store on the caller's thread. Every blocking
-//!   export is a sync WIT `func`, so it can't wait on the host, and the epoch
-//!   deadline bounds it.
-//! - One executor thread steps every plugin's async work: it locks a store,
-//!   polls `run_concurrent` until nothing can progress, and lets go. A store
-//!   is never locked while its tasks wait on the host.
-//! - One epoch thread ticks only while guest code runs.
-
 use std::{
     collections::{BTreeMap, VecDeque},
     mem::ManuallyDrop,
@@ -30,27 +17,14 @@ use wasmtime::{Engine, Store, UpdateDeadline, component::Accessor};
 
 use crate::wasm::{Exports, Guest, Job, Plugin, Shared, host, lock};
 
-/// How long a blocking hook waits for the executor to finish a step on its
-/// plugin. Steps on the Fold ran 3 to 6 ms with storage writes and up to
-/// 50 ms in fakenitro's reload, and a skipped hook loses its rewrite.
 const LOCK_WAIT: Duration = Duration::from_millis(20);
-/// Thread CPU time a blocking call may use. Hooks measured at most 0.87 ms on
-/// the Fold.
 const BLOCKING_BUDGET: Duration = Duration::from_millis(100);
-/// A blocking call longer than this is logged, well before it is killed.
 const BLOCKING_SLOW: Duration = Duration::from_millis(10);
 const TICK: Duration = Duration::from_millis(1);
-/// How long async guest code may run without letting every task wait on the
-/// host, instantiation included.
 const ASYNC_BUDGET: Duration = Duration::from_secs(5);
-/// Callbacks queued for a plugin before more are dropped.
 const QUEUED: usize = 256;
-/// Callbacks a plugin may have running at once, waiting on the host.
 const IN_FLIGHT: usize = 64;
-/// Host I/O jobs one plugin may have on threads at once, so a plugin with
-/// slow requests queues behind itself.
 const IO_PER_PLUGIN: usize = 8;
-/// How long an I/O thread waits for work before it exits.
 const IDLE: Duration = Duration::from_secs(30);
 
 pub(crate) struct Live {
@@ -62,8 +36,6 @@ pub struct Session {
     pub(crate) shared: Arc<Shared>,
     pub(crate) plugin: Weak<Plugin>,
     live: Mutex<Option<Live>>,
-    /// Whether the executor or a blocking caller holds `live`. Blocking
-    /// callers wait out the holder for [`LOCK_WAIT`] at most.
     held: Mutex<bool>,
     released: Condvar,
     jobs: Mutex<VecDeque<Job>>,
@@ -89,14 +61,12 @@ impl Session {
         *lock(&self.live) = Some(live);
     }
 
-    /// Drops the store, which drops every resource and so every registration.
     pub(crate) fn close(&self) {
         lock(&self.jobs).clear();
         let dead = lock(&self.live).take();
         drop(dead);
     }
 
-    /// Queues async work, run by the executor.
     pub(crate) fn run(self: &Arc<Self>, job: Job) {
         {
             let mut jobs = lock(&self.jobs);
@@ -120,14 +90,10 @@ impl Session {
         }
     }
 
-    /// Whether queued jobs wait on a free in-flight slot, which a finished
-    /// task frees without waking anything.
     fn startable(&self) -> bool {
         !lock(&self.jobs).is_empty() && self.in_flight.load(Ordering::Acquire) < IN_FLIGHT
     }
 
-    /// Runs `call` on the caller's thread within [`BLOCKING_BUDGET`]. `None`
-    /// when the store is gone, busy past [`LOCK_WAIT`], or trapped.
     pub(crate) fn blocking<R>(
         self: &Arc<Self>,
         call: impl AsyncFnOnce(&Accessor<Guest>, &Exports) -> wasmtime::Result<R>,
@@ -136,8 +102,6 @@ impl Session {
         self.run_held(live, call)
     }
 
-    /// Like [`Self::blocking`], returning `None` immediately when the session
-    /// lock is held so UI threads never wait on plugins.
     pub(crate) fn try_blocking<R>(
         self: &Arc<Self>,
         call: impl AsyncFnOnce(&Accessor<Guest>, &Exports) -> wasmtime::Result<R>,
@@ -173,8 +137,6 @@ impl Session {
             Ok(Err(err)) | Err(err) => (None, Some(err)),
         };
         self.release(live, failed);
-        // The call may have polled other tasks, which then wake this caller,
-        // and may have freed in-flight slots.
         if woken || self.startable() {
             self.schedule();
         }
@@ -195,7 +157,6 @@ impl Session {
         })
     }
 
-    /// Holds the store once its holder lets go, waiting `wait` at most.
     fn hold(&self, wait: Option<Duration>) -> Option<Held<'_>> {
         let held = lock(&self.held);
         let mut held = match wait {
@@ -223,8 +184,6 @@ impl Session {
         })
     }
 
-    /// One executor step: starts queued jobs and polls the store until no task
-    /// can progress without the host.
     fn step(self: &Arc<Self>, clock: &Clock) {
         self.scheduled.store(false, Ordering::Release);
         let Some(mut live) = self.hold(None) else {
@@ -234,8 +193,6 @@ impl Session {
         self.release(live, failed);
     }
 
-    /// Lets go of the store, dropping it when its guest trapped or `init`
-    /// refused.
     fn release(self: &Arc<Self>, mut live: Held<'_>, failed: Option<wasmtime::Error>) {
         let refused = live
             .as_mut()
@@ -294,8 +251,6 @@ impl Session {
         match polled {
             Poll::Ready(Err(err)) => Some(err),
             Poll::Ready(Ok(())) | Poll::Pending => {
-                // A step that didn't wake itself left every task waiting on the
-                // host, which ends the burst.
                 if !self.scheduled.load(Ordering::Acquire) {
                     store.data_mut().burst = Duration::ZERO;
                 }
@@ -318,10 +273,6 @@ fn ticks(budget: Duration) -> u64 {
     u64::try_from(budget.as_millis() / TICK.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// A store whose guest traps once it has used the CPU time [`arm`] allows.
-/// Epoch ticks count wall time, so the deadline callback checks the thread's
-/// CPU time before trapping. A guest blocked in a host call, like a SQL query
-/// waiting on Discord's startup, isn't running.
 pub(crate) fn store(engine: &Engine, guest: Guest) -> Store<Guest> {
     let mut store = Store::new(engine, guest);
     store.epoch_deadline_callback(|state| {
@@ -340,7 +291,6 @@ pub(crate) fn store(engine: &Engine, guest: Guest) -> Store<Guest> {
     store
 }
 
-/// Lets the guest in `store` use `allowed` CPU time on this thread from now.
 pub(crate) fn arm(store: &mut Store<Guest>, allowed: Duration) {
     let guest = store.data_mut();
     guest.cpu_at = thread_cpu().unwrap_or_default();
@@ -348,14 +298,12 @@ pub(crate) fn arm(store: &mut Store<Guest>, allowed: Duration) {
     store.set_epoch_deadline(ticks(allowed).max(1));
 }
 
-/// CPU time the calling thread has used.
 #[cfg(unix)]
 fn thread_cpu() -> Option<Duration> {
     let mut spec = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    // SAFETY: `spec` is a live, writable `timespec`.
     if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut spec) } != 0 {
         return None;
     }
@@ -365,7 +313,6 @@ fn thread_cpu() -> Option<Duration> {
     ))
 }
 
-/// CPU time the calling thread has used.
 #[cfg(windows)]
 fn thread_cpu() -> Option<Duration> {
     #[link(name = "kernel32")]
@@ -380,8 +327,6 @@ fn thread_cpu() -> Option<Duration> {
         ) -> i32;
     }
     let (mut created, mut exited, mut kernel, mut user) = (0, 0, 0, 0);
-    // SAFETY: the current thread's pseudo handle is always valid, and each
-    // pointer is a live `u64` with a `FILETIME`'s size.
     let ok = unsafe {
         GetThreadTimes(
             GetCurrentThread(),
@@ -394,7 +339,6 @@ fn thread_cpu() -> Option<Duration> {
     (ok != 0).then(|| Duration::from_nanos((kernel + user).saturating_mul(100)))
 }
 
-/// A session's store while one thread holds it.
 struct Held<'session> {
     session: &'session Session,
     live: ManuallyDrop<MutexGuard<'session, Option<Live>>>,
@@ -416,7 +360,6 @@ impl DerefMut for Held<'_> {
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        // SAFETY: `live` is dropped once, here, and never used after.
         unsafe { ManuallyDrop::drop(&mut self.live) };
         *lock(&self.session.held) = false;
         self.session.released.notify_one();
@@ -427,9 +370,6 @@ const POLLING: u8 = 0;
 const WOKEN: u8 = 1;
 const DONE: u8 = 2;
 
-/// Wakes a blocking caller while it polls its store, and the executor once it
-/// let go. Tasks the caller polled keep this waker until the executor polls
-/// them again.
 struct Caller {
     session: Weak<Session>,
     thread: thread::Thread,
@@ -437,8 +377,6 @@ struct Caller {
 }
 
 impl Caller {
-    /// Polls `future` on this thread, and whether a wake came in its last poll
-    /// or after it.
     fn block_on<T>(session: &Arc<Session>, future: impl Future<Output = T>) -> (T, bool) {
         let caller = Arc::new(Self {
             session: Arc::downgrade(session),
@@ -447,8 +385,6 @@ impl Caller {
         });
         let waker = Waker::from(Arc::clone(&caller));
         let mut future = pin!(future);
-        // `run_concurrent` polls the call before the other tasks, so a wake from
-        // an earlier poll may be for a task the last poll never reached.
         let mut woken = false;
         let output = loop {
             woken |= caller.state.swap(POLLING, Ordering::AcqRel) == WOKEN;
@@ -486,7 +422,6 @@ impl Wake for Caller {
     }
 }
 
-/// Schedules its session on the executor when a task can progress.
 struct Wakes(Weak<Session>);
 
 impl Wake for Wakes {
@@ -501,7 +436,6 @@ impl Wake for Wakes {
     }
 }
 
-/// The epoch thread, which ticks every [`TICK`] while any guest code runs.
 pub(crate) struct Clock {
     running: Arc<AtomicUsize>,
     ticker: thread::Thread,
@@ -529,7 +463,6 @@ impl Clock {
         })
     }
 
-    /// Counts guest code in, waking the ticker when none ran.
     pub(crate) fn enter(&self) {
         if self.running.fetch_add(1, Ordering::AcqRel) == 0 {
             self.ticker.unpark();
@@ -541,23 +474,18 @@ impl Clock {
     }
 }
 
-/// What the executor runs at a deadline.
 enum Timer {
     Wake(oneshot::Sender<()>),
     Run(Box<dyn FnOnce() + Send>),
 }
 
-/// The thread that steps every session and fires every timer.
 pub(crate) struct Exec {
     ready: Mutex<VecDeque<Arc<Session>>>,
     timers: Mutex<BTreeMap<(Instant, u64), Timer>>,
     thread: thread::Thread,
-    /// Whether the executor is between waking and parking.
     busy: AtomicBool,
 }
 
-/// Counts every executor pass and pool job, so [`settled`] can tell that
-/// nothing ran while it looked.
 static WORK: AtomicU64 = AtomicU64::new(0);
 
 static EXEC: OnceLock<Exec> = OnceLock::new();
@@ -597,12 +525,10 @@ impl Exec {
         self.thread.unpark();
     }
 
-    /// Runs `run` on the executor thread after `wait`.
     pub(crate) fn after(&self, wait: Duration, run: Box<dyn FnOnce() + Send>) {
         self.add(wait, Timer::Run(run));
     }
 
-    /// Resolves after `wait`.
     pub(crate) fn sleep(&self, wait: Duration) -> oneshot::Receiver<()> {
         let (tx, rx) = oneshot::channel();
         self.add(wait, Timer::Wake(tx));
@@ -616,8 +542,6 @@ impl Exec {
         self.thread.unpark();
     }
 
-    /// Fires due timers between steps, so a session that keeps waking itself
-    /// can't hold back sleeps and restarts.
     fn serve(&self) -> ! {
         loop {
             self.busy.store(true, Ordering::Release);
@@ -654,8 +578,6 @@ impl Exec {
     }
 }
 
-/// Whether no plugin work is running or queued: the executor is parked with
-/// nothing ready and the pool is idle. Tasks waiting on a timer still wait.
 fn settled() -> bool {
     let Some(exec) = exec() else {
         return true;
@@ -668,9 +590,6 @@ fn settled() -> bool {
     quiet && WORK.load(Ordering::Acquire) == before
 }
 
-/// Waits until every plugin has run as far as it can without new input, for
-/// drivers that feed plugins events and then read what they did. `false`
-/// when `limit` passed first.
 #[must_use]
 pub fn settle(limit: Duration) -> bool {
     let deadline = Instant::now() + limit;
@@ -687,16 +606,12 @@ pub fn settle(limit: Duration) -> bool {
 
 type Work = Box<dyn FnOnce() + Send>;
 
-/// A plugin's I/O jobs on the pool and those waiting for one of its
-/// [`IO_PER_PLUGIN`] slots.
 #[derive(Default)]
 pub(crate) struct Io {
     running: usize,
     waiting: VecDeque<Work>,
 }
 
-/// Holds one of a plugin's [`IO_PER_PLUGIN`] slots, handing it to the next
-/// waiting job when its job runs or is dropped unrun.
 struct Slot(Arc<Shared>);
 
 impl Drop for Slot {
@@ -715,8 +630,6 @@ impl Drop for Slot {
     }
 }
 
-/// Runs `work` on the pool for `plugin` and waits for it without blocking the
-/// guest's store. `None` when the plugin stopped waiting or no thread started.
 pub(crate) async fn off_thread<R: Send + 'static>(
     plugin: &Arc<Shared>,
     work: impl FnOnce() -> R + Send + 'static,
@@ -743,14 +656,10 @@ pub(crate) async fn off_thread<R: Send + 'static>(
     rx.await.ok()
 }
 
-/// Runs `work` on the pool without waiting for it. `work` is dropped unrun
-/// when no thread starts.
 pub(crate) fn detach(work: impl FnOnce() + Send + 'static) {
     submit(Box::new(work));
 }
 
-/// Threads for host work that blocks: HTTP, Discord's API, SQL, fonts. The
-/// pool grows while jobs outnumber idle and starting threads.
 struct Pool {
     work: Mutex<PoolState>,
     arrived: Condvar,
@@ -773,8 +682,6 @@ static POOL_STATE: Pool = Pool {
     arrived: Condvar::new(),
 };
 
-/// Queues `job` and starts a thread when every thread is busy. When none
-/// starts and none runs, the queue is dropped, which cancels its waiters.
 fn submit(job: Work) {
     let spawn = {
         let mut state = lock(&POOL_STATE.work);
@@ -818,7 +725,6 @@ fn serve_pool() {
     }
 }
 
-/// The next queued job, or `None` once the thread has idled out.
 #[expect(
     clippy::significant_drop_tightening,
     reason = "the guard moves into the condvar wait and back"

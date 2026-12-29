@@ -1,5 +1,3 @@
-//! Slots: plugin nodes kept under Phoenix's parents, drawn and redrawn.
-
 use std::collections::HashSet;
 
 use raven_ui_mobile::{
@@ -29,8 +27,6 @@ use crate::patches::{
 };
 
 impl Patches {
-   /// Forgets the slots and anchors under `deleted` nodes and returns the
-   /// plugin nodes that go with them.
    pub fn drop_deleted(&mut self, deleted: &[i32]) -> Vec<i32> {
       let mut orphans = Vec::new();
       for id in deleted {
@@ -75,8 +71,6 @@ impl Patches {
       orphans
    }
 
-   /// Opens `target`'s slot for the anchor `id` and draws into it. Returns
-   /// the parent when it opened a new slot.
    pub fn place(&mut self, target: Target, id: i32, out: &mut Vec<Op>) -> Option<i32> {
       if !self
          .contributions
@@ -99,8 +93,6 @@ impl Patches {
       if target == Target::Member
          && let Some(name) = Target::stretched_name(&self.mirror, id, &aid)
       {
-         // The name stops growing and the slot grows in its place, so the
-         // decorations follow the name and the time stays at the end.
          self.grown.insert(placement.parent);
          self.late.push(Op::Update {
             id:    name,
@@ -124,7 +116,6 @@ impl Patches {
       Some(placement.parent)
    }
 
-   /// Draws slot `index` anew into `out`. The caller deletes what it held.
    fn fill(&mut self, index: usize, out: &mut Vec<Op>) {
       let SlotKind::Target(target) = self.slots[index].kind else {
          return;
@@ -181,7 +172,6 @@ impl Patches {
          if target == Target::Tab
             && let [.., text, _, bar, _] = all[..]
          {
-            // Kids come first: text, inner, bar, then the tab.
             self.tab_parts.insert(root, (text, bar));
          }
          roots.push(root);
@@ -191,7 +181,6 @@ impl Patches {
       if target == Target::Tab {
          out.extend(self.tab_looks(self.slots[index].anchor));
       }
-      // The content's tint, once no answer for it is outstanding.
       if target == Target::Content
          && !ids
             .iter()
@@ -219,7 +208,6 @@ impl Patches {
       self.emit_seen(draft, inherited, out, all, &mut Vec::new())
    }
 
-   /// [`Self::emit`], noting the id each template node (by `src`) got.
    pub fn emit_seen(
       &mut self,
       draft: Draft,
@@ -254,7 +242,6 @@ impl Patches {
       id
    }
 
-   /// `parent`'s children as Rust has them, with the slots spliced in.
    pub fn merged(&self, parent: i32) -> Vec<i32> {
       let mut list = self.mirror.kids(parent).to_vec();
       for slot in self.slots.iter().filter(|slot| slot.parent == parent) {
@@ -287,8 +274,6 @@ impl Patches {
          .collect()
    }
 
-   /// Draws every slot of `target` anew, and opens slots at anchors that had
-   /// none.
    pub fn refresh(&mut self, target: Target) -> Vec<Op> {
       let mut out = Vec::new();
       let mut deletes = Vec::new();
@@ -317,7 +302,6 @@ impl Patches {
       ops
    }
 
-   /// Records a plugin's answer and redraws the slots it was for.
    pub fn evaluated(
       &mut self,
       contribution: ContributionId,

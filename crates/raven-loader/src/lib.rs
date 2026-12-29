@@ -1,13 +1,3 @@
-//! `raven_loader.dll`, loaded into Discord Phoenix before its main entry point.
-//! as a dylib on iOS, or loaded into Desktop Phoenix on Windows and, through
-//! `LD_PRELOAD` on Linux and `DYLD_INSERT_LIBRARIES` on macOS.
-//!
-//! On Unix the constructor runs once the host library is mapped and relocated.
-//! Desktop hooks Discord synchronously, from an APC queued by `DllMain` or the
-//! constructor, then starts on a thread so startup never runs under the OS
-//! loader lock. Plugins come from the bundle stored beside this library (when
-//! present) plus `$PHOENIX_HOME/plugins`.
-
 #[cfg(windows)]
 #[path = "../../raven-runtime-desktop/src/compat/channel.rs"]
 mod channel;
@@ -31,9 +21,6 @@ use raven_runtime::{Error, Plugin, Started, console::Tee};
 )]
 static CONSTRUCTOR: extern "C" fn() = init;
 
-/// # Safety
-///
-/// Only the Windows loader calls this, under its loader lock.
 #[cfg(windows)]
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn DllMain(
@@ -54,10 +41,6 @@ pub unsafe extern "system" fn DllMain(
         ) -> u32;
     }
 
-    // Indexing joins threads, which block on the loader lock DllMain holds
-    // until it returns. The injector loads this library from an APC on
-    // Discord's suspended main thread, so an APC queued here runs right after
-    // LoadLibraryW returns, still before Discord's entry point.
     unsafe extern "system" fn hook(_: usize) {
         if env::args_os().any(|argument| argument == "--raven-probe-target") {
             logging();
@@ -69,10 +52,7 @@ pub unsafe extern "system" fn DllMain(
     }
 
     if reason == DLL_PROCESS_ATTACH {
-        // SAFETY: `module` is the HINSTANCE handed to DllMain.
         unsafe { DisableThreadLibraryCalls(module) };
-        // SAFETY: `hook` lives as long as the process (this library is never
-        // unloaded), and the pseudo handle names the calling thread.
         if unsafe { QueueUserAPC(hook, GetCurrentThread(), 0) } == 0 {
             logging();
             log::error!(
@@ -108,9 +88,6 @@ extern "C" fn init() {
     }
 }
 
-/// Hooks Discord before its own code runs, since Desktop Phoenix settles on
-/// the access gate and reads its HTTP vtables in its first frames, then starts
-/// phoenix on a thread.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn desktop() {
     logging();
@@ -154,8 +131,6 @@ fn desktop() {
 }
 
 fn run() {
-    // Unwinding out of a constructor aborts the host, so a bug here costs
-    // plugins, not the app.
     match panic::catch_unwind(AssertUnwindSafe(|| {
         let home = home();
         #[cfg(target_os = "android")]
@@ -211,7 +186,6 @@ fn report_bootstrap_result(ready: bool) {
     .encode_wide()
     .chain(Some(0))
     .collect::<Vec<_>>();
-    // SAFETY: the event name is NUL-terminated and the process owns the opened handle.
     unsafe {
         let event = OpenEventW(0x0002, 0, name.as_ptr());
         if !event.is_null() {
@@ -246,9 +220,6 @@ fn start(_home: PathBuf, _bundled: Vec<Plugin>) -> Result<Started, Error> {
 }
 
 fn home() -> PathBuf {
-    // The Raven launcher passes one writable home shared with `raven plugins`
-    // and with the side-by-side plugin bundle. Keep Phoenix's legacy override
-    // available for manual/integrated installs.
     if let Some(home) = env::var_os("RAVEN_HOME") {
         return PathBuf::from(home);
     }
@@ -257,16 +228,12 @@ fn home() -> PathBuf {
     }
     #[cfg(target_os = "ios")]
     {
-        // Beside Phoenix's `store`, which `files_dir` expects to be the parent.
         env::var_os("HOME")
             .map_or_else(env::temp_dir, PathBuf::from)
             .join("Library/Application Support/phoenix")
     }
     #[cfg(target_os = "linux")]
     {
-        // Sits directly under Linux Phoenix's data directory, which holds
-        // `app.lock`, `modules/` and `store/<account>/cache.sqlite`, so its
-        // parent is the `store` root.
         let data = env::var_os("LIBDISCORD_DATA_DIR").map_or_else(
             || {
                 env::var_os("XDG_DATA_HOME")
@@ -284,9 +251,6 @@ fn home() -> PathBuf {
     }
     #[cfg(target_os = "macos")]
     {
-        // Sits directly under macOS Phoenix's data directory, which holds
-        // `app.lock`, `modules/` and `store/<account>/cache.sqlite`, so its
-        // parent is the `store` root.
         let data = env::var_os("LIBDISCORD_DATA_DIR").map_or_else(
             || {
                 env::var_os("HOME")
@@ -302,8 +266,6 @@ fn home() -> PathBuf {
         not(any(target_os = "ios", target_os = "macos", target_os = "linux"))
     ))]
     {
-        // /proc/self/cmdline starts with the package name, plus `:process` for
-        // secondary processes.
         let package = std::fs::read("/proc/self/cmdline")
             .ok()
             .and_then(|cmdline| {
@@ -311,15 +273,12 @@ fn home() -> PathBuf {
                 String::from_utf8(name).ok()
             })
             .map_or_default(|name| name.split(':').next().unwrap_or_default().to_owned());
-        // SAFETY: `getuid` has no preconditions.
         let user = unsafe { libc::getuid() } / 100_000;
         let lib_path = unix::library_path().and_then(|path| path.to_str().ok());
         android_files_dir(&package, user, lib_path).join("phoenix")
     }
     #[cfg(windows)]
     {
-        // Sits directly under Phoenix's data folder so its parent matches the
-        // `store/<account>/cache.sqlite` root.
         env::current_exe()
             .ok()
             .and_then(|exe| channel::data_dir(exe.parent()?))
@@ -349,7 +308,6 @@ mod unix {
     use raven_sigs::{PLUGIN_BUNDLE, WASM_SUFFIX};
     use zip::{ZipArchive, result::ZipError};
 
-    /// This library's path as the dynamic loader opened it.
     pub fn library_path() -> Option<&'static CStr> {
         let mut info = libc::Dl_info {
             dli_fname: std::ptr::null(),
@@ -357,20 +315,14 @@ mod unix {
             dli_sname: std::ptr::null(),
             dli_saddr: std::ptr::null_mut(),
         };
-        // SAFETY: dladdr fills `info` for an address inside a loaded module.
         if unsafe { libc::dladdr(super::init as *const c_void, &raw mut info) } == 0
             || info.dli_fname.is_null()
         {
             return None;
         }
-        // SAFETY: dli_fname is NUL-terminated and lives as long as the module.
         Some(unsafe { CStr::from_ptr(info.dli_fname) })
     }
 
-    /// Reads [`PLUGIN_BUNDLE`] from beside this library. Android maps native
-    /// libraries straight out of the APK, so `dladdr` names
-    /// `<apk>!/lib/<abi>/...` and the bundle is a stored entry in the same
-    /// split.
     pub fn read_bundle(home: &Path) -> misstep::Result<Vec<Plugin>> {
         #[cfg(not(target_os = "android"))]
         let _ = home;
@@ -434,7 +386,6 @@ mod unix {
 mod windows {
     use std::env;
 
-    /// `DYNAMIC_TIME_ZONE_INFORMATION`.
     #[repr(C)]
     struct ZoneInfo {
         bias: i32,
@@ -453,8 +404,6 @@ mod windows {
         fn GetDynamicTimeZoneInformation(info: *mut ZoneInfo) -> u32;
     }
 
-    /// Zones Windows' ICU has no IANA name for on 26100, so Discord's clock
-    /// falls back to UTC.
     const UNNAMED: &[(&str, &str)] = &[
         ("Alberta Standard Time", "America/Edmonton"),
         ("British Columbia Standard Time", "America/Vancouver"),
@@ -463,27 +412,22 @@ mod windows {
         ("Mid-Atlantic Standard Time", "Etc/GMT+2"),
     ];
 
-    /// Sets `TZ`, which Discord's clock reads first, for an [`UNNAMED`] zone.
     pub fn name_timezone() {
         const INVALID: u32 = u32::MAX;
         if env::var_os("TZ").is_some() {
             return;
         }
         let mut info = std::mem::MaybeUninit::<ZoneInfo>::zeroed();
-        // SAFETY: `info` is a writable `DYNAMIC_TIME_ZONE_INFORMATION`.
         if unsafe { GetDynamicTimeZoneInformation(info.as_mut_ptr()) } == INVALID {
             log::warn!("timezone: {}", std::io::Error::last_os_error());
             return;
         }
-        // SAFETY: zeroed is a valid `ZoneInfo`, and the call succeeded.
         let key = unsafe { info.assume_init() }.key_name;
         let len = key.iter().position(|&unit| unit == 0).unwrap_or(key.len());
         let key = String::from_utf16_lossy(&key[..len]);
         let Some(&(_, name)) = UNNAMED.iter().find(|(windows, _)| *windows == key) else {
             return;
         };
-        // SAFETY: runs from the APC on Discord's main thread before its entry
-        // point, so nothing reads the environment concurrently.
         unsafe { env::set_var("TZ", name) };
         log::info!("timezone: {key} is {name}");
     }
@@ -493,12 +437,7 @@ mod windows {
 mod linux {
     use std::{env, ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
 
-    /// Whether this process is the client. If so, takes this library out of
-    /// `LD_PRELOAD` so the client's children (`discord_media`, the CEF helper,
-    /// `xdg-open`) never load it.
     pub fn claim() -> bool {
-        // `AppRun` is a shell script, so the preload reaches it and every
-        // process it starts.
         let client = std::fs::read_link("/proc/self/exe").is_ok_and(|exe| {
             raven_sigs::CLIENTS
                 .iter()
@@ -510,9 +449,6 @@ mod linux {
         client
     }
 
-    /// Sets `TZ` from `/etc/localtime`'s resolved path. Discord's clock names
-    /// the zone from the link's own target, which sandboxes like appimage-run
-    /// point at `/.host-etc/localtime`, so it fell back to UTC.
     pub fn name_timezone() {
         const LOCALTIME: &str = "/etc/localtime";
         const ZONEINFO: &str = "zoneinfo/";
@@ -538,8 +474,6 @@ mod linux {
             log::warn!("timezone: {LOCALTIME} resolves to {resolved}, which names no zone");
             return;
         };
-        // SAFETY: constructors run before `main`, while the loader is the only
-        // thread.
         unsafe { env::set_var("TZ", name) };
         log::info!("timezone: {name}");
     }
@@ -557,8 +491,6 @@ mod linux {
             })
             .collect::<Vec<_>>()
             .join(&b':');
-        // SAFETY: constructors run before `main`, while the loader is the only
-        // thread.
         unsafe {
             if kept.is_empty() {
                 env::remove_var("LD_PRELOAD");
@@ -573,14 +505,8 @@ mod linux {
 mod macos {
     use std::{env, ffi::OsStr, os::unix::ffi::OsStrExt, path::Path};
 
-    /// Whether this process is the client, after its re-exec. If so, takes
-    /// this library out of `DYLD_INSERT_LIBRARIES` so the client's children
-    /// (the CEF helpers, `osascript`) never load it. dyld kills an arm64e
-    /// child that is handed this arm64 library when SIP is off.
     pub fn claim() -> bool {
         let client = env::current_exe().is_ok_and(|exe| {
-            // The Electron client's executable is also `Discord`, and its
-            // registry walk then fails.
             raven_sigs::CLIENTS
                 .iter()
                 .any(|name| exe.file_name() == Some(OsStr::new(name)))
@@ -588,9 +514,6 @@ mod macos {
                     .parent()
                     .is_some_and(|dir| dir.ends_with("Contents/MacOS"))
         });
-        // Discord re-execs itself unless its malloc settings are set, which
-        // replaces this image before its own code runs; the new one needs the
-        // library still inserted. Launch Services sets them, so nothing re-execs.
         let last_image = env::var_os(raven_sigs::MACOS_REEXEC).is_some()
             || env::var_os(raven_sigs::MACOS_MALLOC).is_some();
         if !client || !last_image {
@@ -615,8 +538,6 @@ mod macos {
             })
             .collect::<Vec<_>>()
             .join(&b':');
-        // SAFETY: constructors run before `main`, while dyld is the only
-        // thread.
         unsafe {
             if kept.is_empty() {
                 env::remove_var("DYLD_INSERT_LIBRARIES");
@@ -640,11 +561,7 @@ mod ios {
 
     static STARTED: AtomicBool = AtomicBool::new(false);
 
-    /// The loader is a dependency of the app's executable, so its constructor
-    /// can run before dyld maps `PhoenixFatClient`. dyld calls `added` for
-    /// every image already mapped and for each one mapped later.
     pub fn start_with_phoenix() {
-        // SAFETY: `added` lives as long as the process.
         unsafe { _dyld_register_func_for_add_image(added) };
     }
 
@@ -655,18 +572,14 @@ mod ios {
             dli_sname: std::ptr::null(),
             dli_saddr: std::ptr::null_mut(),
         };
-        // SAFETY: `header` is the Mach-O header of an image dyld just added.
         if unsafe { libc::dladdr(header, &raw mut info) } == 0 || info.dli_fname.is_null() {
             return;
         }
-        // SAFETY: dli_fname is NUL-terminated and lives as long as the image.
         let path = unsafe { CStr::from_ptr(info.dli_fname) };
         if !path.to_bytes().ends_with(b"/PhoenixFatClient") || STARTED.swap(true, Ordering::AcqRel)
         {
             return;
         }
-        // dyld holds its lock while it runs this, and starting walks its image
-        // list.
         if let Err(err) = std::thread::Builder::new()
             .name("phoenix-start".to_owned())
             .spawn(super::run)
@@ -676,8 +589,6 @@ mod ios {
     }
 }
 
-/// To the unified log, where `log stream --predicate 'process == "Discord"'`
-/// shows it, since a launched app's stderr goes nowhere.
 #[cfg(target_vendor = "apple")]
 fn logging() {
     struct Syslog;
@@ -700,7 +611,6 @@ fn logging() {
             let Ok(line) = std::ffi::CString::new(line) else {
                 return;
             };
-            // SAFETY: a `%s` format with one NUL-terminated argument.
             unsafe { libc::syslog(priority, c"%s".as_ptr(), line.as_ptr()) };
         }
 
@@ -722,8 +632,6 @@ fn logging() {
     if log::set_logger(Box::leak(Box::new(logger))).is_ok() {
         log::set_max_level(log::LevelFilter::Info);
     }
-    // The default hook writes to stderr, which Android discards, so a worker
-    // thread would die with no trace.
     std::panic::set_hook(Box::new(|info| log::error!("{info}")));
     faults::install();
 }
@@ -744,8 +652,6 @@ fn logging() {
                 return;
             }
             let message = record.args().to_string();
-            // Keep a compact Raven startup diagnostic. Do not persist routine
-            // client or plugin messages, which may contain account data.
             let diagnostic = message.starts_with("desktop settings:")
                 || message.starts_with("patch health:")
                 || message.starts_with("phoenix could not hook Discord:")
@@ -801,8 +707,6 @@ fn logging() {
 
         fn log(&self, record: &log::Record<'_>) {
             if self.enabled(record.metadata()) {
-                // `eprintln!` panics when stderr is gone, a closed terminal or
-                // a broken pipe, and a panic here takes Discord down.
                 let _ = writeln!(
                     std::io::stderr(),
                     "[phoenix {}] {}",
@@ -820,11 +724,6 @@ fn logging() {
     }
 }
 
-/// Resolves Android's app `files` directory before `Application` exists:
-/// adopted SD card (`/mnt/expand/<uuid>/user/<uid>/<pkg>/files`, taken from
-/// this library's own path because `/mnt/expand` is not listable), then
-/// secondary-user `/data/user/<uid>/<pkg>/files`, falling back to
-/// `/data/data/<pkg>/files`.
 #[cfg(all(
     unix,
     not(any(target_os = "ios", target_os = "linux", target_os = "macos"))

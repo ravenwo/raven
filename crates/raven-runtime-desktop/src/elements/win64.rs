@@ -1,34 +1,16 @@
-//! A hook's way in and out on Win64, which gives each argument the next place,
-//! whatever its kind: the first four in `rcx`, `rdx`, `r8` and `r9` or in
-//! `xmm0` to `xmm3`, the rest on the stack above 32 bytes of home space. A
-//! detour that is one Rust function cannot take both kinds in a place, so
-//! [`enter`] reads every place into a [`Call`] and [`forward`] puts them back,
-//! each with unwind info, since Discord's Rust unwinds through them.
-//!
-//! [`Call::x`] holds the eight places, the first four from the integer
-//! registers, and [`Call::d`] the four float registers.
-
 use super::Call;
 
 unsafe extern "C-unwind" {
-    /// Entered by a hook's detour with its `fn(&Call) -> usize` in `rax`.
     #[link_name = "raven_elements_enter"]
     pub fn enter();
     #[link_name = "raven_elements_forward"]
     fn raven_elements_forward(target: unsafe extern "C" fn(), call: &Call) -> usize;
 }
 
-/// Calls `target` with the places of `call`.
-///
-/// # Safety
-/// `target` takes what `call` holds, in at most eight places.
 pub unsafe fn forward(target: unsafe extern "C" fn(), call: &Call) -> usize {
-    // SAFETY: forwarded from the caller.
     unsafe { raven_elements_forward(target, call) }
 }
 
-// `Call` is `#[repr(C)]`: `x` at 0, `d` at 0x40. A caller's place `n` is at
-// `rsp + 8 + 8 * n` on entry, under the return address.
 std::arch::global_asm!(
     ".text",
     ".globl raven_elements_enter",
@@ -36,7 +18,6 @@ std::arch::global_asm!(
     ".p2align 4",
     ".seh_proc raven_elements_enter",
     "raven_elements_enter:",
-    // Home space, then the `Call`, keeping `rsp` 16-byte aligned for the call.
     "sub rsp, 0x88",
     ".seh_stackalloc 0x88",
     ".seh_endprologue",
@@ -67,7 +48,6 @@ std::arch::global_asm!(
     ".p2align 4",
     ".seh_proc raven_elements_forward",
     "raven_elements_forward:",
-    // Home space and places four to seven, aligned for the call.
     "sub rsp, 0x48",
     ".seh_stackalloc 0x48",
     ".seh_endprologue",

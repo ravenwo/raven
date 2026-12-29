@@ -1,14 +1,3 @@
-//! Gives still image attachments, linked images and inline videos Discord's
-//! native GIF favorite star.
-//!
-//! Promoted still images take Discord's animated media component, the only
-//! attachment component that draws the star. The inline video player's render
-//! only asks for the star in the animated branch (muted, looping GIF videos),
-//! so the player branch's root gets the same accessory, in a hover layer,
-//! before it is finished. An unplayed video's poster has no `App` for the star
-//! selector, so its cover gets a component node whose closure Discord calls
-//! with one while rendering. No player is built.
-
 use std::{
     borrow::Cow,
     cell::Cell,
@@ -75,14 +64,11 @@ type RenderTailFn = unsafe extern "C" fn(
     u8,
     usize,
 ) -> usize;
-/// `(builder, clickable, captures)`, the captures holding the `MediaItem`
-/// second.
 type ClickFn = unsafe extern "C" fn(usize, u8, *const usize) -> usize;
 type ClickPointerFn = unsafe extern "C" fn(usize, *const usize) -> usize;
 type VideoRenderFn = unsafe extern "C" fn(*mut u8, *mut u8, usize, usize) -> *mut u8;
 type FinishFn = unsafe extern "C" fn(*mut u8, *mut u8) -> *mut u8;
 type ChildrenFn = unsafe extern "C" fn(*mut u8, *mut u8, *mut u8) -> *mut u8;
-/// `(cover, id, len) -> cover` or `(cover, child) -> cover`.
 type CoverFn = unsafe extern "C" fn(usize, usize, usize) -> usize;
 type ComponentFn = unsafe extern "C" fn(
     *mut u8,
@@ -92,7 +78,6 @@ type ComponentFn = unsafe extern "C" fn(
     *const RcFnVtbl,
     usize,
 ) -> *mut u8;
-/// `(out, &id, rc, vtable, node) -> out`, moving the id.
 type IdComponentFn =
     unsafe extern "C" fn(*mut u8, *const u8, *mut gpui::RcInner, *const RcFnVtbl, usize) -> *mut u8;
 type PushFn = unsafe extern "C" fn(usize, *mut u8) -> usize;
@@ -113,26 +98,17 @@ static FINISH: OnceLock<FinishFn> = OnceLock::new();
 static COVER: OnceLock<CoverFn> = OnceLock::new();
 static FOUND: OnceLock<FavoriteMedia> = OnceLock::new();
 static ENABLED: AtomicBool = AtomicBool::new(false);
-/// Set once a star layer fails past the support checks, so the leaked Div and
-/// star happen once.
 static BROKEN: AtomicBool = AtomicBool::new(false);
 
-/// URL hashes of still images promoted to animated items, whose favorite
-/// metadata this module supplied.
 static PROMOTED: LazyLock<Mutex<HashSet<u64>>> = LazyLock::new(Mutex::default);
-// ponytail: cleared wholesale past this size, an LRU if long sessions lose
-// stars.
 const MAX_PROMOTED: usize = 4096;
 const POSITION_ABSOLUTE: u8 = 1;
 
-/// `Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>`'s vtable for a poster's
-/// [`Star`]. Discord only calls `Fn::call`, so a `call_once` would leak it.
 static STAR_VTABLE: RcFnVtbl = RcFnVtbl {
     drop_in_place: drop_star as *const c_void,
     ..RcFnVtbl::for_u64(call_star as *const c_void)
 };
 
-/// The attachment renderer's arguments while it runs on this thread.
 #[derive(Clone, Copy)]
 struct Media {
     id: usize,
@@ -144,7 +120,6 @@ struct Media {
 
 thread_local! {
    static RENDERING_MEDIA: Cell<Option<Media>> = const { Cell::new(None) };
-   /// The component and app of the video render on this thread.
    static RENDERING_VIDEO: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
 }
 
@@ -157,10 +132,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
         }
     };
     let _ = FOUND.set(found);
-    // Installation runs before Discord starts its threads, and each locator
-    // checks the ABI its detour below takes.
-    // SAFETY: the renderer reads the arguments the locator measured, three of
-    // them floats, a byte flag in the thirteenth, and the MediaItem animation.
     if found.render_extra {
         if let Some(orig) = unsafe {
             crate::hook_sret(
@@ -183,8 +154,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
         let _ = RENDER.set(orig);
     }
     match found.click_flag {
-        // SAFETY: the wrapper tied to the renderer's inverted playback flag
-        // takes a builder, that byte, and a pointer to its captures.
         ClickFlag::Byte => unsafe {
             if let Some(orig) = crate::hook_sret(
                 image,
@@ -195,8 +164,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
                 let _ = CLICK.set(orig);
             }
         },
-        // SAFETY: the wrapper's callee takes a builder and captures led by a
-        // pointer to that byte.
         ClickFlag::Pointer => unsafe {
             if let Some(orig) = crate::hook_sret(
                 image,
@@ -210,7 +177,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     }
     install_video(image, &found);
     install_poster(image, &found);
-    // SAFETY: the builder returns the Vec layout the locator validated.
     if let Some(orig) = unsafe {
         crate::hook_sret(
             image,
@@ -221,13 +187,8 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     } {
         let _ = ORIGINAL.set(orig);
     }
-    // The builder's one attachment call to its animated format test (`gif`,
-    // `webp` or `avif` up to build 2383, `gif` or the animated flag on 2498),
-    // and the embed helper's call to the same test, which decides for linked
-    // images.
     for site in [found.animated_call, found.embed_animated_call] {
         match found.animated_test {
-            // SAFETY: the test takes two borrowed strs and a flag.
             AnimatedTest::Pick => unsafe {
                 if let Some(orig) = crate::hook_call(
                     image,
@@ -238,7 +199,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
                     let _ = ANIMATED.set(orig);
                 }
             },
-            // SAFETY: the test takes the URL and the `gif` extension as strs.
             AnimatedTest::Extension => unsafe {
                 if let Some(orig) = crate::hook_call(
                     image,
@@ -251,8 +211,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             },
         }
     }
-    // SAFETY: the native accessory selector's arguments for this build's
-    // calling convention.
     if let Some(orig) = unsafe {
         crate::hook_sret(
             image,
@@ -273,8 +231,6 @@ fn install_video(image: &Image<'static>, found: &FavoriteMedia) {
         log::warn!("favorite video: not located on this build, inline players get no star");
         return;
     };
-    // SAFETY: the locator ties this site to the player branch's `into_any` on
-    // the render's return slot, `(out, root)`.
     let Some(orig) = (unsafe {
         crate::hook_call(
             image,
@@ -286,8 +242,6 @@ fn install_video(image: &Image<'static>, found: &FavoriteMedia) {
         return;
     };
     let _ = FINISH.set(orig);
-    // SAFETY: the locator found this render through its component, window and
-    // app arguments after the return slot.
     if let Some(orig) = unsafe {
         crate::hook_sret(
             image,
@@ -306,8 +260,6 @@ fn install_poster(image: &Image<'static>, found: &FavoriteMedia) {
         log::warn!("favorite poster: not located on this build, posters get no star");
         return;
     };
-    // SAFETY: the locator checked this call returns the cover it takes first,
-    // with at most two more integer arguments, which the detour passes on.
     if let Some(orig) = unsafe {
         crate::hook_call(
             image,
@@ -332,8 +284,6 @@ pub fn enable(on: bool) {
     ENABLED.store(on, Ordering::Release);
 }
 
-/// A `GifFavorite`'s values: the URL Discord keys it by, its source, size
-/// and whether it is a video.
 struct Favorite<'a> {
     key: Cow<'a, [u8]>,
     src: Cow<'a, [u8]>,
@@ -343,8 +293,6 @@ struct Favorite<'a> {
 }
 
 impl<'a> Favorite<'a> {
-    /// A favorite for media at `src`, keyed by its cdn URL where `src` is the
-    /// media proxy's.
     fn of_src(src: &'a [u8], width: u32, height: u32, video: bool) -> Self {
         const PROXY: &[u8] = b"https://media.discordapp.net/attachments/";
         const CDN: &[u8] = b"https://cdn.discordapp.com/attachments/";
@@ -360,13 +308,7 @@ impl<'a> Favorite<'a> {
         }
     }
 
-    /// The values of the live `GifFavorite` at `at`.
-    ///
-    /// # Safety
-    ///
-    /// `at` is a live `GifFavorite` with `layout`, outliving `'a`.
     unsafe fn read(at: *const u8, layout: &GifLayout) -> Option<Self> {
-        // SAFETY: the caller's guarantees.
         unsafe {
             Some(Self {
                 key: Cow::Borrowed(http_string(at.add(layout.url))?),
@@ -388,8 +330,6 @@ impl<'a> Favorite<'a> {
         }
     }
 
-    /// A `GifFavorite` whose Strings borrow these values, for the star
-    /// selector, which only reads and copies them.
     fn borrowed(&self, layout: &GifLayout) -> Scratch<GIF_CAP> {
         let mut out = Scratch::zeroed();
         let strings = [
@@ -408,15 +348,7 @@ impl<'a> Favorite<'a> {
         out
     }
 
-    /// Writes these values over the absent `GifFavorite` at `at`, as Strings
-    /// Discord owns.
-    ///
-    /// # Safety
-    ///
-    /// `at` holds `layout.size` writable bytes owning nothing, and `clone` is
-    /// Discord's `String::from(&str)`.
     unsafe fn write(&self, at: *mut u8, layout: &GifLayout, clone: StringFn) {
-        // SAFETY: the caller's guarantees; the constructor copies each slice.
         unsafe {
             at.write_bytes(0, layout.size);
             clone(at.add(layout.url), self.key.as_ptr(), self.key.len());
@@ -449,8 +381,6 @@ fn promote(url: &[u8]) {
     set.insert(key(url));
 }
 
-/// Whether `url` is a still image promoted here, so its favorite metadata is
-/// ours rather than Discord's.
 fn is_promoted(url: &[u8]) -> bool {
     PROMOTED
         .lock()
@@ -459,8 +389,6 @@ fn is_promoted(url: &[u8]) -> bool {
 }
 
 fn promoted_image(item: *const u8, found: &FavoriteMedia) -> bool {
-    // SAFETY: the renderer borrows a live MediaItem whose kind and URL offsets
-    // the locator bounded within its stride.
     !item.is_null()
         && unsafe {
             item.add(found.kind).read() == found.image_kind
@@ -468,9 +396,6 @@ fn promoted_image(item: *const u8, found: &FavoriteMedia) -> bool {
         }
 }
 
-/// Discord renders the GIF star only from its animated media component, which
-/// it picks for attachments this test calls animated. Still attachments pass,
-/// so they take that component with their own URL.
 extern "C" fn animated(
     url: *const u8,
     url_len: usize,
@@ -478,12 +403,10 @@ extern "C" fn animated(
     proxy_len: usize,
     flagged: u8,
 ) -> bool {
-    // SAFETY: forwards the builder's arguments unchanged.
     let original = unsafe { ANIMATED.wait()(url, url_len, proxy, proxy_len, flagged) };
     if original || !ENABLED.load(Ordering::Acquire) {
         return original;
     }
-    // Discord's test reads the first URL unless it is empty.
     let (url, len) = if url_len == 0 {
         (proxy, proxy_len)
     } else {
@@ -492,23 +415,19 @@ extern "C" fn animated(
     if url.is_null() || len > 64 * 1024 {
         return false;
     }
-    // SAFETY: the builder passes a live, initialized URL slice.
     still_image(unsafe { std::slice::from_raw_parts(url, len) })
 }
 
-/// [`animated`] for builds whose caller picks the URL and passes `gif`.
 extern "C" fn animated_extension(
     url: *const u8,
     url_len: usize,
     ext: *const u8,
     ext_len: usize,
 ) -> bool {
-    // SAFETY: forwards the builder's arguments unchanged.
     let original = unsafe { EXTENSION.wait()(url, url_len, ext, ext_len) };
     if original || !ENABLED.load(Ordering::Acquire) || url.is_null() || url_len > 64 * 1024 {
         return original;
     }
-    // SAFETY: the builder passes a live, initialized URL slice.
     still_image(unsafe { std::slice::from_raw_parts(url, url_len) })
 }
 
@@ -541,18 +460,13 @@ extern "C" fn accessory(
     let found = FOUND.get();
     if enabled && allowed == 0 && selected == 0 && found.is_some_and(|found| ours(favorite, found))
     {
-        // Discord shows its GIF badge here, which media we added stars to lack.
-        // SAFETY: `out` is the selector's Option<AnyElement> slot, None when
-        // zero.
         unsafe { out.cast::<u64>().write_unaligned(0) };
         return out;
     }
-    // The selector only accepts GIF metadata, so other formats pass as one.
     let format = match found {
         Some(found) if enabled => found.gif_format,
         _ => format,
     };
-    // SAFETY: the arguments and metadata lifetime come from the original caller.
     unsafe {
         ACCESSORY.wait()(
             out, window, favorite, id, format, allowed, selected, context,
@@ -561,8 +475,6 @@ extern "C" fn accessory(
 }
 
 fn ours(favorite: *const u8, found: &FavoriteMedia) -> bool {
-    // SAFETY: the selector borrows live GifFavorite metadata, whose source
-    // String offset the locator verified.
     unsafe { http_string(favorite.add(found.gif.src)) }.is_some_and(is_promoted)
 }
 
@@ -573,40 +485,27 @@ extern "C" fn build(
     options: usize,
     extra: usize,
 ) -> *mut u8 {
-    // SAFETY: these are the unmodified arguments from Discord's builder call.
     let result = unsafe { ORIGINAL.wait()(out, context, message, options, extra) };
     if ENABLED.load(Ordering::Acquire)
         && !result.is_null()
         && let Some(found) = FOUND.get()
     {
-        // SAFETY: the original has initialized this Vec and retains exclusive
-        // ownership until this hook returns it to its caller.
         unsafe { populate(result, found) };
     }
     result
 }
 
 unsafe fn populate(vector: *mut u8, found: &FavoriteMedia) {
-    // SAFETY: vector is the initialized Vec returned by the builder.
     let Some((items, len)) = (unsafe { raw_slice(vector, 1024) }) else {
         return;
     };
-    // SAFETY: the locator identified the host's String::from(&str) constructor.
-    // Its allocator must own strings later freed by Discord.
     let clone: StringFn = unsafe { std::mem::transmute(found.string_from_slice) };
     for index in 0..len {
-        // SAFETY: index is within the live Vec and the locator verified its
-        // stride.
         unsafe { populate_item(items.add(index * found.item_size), found, clone) };
     }
 }
 
-/// Gives a promoted still attachment the GIF metadata its star saves. Embeds
-/// are left alone: Discord treats an embed with GIF metadata as a GIF embed,
-/// which no longer opens the media viewer.
 unsafe fn populate_item(item: *mut u8, found: &FavoriteMedia, clone: StringFn) {
-    // SAFETY: the locator bounds all these fields within the live MediaItem, and
-    // the favorite and animation start with their validated Option niches.
     let (favorite, promoted, width, height) = unsafe {
         (
             item.add(found.favorite),
@@ -616,27 +515,22 @@ unsafe fn populate_item(item: *mut u8, found: &FavoriteMedia, clone: StringFn) {
             dimension(item.add(found.height)),
         )
     };
-    // SAFETY: as above.
     if !promoted || unsafe { favorite.cast::<usize>().read_unaligned() } != usize::MAX {
         return;
     }
     let (Some(width), Some(height)) = (width, height) else {
         return;
     };
-    // SAFETY: the locator confirms that the URL uses the host String layout.
     let Some(url) = (unsafe { http_string(item.add(found.url)) }) else {
         return;
     };
     promote(url);
-    // SAFETY: the optional metadata was absent, so it owns no strings to drop,
-    // and the parent MediaItem stays untouched until the writes finish.
     unsafe {
         Favorite::of_src(url, width, height, false).write(favorite, &found.gif, clone);
     }
 }
 
 unsafe fn dimension(field: *const u8) -> Option<u32> {
-    // SAFETY: field is the validated native Option<u32>, with tag then value.
     unsafe {
         if field.cast::<u32>().read_unaligned() != 1 {
             return None;
@@ -655,14 +549,7 @@ const fn pixels(value: f32) -> u32 {
     value.clamp(1.0, 16384.0).round() as u32
 }
 
-/// The pointer and length of the Vec or String at `at`, if it holds at most
-/// `max` elements.
-///
-/// # Safety
-///
-/// `at` is a live Vec or String.
 unsafe fn raw_slice(at: *const u8, max: usize) -> Option<(*mut u8, usize)> {
-    // SAFETY: the caller's guarantees, a `(capacity, pointer, length)` triple.
     let (capacity, ptr, len) = unsafe {
         (
             at.cast::<usize>().read_unaligned(),
@@ -674,35 +561,25 @@ unsafe fn raw_slice(at: *const u8, max: usize) -> Option<(*mut u8, usize)> {
 }
 
 unsafe fn http_string<'a>(field: *const u8) -> Option<&'a [u8]> {
-    // SAFETY: field is a native String borrowed from the live MediaItem.
     let (ptr, len) = unsafe { raw_slice(field, 64 * 1024) }.filter(|&(_, len)| len != 0)?;
-    // SAFETY: the String's initialized bytes stay alive for this builder call.
     let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
     (bytes.starts_with(b"https://") || bytes.starts_with(b"http://")).then_some(bytes)
 }
 
-/// Discord drops the click that opens the media viewer for media playing
-/// inline. A promoted still only plays to reach the GIF star, so it keeps it.
 extern "C" fn clickable(builder: usize, clickable: u8, captures: *const usize) -> usize {
     let clickable = if clickable == 0
       && !captures.is_null()
       && ENABLED.load(Ordering::Acquire)
-      // SAFETY: the wrapper's captures are live pointers, the MediaItem second.
       && FOUND.get().is_some_and(|found| promoted_image(unsafe { captures.add(1).read() } as *const u8, found))
     {
         1
     } else {
         clickable
     };
-    // SAFETY: forwards Discord's arguments with only the click flag changed.
     unsafe { CLICK.wait()(builder, clickable, captures) }
 }
 
-/// [`clickable`] for builds that inline the wrapper, whose callee reads the
-/// flag through the first capture.
 extern "C" fn clickable_pointer(builder: usize, captures: *const usize) -> usize {
-    // SAFETY: the captures lead with a pointer to the closure's own flag byte,
-    // then hold the MediaItem third.
     unsafe {
         if !captures.is_null()
             && ENABLED.load(Ordering::Acquire)
@@ -801,8 +678,6 @@ extern "C" fn render(
         context,
     };
     enter_render(args, |args| {
-        // SAFETY: forwards Discord's arguments, with playback requested only
-        // for a still image whose animation is its own URL.
         unsafe {
             RENDER.wait()(
                 args.message, args.index, args.item, args.width, args.height, args.scale,
@@ -853,8 +728,6 @@ extern "C" fn render_tail(
         context,
     };
     enter_render(args, |args| {
-        // SAFETY: forwards Discord's arguments unchanged, including the tail
-        // byte and context of the eighteen-argument layout.
         unsafe {
             RENDER_TAIL.wait()(
                 args.message, args.index, args.item, args.width, args.height, args.scale,
@@ -865,16 +738,6 @@ extern "C" fn render_tail(
     })
 }
 
-/// Discord's GIF star for `metadata`, shown as if hovered, in a layer over the
-/// whole media, transparent until the pointer is over it. Discord shows the
-/// star on GIFs from a hover state that only their own tile sets, so the
-/// layer gets a native hover style instead.
-///
-/// # Safety
-///
-/// `context` is a live accessory context, `metadata` a `GifFavorite` (whose
-/// borrowed Strings the selector only reads and copies), `id` the media id
-/// Discord passes with them and `app` the rendering `App`.
 unsafe fn star_layer(
     context: *const u8,
     metadata: *const u8,
@@ -887,9 +750,6 @@ unsafe fn star_layer(
         return None;
     }
     let mut star = MaybeUninit::<RawAnyElement>::zeroed();
-    // SAFETY: the caller's guarantees; the other arguments are the ones the
-    // animated branch passes, with the star allowed and selected. The selector
-    // writes an `Option<AnyElement>`, `None` when its first word is zero.
     let mut star = unsafe {
         std::mem::transmute::<usize, AccessoryFn>(found.accessory)(
             star.as_mut_ptr().cast(),
@@ -916,7 +776,6 @@ unsafe fn star_layer(
     if !gpui::hover_style(&mut layer, "raven-video-star", shown)
         || !gpui::push_any(&mut layer, &mut star)
     {
-        // ponytail: leaks this Div and star, then stops trying.
         BROKEN.store(true, Ordering::Relaxed);
         log::warn!("favorite video: no native hover style");
         return None;
@@ -926,7 +785,6 @@ unsafe fn star_layer(
 
 extern "C" fn video_render(out: *mut u8, component: *mut u8, window: usize, app: usize) -> *mut u8 {
     let outer = RENDERING_VIDEO.replace((component as usize, app));
-    // SAFETY: forwards Discord's arguments unchanged.
     let result = unsafe { VIDEO_RENDER.wait()(out, component, window, app) };
     RENDERING_VIDEO.set(outer);
     result
@@ -938,11 +796,8 @@ extern "C" fn finish(out: *mut u8, root: *mut u8) -> *mut u8 {
         && component != 0
         && let Some(found) = FOUND.get()
     {
-        // SAFETY: this call runs inside the render that recorded the component,
-        // and `root` is its player branch's live root.
         unsafe { add_video_star(root, component as *const u8, app, found) };
     }
-    // SAFETY: forwards Discord's arguments, `root` holding the same type.
     unsafe { FINISH.wait()(out, root) }
 }
 
@@ -950,8 +805,6 @@ unsafe fn add_video_star(root: *mut u8, component: *const u8, app: usize, found:
     let Some(video) = &found.video else {
         return;
     };
-    // SAFETY: the locator read these offsets from the render's own accessory
-    // call on the same component, whose context starts with its tag.
     let (context, favorite, id) = unsafe {
         let context = match video.context {
             VideoContext::Field(at) => component.add(at),
@@ -972,13 +825,10 @@ unsafe fn add_video_star(root: *mut u8, component: *const u8, app: usize, found:
             component.add(video.id).cast::<usize>().read_unaligned(),
         )
     };
-    // SAFETY: the favorite is the component's validated Option<GifFavorite>.
     let star = if unsafe { favorite.cast::<usize>().read_unaligned() } == usize::MAX {
-        // SAFETY: the source is the component's live String.
         let Some(src) = (unsafe { http_string(component.add(video.src)) }) else {
             return;
         };
-        // SAFETY: the width and height are the component's f32 pair.
         let [width, height] = [0, 4].map(|at| {
             pixels(unsafe {
                 component
@@ -988,19 +838,14 @@ unsafe fn add_video_star(root: *mut u8, component: *const u8, app: usize, found:
             })
         });
         let metadata = Favorite::of_src(src, width, height, true).borrowed(&found.gif);
-        // SAFETY: as below, with metadata borrowing `src`.
         unsafe { star_layer(context, metadata.as_ptr(), id, app, found) }
     } else {
-        // SAFETY: the selector borrows the component's own metadata.
         unsafe { star_layer(context, favorite, id, app, found) }
     };
     let Some(mut layer) = star else {
         return;
     };
     let mut moved = Scratch::<VIDEO_DIV_CAP>::zeroed();
-    // SAFETY: `children` moves the root (`div_size` bytes, within the buffer)
-    // and the layer, a `Some(AnyElement)`, into `moved`; moving it back leaves
-    // `root` live.
     unsafe {
         std::mem::transmute::<usize, ChildrenFn>(video.children)(
             moved.as_mut_ptr(),
@@ -1011,14 +856,7 @@ unsafe fn add_video_star(root: *mut u8, component: *const u8, app: usize, found:
     }
 }
 
-/// The value of the `Rc<dyn _>` at `rc` with `vtable`.
-///
-/// # Safety
-///
-/// `rc` and `vtable` are a live `Rc<dyn _>`.
 const unsafe fn rc_value(rc: *const u8, vtable: *const usize) -> *const u8 {
-    // SAFETY: a `dyn` vtable holds drop, size, then align. An `Rc` value
-    // follows its two counts, padded to its alignment.
     unsafe { rc.add(((vtable.add(2).read_unaligned() - 1) & !15) + 16) }
 }
 
@@ -1033,19 +871,16 @@ impl Drop for Star {
         if let Some(poster) = FOUND.get().and_then(|found| found.poster.as_ref()) {
             let (PosterContext::Copied { drop, .. } | PosterContext::Shared { drop, .. }) =
                 poster.context;
-            // SAFETY: Discord's clone or provider filled the context in `new`.
             unsafe { std::mem::transmute::<usize, ContextDropFn>(drop)(self.context.as_mut_ptr()) };
         }
     }
 }
 
 impl Star {
-    /// The accessory context, which starts with its tag.
     const fn accessory(&self, context: PosterContext) -> *const u8 {
         match context {
             PosterContext::Copied { .. } => self.context.as_ptr(),
             PosterContext::Shared { .. } => {
-                // SAFETY: `new` wrote the `Rc<dyn _>` the Star owns.
                 unsafe {
                     let [rc, vtable] = self.context.as_ptr().cast::<[usize; 2]>().read_unaligned();
                     rc_value(rc as *const u8, vtable as *const usize)
@@ -1054,16 +889,12 @@ impl Star {
         }
     }
 
-    /// # Safety
-    ///
-    /// `media` holds the running renderer's live item and accessory context.
     unsafe fn new(media: Media, found: &FavoriteMedia, poster: &PosterStar) -> Option<Box<Self>> {
         let item = media.item;
         if item.is_null() || media.context.is_null() {
             return None;
         }
         let video = found.video.as_ref()?;
-        // SAFETY: a live MediaItem with the fields the locator validated.
         let favorite = unsafe {
             let favorite = item.add(found.favorite);
             if favorite.cast::<usize>().read_unaligned() == usize::MAX {
@@ -1089,15 +920,12 @@ impl Star {
             id: media.id,
         });
         match poster.context {
-            // SAFETY: the clone writes `size` bytes, within the buffer.
             PosterContext::Copied { clone, .. } => unsafe {
                 std::mem::transmute::<usize, CloneFn>(clone)(
                     star.context.as_mut_ptr(),
                     media.context,
                 );
             },
-            // SAFETY: the locator read the provider's `&dyn _` and method from the
-            // builder's own call on this context. The new `Rc` fits the buffer.
             PosterContext::Shared { data, method, .. } => unsafe {
                 let provider = media.context.add(data).cast::<usize>().read_unaligned();
                 let vtable = media
@@ -1113,8 +941,6 @@ impl Star {
                     .write_unaligned([rc as usize, rc_vtable as usize]);
             },
         }
-        // SAFETY: the context starts with the tag the locator read. Dropping the
-        // Star releases it.
         if unsafe {
             star.accessory(poster.context)
                 .cast::<u32>()
@@ -1128,7 +954,6 @@ impl Star {
 }
 
 extern "C" fn cover(node: usize, a: usize, b: usize) -> usize {
-    // SAFETY: forwards Discord's arguments unchanged.
     let node = unsafe { COVER.wait()(node, a, b) };
     if !ENABLED.load(Ordering::Acquire) || !gpui::located() {
         return node;
@@ -1136,22 +961,15 @@ extern "C" fn cover(node: usize, a: usize, b: usize) -> usize {
     let (Some(media), Some(found)) = (RENDERING_MEDIA.get(), FOUND.get()) else {
         return node;
     };
-    // SAFETY: the renderer that recorded `media` is running, so it is live.
     unsafe { add_poster_star(node, media, found) }.unwrap_or(node)
 }
 
 unsafe fn add_poster_star(node: usize, media: Media, found: &FavoriteMedia) -> Option<usize> {
     let poster = found.poster.as_ref()?;
-    // SAFETY: forwarded from the caller.
     let star = unsafe { Star::new(media, found, poster) }?;
     let key = format!("raven-star-{:x}", key(&star.favorite.src));
-    // Discord frees the `Rc`, and drops the Star through `STAR_VTABLE`.
     let rc = gpui::alloc_rc_u64(Box::into_raw(star) as u64)?;
     let mut element = Scratch::<POSTER_ELEMENT_CAP>::zeroed();
-    // SAFETY: the locator checked these; the component takes the Rc and node
-    // (and moves the id the key helper made, or the fallback holding the boxed
-    // node), and the push moves the `element_size`-byte component into the
-    // cover.
     unsafe {
         let fallback =
             std::mem::transmute::<usize, unsafe extern "C" fn() -> usize>(poster.node_new)();
@@ -1209,25 +1027,21 @@ unsafe fn add_poster_star(node: usize, media: Media, found: &FavoriteMedia) -> O
 }
 
 unsafe extern "C" fn drop_star(data: *mut *mut Star) {
-    // SAFETY: Discord drops the value once, the Box `add_poster_star` leaked.
     drop(unsafe { Box::from_raw(data.read()) });
 }
 
-/// `Fn::call(&self, (&mut Window, &mut App)) -> AnyElement`.
 unsafe extern "C" fn call_star(
     out: *mut RawAnyElement,
     data: *const *mut Star,
     _window: usize,
     app: usize,
 ) -> *mut RawAnyElement {
-    // SAFETY: the Rc holds the live Star until its drop.
     let star = unsafe { &*data.read() };
     let element = if ENABLED.load(Ordering::Acquire)
         && let Some(found) = FOUND.get()
         && let Some(poster) = &found.poster
     {
         let metadata = star.favorite.borrowed(&found.gif);
-        // SAFETY: the Star's own context and Strings, and the rendering App.
         unsafe {
             star_layer(
                 star.accessory(poster.context),
@@ -1240,9 +1054,7 @@ unsafe extern "C" fn call_star(
     } else {
         None
     };
-    // Discord needs an element back.
     if let Some(element) = element.or_else(|| gpui::div_any(gpui::raw_div()?)) {
-        // SAFETY: `out` is Discord's AnyElement return slot.
         unsafe { out.write(element) };
     }
     out
@@ -1298,7 +1110,6 @@ mod tests {
         let src = b"https://media.discordapp.net/attachments/1/2/a.png";
         let favorite = Favorite::of_src(src, 640, 480, true);
         let borrowed = favorite.borrowed(&layout);
-        // SAFETY: `borrowed` lays out `layout` with Strings borrowing `favorite`.
         let read = unsafe { Favorite::read(borrowed.as_ptr(), &layout) }.unwrap();
         assert_eq!((&*read.key, &*read.src), (&*favorite.key, &src[..]));
         assert_eq!((read.width, read.height, read.video), (640, 480, true));

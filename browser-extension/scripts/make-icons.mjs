@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Draws the Raven Web icons (16, 32, 48, 128 px) as PNG files in `src/icons/`.
-// The icon is a Liquid Glass tile: a blue gradient rounded square with a
-// specular sheen and a white feather. Run with `npm run icons`.
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -45,8 +42,8 @@ function encodePng(width, height, rgba) {
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
   header.writeUInt32BE(height, 4);
-  header[8] = 8; // bit depth
-  header[9] = 6; // RGBA
+  header[8] = 8;
+  header[9] = 6;
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk("IHDR", header),
@@ -71,7 +68,6 @@ const FEATHERS = [
   [0.61, 0.8, 0.78, 0.47, 0.062, 0.64],
 ];
 
-/** The icon color at (u, v) in 0..1, as premultiplied [r, g, b, a]. */
 function sample(u, v) {
   const inset = 0.035;
   const radius = 0.225;
@@ -81,30 +77,25 @@ function sample(u, v) {
   const d = outside + Math.min(Math.max(qx, qy), 0) - radius;
   if (d > 0.004) return [0, 0, 0, 0];
 
-  // Blue glass gradient, top to bottom.
   let r = mix(10, 90, v);
   let g = mix(132, 200, v);
   let b = mix(255, 250, v);
 
-  // Specular sheen in the top-left corner.
   const sheen = Math.exp(-((u - 0.3) ** 2 / 0.045 + (v - 0.2) ** 2 / 0.03)) * 0.5;
   r = mix(r, 255, sheen);
   g = mix(g, 255, sheen);
   b = mix(b, 255, sheen);
 
-  // Darker glass at the bottom edge.
   const shade = clamp01((v - 0.6) / 0.4) * 0.16;
   r *= 1 - shade;
   g *= 1 - shade;
   b *= 1 - shade;
 
-  // Bright hairline rim, strongest at the top.
   const rim = clamp01(1 - -d / 0.03) * (0.2 + (1 - v) * 0.4);
   r = mix(r, 255, rim);
   g = mix(g, 255, rim);
   b = mix(b, 255, rim);
 
-  // White feather.
   for (const [ax, ay, bx, by, size, alpha] of FEATHERS) {
     const distance = segmentDistance(u, v, ax, ay, bx, by);
     if (distance < size + 0.012) {

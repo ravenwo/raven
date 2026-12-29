@@ -1,11 +1,3 @@
-//! GPUI's `ScrollHandle` and an `Interactivity`'s mouse-move listeners, for a
-//! scrolling box that follows a drag past its edge.
-//!
-//! The handle's layout comes from `Interactivity::clamp_scroll_position` and
-//! `ScrollHandle::set_offset` in `elements/div.rs`. The listeners come from
-//! `on_drag_move`'s wrapper, the one listener GPUI pushes that copies its
-//! hitbox's bounds. x86-64 only, like [`super::selectable`].
-
 use std::collections::HashMap;
 
 use super::selectable::{accesses, allocations, holders};
@@ -20,59 +12,33 @@ use crate::{
 
 const SOURCE: &str = "elements/div.rs";
 
-/// Setters and pushes run this short.
 const SHORT: usize = 0x100;
 
-/// Where `Interactivity` keeps its listener `Vec`s.
 const LISTENERS: std::ops::Range<isize> = 0x40..0x4000;
 
-/// A `RefCell` borrow taken this many steps after the load of its `Rc`.
 const BORROW_REACH: usize = 8;
 const FLAG_REACH: usize = 16;
 
-/// `gpui::ScrollHandle`, an `Rc<RefCell<ScrollHandleState>>`, and where a
-/// `Div` keeps one. Offsets into the handle count from its `Rc` allocation.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ScrollHandle {
-    /// `fn() -> ScrollHandle`, the `Rc` pointer in the return register.
     pub new: usize,
-    /// `fn(&ScrollHandle, x: Pixels, y: Pixels)`, the point as two floats.
     pub set_offset: usize,
-    /// The `RefCell` borrow flag in each `Rc` allocation.
     pub borrow: usize,
-    /// `offset: Rc<RefCell<Point<Pixels>>>`, shared with the element's state.
     pub offset: usize,
-    /// The point in the `offset` allocation, `x` then `y`. GPUI keeps it in
-    /// `-max_offset..=0`.
     pub point: usize,
-    /// `Bounds<Pixels>` of the box, `origin` then `size`, as last laid out.
     pub bounds: usize,
-    /// `Size<Pixels>` the box scrolls through.
     pub max_offset: usize,
-    /// `Interactivity::tracked_scroll_handle: Option<ScrollHandle>`.
     pub tracked: usize,
-    /// `Interactivity::scroll_offset: Option<Rc<RefCell<Point<Pixels>>>>`.
     pub scroll_offset: usize,
 }
 
-/// The mouse-move listeners a `Div` paints, and what they are called with:
-/// `Fn(&self, &MouseMoveEvent, DispatchPhase, &Hitbox, &mut Window, &mut App)`.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MouseMove {
-    /// `Interactivity` offset of the listener `Vec<Box<dyn Fn(..)>>`.
     pub listeners: usize,
-    /// How the listener `Vec` takes a boxed listener. Windows folds every
-    /// boxed-listener `Vec`'s push into one.
     pub push: ListenerPush,
-    /// `MouseMoveEvent::position`, `x` then `y`.
     pub position: usize,
-    /// `MouseMoveEvent::pressed_button: Option<MouseButton>`, one byte.
     pub pressed_button: usize,
-    /// `Some(MouseButton::Left)`, as Discord's own move listeners compare it.
-    /// `None` where none compare it in place: ELF builds keep a `push` per
-    /// codegen unit, so their listeners are not all reachable from this one.
     pub left: Option<u8>,
-    /// `Hitbox::bounds`, `origin` then `size`.
     pub hitbox_bounds: usize,
 }
 
@@ -137,10 +103,6 @@ struct Clamp {
     max_offset: usize,
 }
 
-/// `Interactivity::clamp_scroll_position(&self, bounds, style, window, cx)`:
-/// it loads `self.scroll_offset`, then borrows `self.tracked_scroll_handle`
-/// mutably, and writes the box's bounds (16 bytes) and the scroll range (8
-/// bytes) into the handle.
 fn clamp_layout(ix: &Index<'_>, func: &Func<'_>) -> Option<Clamp> {
     let this = ix.isa.arg(0)?;
     let steps = func.steps();
@@ -191,8 +153,6 @@ fn clamp_layout(ix: &Index<'_>, func: &Func<'_>) -> Option<Clamp> {
     })
 }
 
-/// The borrow flag of `RefCell::borrow_mut` on what `reg` points at: `cmp
-/// qword [reg + flag], 0`, then `-1` stored there.
 fn borrows_mut(steps: &[Step], reg: Reg) -> Option<isize> {
     steps
         .iter()
@@ -222,12 +182,6 @@ fn borrows_mut(steps: &[Step], reg: Reg) -> Option<isize> {
         })
 }
 
-/// `(offset, size)` of each write through `base` or a register set from it
-/// plus a constant, as offsets from `base`.
-///
-/// A register or stack slot keeps such a value until another one replaces
-/// it: a branch that clears it to null can come before the writes in address
-/// order. ELF builds spill the field's address and reload it.
 fn biased_writes(ix: &Index<'_>, steps: &[Step], base: Reg) -> Vec<(isize, usize)> {
     let mut bias = HashMap::from([(base, 0_isize)]);
     let mut spills = HashMap::<(Reg, isize), isize>::new();
@@ -241,7 +195,6 @@ fn biased_writes(ix: &Index<'_>, steps: &[Step], base: Reg) -> Vec<(isize, usize
                 access.write.then_some((at + access.offset, access.size))
             })
             .collect::<Vec<(isize, usize)>>();
-        // macOS copies 16 bytes as two 8-byte stores in a row.
         match (half, &here[..]) {
             (Some(low), &[(high, 8)]) if high == low + 8 => {
                 writes.pop();
@@ -300,10 +253,6 @@ fn biased_writes(ix: &Index<'_>, steps: &[Step], base: Reg) -> Vec<(isize, usize
     writes
 }
 
-/// `ScrollHandle::set_offset(&self, point)`: loads the handle's `Rc`, then
-/// its `offset` `Rc`, checks that one is not borrowed and writes the two
-/// floats.
-/// `(offset, point)`.
 fn setter_layout(ix: &Index<'_>, func: &Func<'_>, borrow: usize) -> Option<(usize, usize)> {
     let this = ix.isa.arg(0)?;
     let borrow = isize::try_from(borrow).ok()?;
@@ -334,7 +283,6 @@ fn setter_layout(ix: &Index<'_>, func: &Func<'_>, borrow: usize) -> Option<(usiz
             _ => None,
         })?;
     let tail = &steps[at + 1..];
-    // The write needs no other borrow, so the flag is only tested.
     let unborrowed = Op::CmpMem {
         base: cell,
         offset: borrow,
@@ -359,9 +307,6 @@ fn setter_layout(ix: &Index<'_>, func: &Func<'_>, borrow: usize) -> Option<(usiz
     (y == x + 4).then_some((usize::try_from(field).ok()?, usize::try_from(x).ok()?))
 }
 
-/// `ScrollHandle::new`: a short function of no arguments that opens with an
-/// allocation of alignment 8, makes three, stores one into another at the
-/// `offset` field, and writes a strong count of 1.
 fn handle_new(ix: &Index<'_>, offset: usize) -> Found<usize> {
     const HEAD: usize = 12;
     let offset = isize::try_from(offset).map_err(|err| err.to_string())?;
@@ -375,7 +320,6 @@ fn handle_new(ix: &Index<'_>, offset: usize) -> Found<usize> {
       .filter(|func| func.size() <= SHORT * 4 && allocations(ix, func) >= 3)
       .filter(|func| {
          let steps = func.steps();
-         // macOS x86-64 101557 has a lookalike filling its handles from statics.
          if reads_args(ix, &steps) || steps.iter().any(|step| matches!(step.op, Op::Global { .. })) {
             return false;
          }
@@ -392,7 +336,6 @@ fn handle_new(ix: &Index<'_>, offset: usize) -> Found<usize> {
     crate::one("ScrollHandle::new", &found)
 }
 
-/// Whether `steps` read an argument register before their first call.
 fn reads_args(ix: &Index<'_>, steps: &[Step]) -> bool {
     let args = (0..4)
         .filter_map(|index| ix.isa.arg(index))
@@ -410,23 +353,15 @@ fn reads_args(ix: &Index<'_>, steps: &[Step]) -> bool {
         })
 }
 
-/// One push of a listener into an `Interactivity` `Vec`: `vec = this +
-/// listeners; push(vec, data, vtable)`, in a function of its own when the
-/// listener captures nothing.
 #[derive(Clone, Copy)]
 struct Pushed {
     push: usize,
     listeners: isize,
     wrapper: usize,
-    /// Whether `push` is the `grow_one` of a push inlined into its caller.
     inline: bool,
 }
 
-/// The listener pushes in functions of their own: `this + listeners` and the
-/// vtable set up before the jump to `push(vec, data, vtable)`.
 fn head_pushes(ix: &Index<'_>) -> Found<Vec<Pushed>> {
-    // `add`, `lea`, `push 1; pop` and the jump on ELF builds, after macOS's
-    // `push rbp; mov rbp, rsp`.
     const HEAD: usize = 8;
     const CALL_SLOT: usize = 5;
     let (vec, vtable) = (arg(ix, 0)?, arg(ix, 2)?);
@@ -494,8 +429,6 @@ pub fn mouse_move(ix: &Index<'_>) -> Found<MouseMove> {
     let [(listeners, (hitbox_bounds, position, pressed_button))] = drags[..] else {
         return Err(format!("on_drag_move wrappers disagree: {drags:x?}"));
     };
-    // ELF builds keep a `push` per `Vec` element type, and Windows a few
-    // identical copies, so take the move listeners' most common.
     let mut counts = HashMap::<usize, usize>::new();
     for found in pushes.iter().filter(|found| found.listeners == listeners) {
         *counts.entry(found.push).or_default() += 1;
@@ -517,8 +450,6 @@ pub fn mouse_move(ix: &Index<'_>) -> Found<MouseMove> {
     let inline = pushes.iter().any(|found| found.inline);
     let mut left = left_button(ix, &wrappers, pressed_button)?;
     if left.is_none() && !inline {
-        // Intel macOS keeps a `push` copy per crate, and the drag wrappers
-        // pushed through this one never compare the button themselves.
         let mut copied = push_copies(ix, push)
             .into_iter()
             .flat_map(|copy| pushed_wrappers(ix, copy, listeners))
@@ -541,8 +472,6 @@ pub fn mouse_move(ix: &Index<'_>) -> Found<MouseMove> {
     })
 }
 
-/// The listener pushes 2.0.101557 inlines: `grow_one(this + listeners)` of a
-/// `Vec<Box<dyn ..>>` when full, after loading the listener's vtable.
 fn inline_pushes(ix: &Index<'_>) -> Vec<Pushed> {
     const CALL_SLOT: usize = 5;
     const REACH: usize = 40;
@@ -597,11 +526,6 @@ fn inline_pushes(ix: &Index<'_>) -> Vec<Pushed> {
     found
 }
 
-/// `on_drag_move`'s wrapper builds a `DragMoveEvent` from a copy of the event
-/// and `hitbox.bounds`: `(hitbox_bounds, position, pressed_button)`.
-///
-/// The event's one-byte read is the button, and the position its lowest field
-/// read as floats, here or in a short callee given the event.
 fn drag_wrapper(ix: &Index<'_>, wrapper: &Func<'_>) -> Option<(usize, usize, usize)> {
     const GETTER: usize = 0x20;
     let (event, hitbox, first) = (ix.isa.arg(1)?, ix.isa.arg(3)?, ix.isa.arg(0)?);
@@ -611,7 +535,6 @@ fn drag_wrapper(ix: &Index<'_>, wrapper: &Func<'_>) -> Option<(usize, usize, usi
     let mut bounds = Vec::new();
     let mut bytes = Vec::new();
     let mut floats = Vec::new();
-    // macOS reads the 16 bytes as two 8-byte loads in a row.
     let mut half = None;
     for ((step, hitboxes), events) in steps.iter().zip(hitboxes).zip(events) {
         let low = half.take();
@@ -660,8 +583,6 @@ fn drag_wrapper(ix: &Index<'_>, wrapper: &Func<'_>) -> Option<(usize, usize, usi
     Some((hitbox_bounds, position, pressed_button))
 }
 
-/// The listeners pushed into `this + listeners` at each call of `push`: the
-/// vector's address is set last before the call and the vtable is a constant.
 fn pushed_wrappers(ix: &Index<'_>, push: usize, listeners: isize) -> Vec<usize> {
     const CALL_SLOT: usize = 5;
     const REACH: usize = 12;
@@ -682,8 +603,6 @@ fn pushed_wrappers(ix: &Index<'_>, push: usize, listeners: isize) -> Vec<usize> 
             let Val::Addr(table) = regs[usize::from(vtable)] else {
                 return;
             };
-            // A zero-sized listener's box allocation can sit between the
-            // vector's address and the call, leaving `vec` a copy of it.
             let mut held = vec;
             let field =
                 steps[at.saturating_sub(REACH)..at]
@@ -711,8 +630,6 @@ fn pushed_wrappers(ix: &Index<'_>, push: usize, listeners: isize) -> Vec<usize> 
     found
 }
 
-/// Functions as long as `push` making the same calls, its identical copies,
-/// found through the growth routine it calls first.
 fn push_copies(ix: &Index<'_>, push: usize) -> Vec<usize> {
     let Ok(func) = ix.func(push) else {
         return Vec::new();
@@ -728,8 +645,6 @@ fn push_copies(ix: &Index<'_>, push: usize) -> Vec<usize> {
         .collect()
 }
 
-/// The value move listeners compare `pressed_button` with most: Discord's drag
-/// handlers only follow the left button.
 fn left_button(ix: &Index<'_>, wrappers: &[usize], pressed_button: usize) -> Found<Option<u8>> {
     let event = arg(ix, 1)?;
     let button = isize::try_from(pressed_button).map_err(|err| err.to_string())?;
@@ -741,8 +656,6 @@ fn left_button(ix: &Index<'_>, wrappers: &[usize], pressed_button: usize) -> Fou
         let steps = wrapper.steps();
         let events = holders(ix.isa, &steps, event);
         for (step, events) in steps.iter().zip(events) {
-            // 0xFF is `None`: a listener that only checks some button is down
-            // compares with it before matching the button another way.
             if let Op::CmpMem {
                 base,
                 offset,

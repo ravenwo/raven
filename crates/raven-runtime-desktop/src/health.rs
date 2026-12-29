@@ -1,9 +1,3 @@
-//! What each patch [`crate::prepare`] installed came to. A critical patch
-//! failing means Raven can't work on this Discord build (most likely Discord
-//! updated first), which [`crate::recovery`] offers to fix. A feature patch
-//! failing only turns that feature off. A feature patch that has nothing to
-//! do on this build is skipped, not failed.
-
 use std::sync::{
     Mutex, PoisonError,
     atomic::{AtomicU8, Ordering},
@@ -28,8 +22,6 @@ pub struct Patch {
     pub skipped: Option<&'static str>,
 }
 
-/// Every recorded patch, in install order. A later record of the same name
-/// replaces the earlier one.
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct PatchHealth {
     pub patches: Vec<Patch>,
@@ -91,20 +83,16 @@ static HEALTH: Mutex<PatchHealth> = Mutex::new(PatchHealth {
     patches: Vec::new(),
 });
 
-/// Bitmask of [`MountSlot`]s where Discord has rendered at least one plugin
-/// button in this session.
 static DRAWN_SLOTS: AtomicU8 = AtomicU8::new(0);
 
 const fn slot_bit(slot: MountSlot) -> u8 {
     1 << slot as u8
 }
 
-/// Records that Discord rendered a plugin button in `slot`.
 pub fn slot_drawn(slot: MountSlot) {
     DRAWN_SLOTS.fetch_or(slot_bit(slot), Ordering::Relaxed);
 }
 
-/// Every [`MountSlot`] where Discord has rendered at least one plugin button.
 #[must_use]
 pub fn drawn_slots() -> Vec<MountSlot> {
     const ALL: [MountSlot; 5] = [
@@ -124,7 +112,6 @@ fn health() -> std::sync::MutexGuard<'static, PatchHealth> {
     HEALTH.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// `Ok` when `ok`, else `error`, for patches whose outcome is a check.
 pub fn require(ok: bool, error: &str) -> Result<(), String> {
     if ok { Ok(()) } else { Err(error.to_owned()) }
 }
@@ -140,8 +127,6 @@ pub fn record(name: &'static str, kind: Kind, outcome: Result<(), String>) {
     health().record(name, kind, outcome);
 }
 
-/// What a feature patch's installer returns: `()` when it did what it could,
-/// or the reason it had nothing to do on this build.
 pub trait Installed {
     fn skipped(self) -> Option<&'static str>;
 }
@@ -158,12 +143,6 @@ impl Installed for Option<&'static str> {
     }
 }
 
-/// Runs a feature patch's installer and records it as failed when it logged
-/// a warning or error, skipped when it returns the reason it had nothing to
-/// do on this build, and ok otherwise.
-// ponytail: counts this thread's warnings, so an installer that warns about a
-// harmless fallback reads as failed and one that fails silently reads as ok,
-// unless it returns the reason it was skipped.
 pub fn feature<R: Installed>(name: &'static str, install: impl FnOnce() -> R) {
     let before = raven_runtime::console::problems();
     let skipped = install().skipped();
@@ -186,7 +165,6 @@ pub fn snapshot() -> PatchHealth {
     health().clone()
 }
 
-/// Logs one line naming what failed or was skipped, once [`crate::prepare`] is done.
 pub fn log_summary() {
     let health = snapshot();
     let names = |patches: Vec<Patch>| {

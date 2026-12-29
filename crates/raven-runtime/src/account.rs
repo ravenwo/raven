@@ -1,15 +1,3 @@
-//! The account in front, and the `switched` signal plugins get when another
-//! one comes to the front.
-//!
-//! Desktop keeps every signed-in account's client connected, and a switch
-//! only changes which one is shown, so no READY marks it. The platform names
-//! the front account from data it already holds
-//! ([`Platform::front_account`]), never by calling into Discord, since the
-//! paths that ask can run on Discord's own threads while it holds its store's
-//! write lock. Those paths ask again through [`nudge`] and [`nudge_now`], and
-//! a new account counts as a switch only once it stayed in front for
-//! [`SETTLE`].
-
 use std::{
     collections::VecDeque,
     sync::{
@@ -22,36 +10,22 @@ use std::{
 
 use crate::Platform;
 
-/// Who the platform says is in front.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrontAccount {
     User(u64),
-    /// No account's client has come up yet.
     NotReady,
-    /// The platform shows one account at a time, or can't tell which one is
-    /// in front: the store's signed-in user stands in and no switch is told.
     Untracked,
 }
 
-/// The least time between two checks that [`nudge`] starts. The request path
-/// nudges on every request Discord sends.
 const GAP: Duration = Duration::from_secs(1);
-/// How long a new account must stay in front, read again after this long,
-/// before it counts as a switch. A reading that falls back to the account
-/// before, or to no account, in between was never one.
 const SETTLE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Default)]
 struct State {
     front: Option<u64>,
-    /// An account read in front that isn't `front` yet, with when it was first
-    /// read in milliseconds after [`ORIGIN`].
     candidate: Option<(u64, u64)>,
-    /// Switches not yet told to plugins, oldest first.
     switched: VecDeque<u64>,
-    /// A check of the platform's front account is due.
     check: bool,
-    /// A pool thread is working through `check` and `switched`.
     running: bool,
 }
 
@@ -66,14 +40,8 @@ impl State {
         }
     }
 
-    /// Takes one reading of who is in front at `now`, queueing a switch once a
-    /// new account held for [`SETTLE`]. The first account read is where
-    /// plugins started, not a switch. Returns whether a new account waits to
-    /// settle, so the caller reads again.
     fn read(&mut self, reading: FrontAccount, now: u64) -> bool {
         let FrontAccount::User(user) = reading else {
-            // Not knowing who is in front says nothing about a switch, and
-            // breaks a new account's run.
             self.candidate = None;
             return false;
         };
@@ -105,7 +73,6 @@ impl State {
         }
     }
 
-    /// The worker's next job, or `None` once it stops.
     fn next(&mut self) -> Option<Job> {
         if std::mem::take(&mut self.check) {
             Some(Job::Check)
@@ -120,8 +87,6 @@ impl State {
 
 static STATE: Mutex<State> = Mutex::new(State::new());
 static ORIGIN: LazyLock<Instant> = LazyLock::new(Instant::now);
-/// Milliseconds after [`ORIGIN`] of the last check [`nudge`] started, plus
-/// one so 0 means never.
 static LAST_NUDGE: AtomicU64 = AtomicU64::new(0);
 
 fn state() -> MutexGuard<'static, State> {
@@ -132,7 +97,6 @@ fn millis(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Milliseconds after [`ORIGIN`], plus one so 0 means never.
 fn now() -> u64 {
     millis(ORIGIN.elapsed()).saturating_add(1)
 }
@@ -141,15 +105,10 @@ fn front_account() -> FrontAccount {
     crate::platform().map_or(FrontAccount::NotReady, Platform::front_account)
 }
 
-/// The signed-in user plugins see: the account in front where the platform
-/// names it, else the user of the store Phoenix shows. It reads only what
-/// Raven holds, so plugins may ask from any hook.
 #[must_use]
 pub fn current_user() -> Option<u64> {
     let reading = front_account();
     if let FrontAccount::User(user) = reading {
-        // The account a plugin starts from is where the next switch is told
-        // from.
         wake(|state| {
             if state.read(reading, now()) {
                 state.check = true;
@@ -160,8 +119,6 @@ pub fn current_user() -> Option<u64> {
     crate::store::current_user(&crate::state()?.files_dir())
 }
 
-/// Asks the platform who is in front again, at most once per [`GAP`], for
-/// paths that run often.
 pub fn nudge() {
     let now = now();
     let last = LAST_NUDGE.load(Ordering::Relaxed);
@@ -176,8 +133,6 @@ pub fn nudge() {
     }
 }
 
-/// Asks the platform who is in front again, for paths that run when the
-/// account on screen may just have changed.
 pub fn nudge_now() {
     wake(|state| state.check = true);
 }
@@ -186,8 +141,6 @@ fn due(last: u64, now: u64) -> bool {
     last == 0 || now.saturating_sub(last) >= millis(GAP)
 }
 
-/// Applies `change` and starts the worker unless one runs, which picks the
-/// change up before it stops. One worker keeps switches in order.
 fn wake(change: impl FnOnce(&mut State)) {
     let start = {
         let mut state = state();
@@ -201,8 +154,6 @@ fn wake(change: impl FnOnce(&mut State)) {
     }
 }
 
-/// Clears `running` when the pool drops the worker unrun, so the next change
-/// starts another.
 struct Running {
     armed: bool,
 }
@@ -231,8 +182,6 @@ fn work(mut running: Running) {
             Job::Check => {
                 let settling = state().read(front_account(), now());
                 if settling {
-                    // Read again once a new account had time to settle; the
-                    // worker stays up meanwhile so switches keep their order.
                     thread::sleep(SETTLE);
                     state().check = true;
                 }
@@ -262,7 +211,6 @@ mod tests {
         FrontAccount::User(id)
     }
 
-    /// Feeds `readings` at their times and returns the switches told.
     fn run(readings: &[(FrontAccount, u64)]) -> Vec<u64> {
         let mut state = State::new();
         for &(reading, at) in readings {
@@ -274,7 +222,6 @@ mod tests {
     #[test]
     fn the_first_account_is_no_switch() {
         assert_eq!(run(&[(user(1), 1)]), Vec::<u64>::new());
-        // Startup reads nothing at first, then the account plugins start from.
         let startup = [
             (FrontAccount::NotReady, 1),
             (FrontAccount::Untracked, 2),
@@ -303,7 +250,6 @@ mod tests {
 
     #[test]
     fn sources_that_disagree_never_switch() {
-        // Two sources answering in turn, however long it goes on.
         let flapping = (0..20)
             .map(|step| (user(1 + step % 2), 1 + step * SETTLED))
             .collect::<Vec<_>>();
@@ -329,7 +275,6 @@ mod tests {
             ];
             assert_eq!(run(&resumed), [2]);
         }
-        // Unknown alone, with an account in front, is no switch either.
         let gaps = [
             (user(1), 1),
             (FrontAccount::NotReady, 10),

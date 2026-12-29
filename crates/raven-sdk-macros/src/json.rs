@@ -1,7 +1,3 @@
-//! `#[derive(FromJson)]` and `#[derive(ToJson)]`: typed structs and unit enums
-//! read from the host's parsed JSON and written as JSON text, so a plugin
-//! ships no JSON parser.
-
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{
@@ -11,7 +7,6 @@ use syn::{
    LitStr,
 };
 
-/// A field's or variant's `#[json(..)]` options.
 #[derive(Default)]
 struct Options {
    rename:       Option<LitStr>,
@@ -47,7 +42,6 @@ impl Options {
    }
 }
 
-/// Each named field with its options, or each unit variant with its options.
 enum Shape<'input> {
    Struct(Vec<(&'input syn::Field, Options)>),
    Enum(Vec<(&'input syn::Variant, Options)>),
@@ -199,23 +193,18 @@ pub fn derive_to_json(input: &DeriveInput) -> syn::Result<TokenStream> {
    })
 }
 
-/// The traits and their impls for std types, emitted once into each plugin.
 #[expect(clippy::too_many_lines, reason = "one template of std impls every plugin gets")]
 pub fn traits() -> TokenStream {
    let unsigned = [quote!(u8), quote!(u16), quote!(u32), quote!(u64), quote!(usize)];
    let signed = [quote!(i8), quote!(i16), quote!(i32), quote!(i64), quote!(isize)];
    quote! {
-      /// A type read from JSON the host parsed. `#[derive(raven_sdk::FromJson)]`
-      /// writes it for structs and unit enums.
       trait FromJson: Sized {
          fn from_json(value: raven::plugin::json::Value) -> Option<Self>;
 
-         /// A struct field's value, None when the key is missing.
          fn from_field(field: Option<raven::plugin::json::Value>) -> Option<Self> {
             Self::from_json(field?)
          }
 
-         /// Parses `text` on the host.
          fn parse(text: &str) -> Option<Self> {
             Self::from_json(raven::plugin::json::Value::parse(text)?)
          }
@@ -277,7 +266,6 @@ pub fn traits() -> TokenStream {
          }
       )*
 
-      /// `core::fmt` would add several KB to each plugin for this.
       fn write_digits(mut number: u64, out: &mut String) {
          let mut digits = [0u8; 20];
          let mut at = digits.len();
@@ -294,8 +282,6 @@ pub fn traits() -> TokenStream {
          }
       }
 
-      /// A missing key and `null` are both None. A value of the wrong type is
-      /// None too, so one odd field never drops the whole object.
       impl<T: FromJson> FromJson for Option<T> {
          fn from_json(value: raven::plugin::json::Value) -> Option<Self> {
             if value.kind() == raven::plugin::json::Kind::Null {
@@ -309,7 +295,6 @@ pub fn traits() -> TokenStream {
          }
       }
 
-      /// Items that fail to read are skipped.
       impl<T: FromJson> FromJson for Vec<T> {
          fn from_json(value: raven::plugin::json::Value) -> Option<Self> {
             Some(value.items().into_iter().filter_map(T::from_json).collect())
@@ -328,8 +313,6 @@ pub fn traits() -> TokenStream {
          }
       }
 
-      /// A type written as JSON text. `#[derive(raven_sdk::ToJson)]` writes it
-      /// for structs and unit enums.
       trait ToJson {
          fn write_json(&self, out: &mut String);
 
@@ -377,7 +360,6 @@ pub fn traits() -> TokenStream {
       }
 
       impl ToJson for f64 {
-         /// JSON has no NaN or infinity, so those are written as `null`.
          fn write_json(&self, out: &mut String) {
             if self.is_finite() {
                out.push_str(&::std::string::ToString::to_string(self));

@@ -1,9 +1,3 @@
-//! Plugin rows in the menu a GIF in the GIF picker opens on a right click,
-//! mana-html's hosted `ContextMenu` behind Discord's "Copy Link".
-//!
-//! The builder only gets the GIF's url, so the picker's clones of each GIF it
-//! draws fill a small cache the press reads the picture and its size from.
-
 use std::{
     collections::HashMap,
     ffi::c_void,
@@ -30,7 +24,6 @@ type WithIconFn = unsafe extern "C" fn(*mut u8, *mut u8, *const u8) -> *mut u8;
 type OnClickFn = unsafe extern "C" fn(*mut u8, *mut u8, *mut RcInner, *const RcFnVtbl) -> *mut u8;
 type PushFn = unsafe extern "C" fn(*mut u8, *mut u8, *mut u8) -> *mut u8;
 
-/// The hosted item constructors, at what [`GifMenu`] decoded.
 struct Menu {
     found: GifMenu,
     item_new: ItemNewFn,
@@ -39,7 +32,6 @@ struct Menu {
     push: PushFn,
 }
 
-/// A plugin's row.
 #[derive(Clone)]
 struct Row {
     action: u64,
@@ -70,16 +62,10 @@ static CLICK_VTBL: RcFnVtbl = RcFnVtbl {
     extra: ptr::null(),
 };
 
-/// The longest url or picture address read off a GIF.
 const MAX_TEXT: usize = 8 * 1024;
-/// The most GIFs [`SEEN`] holds before starting over. The picker clones each
-/// GIF it draws every frame, so the ones on screen come straight back.
 const MAX_SEEN: usize = 256;
 
-/// Locates and hooks the GIF picker's menu builder, and the GIF clone that
-/// fills [`SEEN`].
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
-    // arm64 returns the menu through `x8`, which these detours don't take.
     if !crate::X86_CODE {
         return;
     }
@@ -90,8 +76,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             return;
         }
     };
-    // SAFETY: `gif_menu::gif_menu` decoded each constructor from the builder's
-    // own calls, with these argument orders.
     let menu = unsafe {
         Menu {
             found,
@@ -102,8 +86,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
         }
     };
     let _ = MENU.set(menu);
-    // SAFETY: runs from `prepare` before Discord's threads; `build` takes the
-    // builder's `(out, &String)` and waits for `BUILD`.
     let Some(orig) = (unsafe {
         crate::hook::<BuildFn>(
             image,
@@ -119,7 +101,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     install_item(image, ix);
 }
 
-/// Without the clone, presses carry only the url.
 fn install_item(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     let item = match crate::located::GIF_ITEM.get(ix) {
         Ok(item) => item,
@@ -129,8 +110,6 @@ fn install_item(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
         }
     };
     let _ = ITEM.set(item);
-    // SAFETY: runs from `prepare` before Discord's threads; `clone_item` takes
-    // the clone's `(out, &GifItem)` and waits for `CLONE`.
     if let Some(orig) = unsafe {
         crate::hook::<CloneFn>(
             image,
@@ -143,7 +122,6 @@ fn install_item(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     }
 }
 
-/// Registers a row while the menu and its host allocator are available.
 pub fn added(action: &WasmGifAction) -> Result<(), UiRefusal> {
     if BUILD.get().is_none() || !gpui::located() {
         return Err(UiRefusal::NotFoundInThisBuild);
@@ -174,9 +152,7 @@ pub fn removed(action: u64) {
 
 unsafe extern "C" fn build(out: *mut u8, url: *const u8) -> *mut u8 {
     let wanted = ACTIVE.load(Ordering::Acquire) && !url.is_null() && !out.is_null();
-    // SAFETY: Discord passes the `&String` the menu is for, live for this call.
     let url_text = wanted.then(|| unsafe { text_at(url) }).flatten();
-    // SAFETY: forwards Discord's arguments to the original builder.
     let ret = unsafe { BUILD.wait()(out, url) };
     if let (Some(url), Some(menu)) = (url_text, MENU.get()) {
         let _ = std::panic::catch_unwind(|| append(menu, out, &url));
@@ -184,7 +160,6 @@ unsafe extern "C" fn build(out: *mut u8, url: *const u8) -> *mut u8 {
     ret
 }
 
-/// Pushes a row per plugin action into the menu at `out`.
 fn append(menu: &Menu, out: *mut u8, url: &str) {
     let rows = ROWS.read().map_or_else(|_| Vec::new(), |rows| rows.clone());
     let found = &menu.found;
@@ -200,10 +175,6 @@ fn append(menu: &Menu, out: *mut u8, url: &str) {
         let label = SharedString::from_str(&row.label);
         let id = gpui::intern_str(&format!("raven-gif-action-{slot}"));
         let mut item = Scratch::<ITEM_CAP>::zeroed();
-        // SAFETY: each constructor builds one item, `item_size` bytes that
-        // `ITEM_CAP` holds, taking the previous one, the label and the `Rc` by
-        // value; the entry is `entry_size` bytes at `entry` inside the item, and
-        // `push` moves the `menu_size` bytes at `out` and the item into `moved`.
         unsafe {
             (menu.item_new)(item.as_mut_ptr(), id.as_ptr(), id.len(), &raw const label);
             if let Some(icon) = context_menu::map_icon(row.icon.as_deref()) {
@@ -234,7 +205,6 @@ fn append(menu: &Menu, out: *mut u8, url: &str) {
 }
 
 unsafe extern "C" fn drop_click(data: *mut *mut Click) {
-    // SAFETY: the last GPUI Rc drops the Box transferred to it in append.
     drop(unsafe { Box::from_raw(data.read()) });
 }
 
@@ -244,16 +214,10 @@ unsafe extern "C" fn pressed(
     window: *mut c_void,
     app: *mut c_void,
 ) {
-    // SAFETY: the menu's Rc owns this Click for the entire callback.
     let click = unsafe { &*data.read() };
     let (action, gif) = (click.action, (*click.gif).clone());
-    // GPUI draws the picker over everything, a modal the row opens included,
-    // so it closes first through Discord's own Ctrl+G (`nav::GifPicker`),
-    // which toggles it; Escape only leaves its current page.
-    // SAFETY: a menu click listener, with GPUI's live window and app.
     #[cfg(any(x86_desktop, target_os = "macos"))]
     let closed = unsafe { crate::gpui_shortcuts::press(window, app, b"g") };
-    // No GPUI shortcut hook on arm64 Linux and Windows, so the picker stays.
     #[cfg(not(any(x86_desktop, target_os = "macos")))]
     let closed = {
         let _ = (window, app);
@@ -288,25 +252,17 @@ fn picked(url: &str) -> PickedGif {
 }
 
 unsafe extern "C" fn clone_item(out: *mut u8, item: *const u8) -> *mut u8 {
-    // SAFETY: forwards Discord's arguments to the original clone.
     let ret = unsafe { CLONE.wait()(out, item) };
     if ACTIVE.load(Ordering::Relaxed)
         && !item.is_null()
         && let Some(layout) = ITEM.get()
     {
-        // SAFETY: `item` is the live `GifItem` Discord just cloned.
         let _ = std::panic::catch_unwind(|| unsafe { remember(layout, item) });
     }
     ret
 }
 
-/// Keeps what the picker draws `item` with, once per url.
-///
-/// # Safety
-///
-/// `item` is a live `GifItem` laid out as `layout`.
 unsafe fn remember(layout: &GifItem, item: *const u8) {
-    // SAFETY: the caller's `GifItem`, whose fields `layout` decoded.
     let Some(url) = (unsafe { bytes_at(item.add(layout.url)) }) else {
         return;
     };
@@ -317,7 +273,6 @@ unsafe fn remember(layout: &GifItem, item: *const u8) {
     if seen.len() >= MAX_SEEN {
         seen.clear();
     }
-    // SAFETY: as above; `gif_src` is an animated GIF where `src` may be a video.
     let (src, width, height) = unsafe {
         (
             text_at(item.add(layout.gif_src)).or_else(|| text_at(item.add(layout.src))),
@@ -336,14 +291,7 @@ unsafe fn remember(layout: &GifItem, item: *const u8) {
     );
 }
 
-/// The bytes of the `String` at `field`, `(capacity, pointer, length)`, or
-/// `None` when it is empty.
-///
-/// # Safety
-///
-/// `field` is a live `String`.
 const unsafe fn bytes_at<'a>(field: *const u8) -> Option<&'a [u8]> {
-    // SAFETY: the caller's `String`, three words.
     let (capacity, data, len) = unsafe {
         (
             field.cast::<usize>().read_unaligned(),
@@ -354,16 +302,9 @@ const unsafe fn bytes_at<'a>(field: *const u8) -> Option<&'a [u8]> {
     if data.is_null() || len > capacity || len > MAX_TEXT || len == 0 {
         return None;
     }
-    // SAFETY: a `String`'s first `len` bytes are initialized and live with it.
     Some(unsafe { std::slice::from_raw_parts(data, len) })
 }
 
-/// [`bytes_at`] as text.
-///
-/// # Safety
-///
-/// `field` is a live `String`.
 unsafe fn text_at(field: *const u8) -> Option<String> {
-    // SAFETY: forwarded from the caller.
     unsafe { bytes_at(field) }.map(|bytes| String::from_utf8_lossy(bytes).into_owned())
 }

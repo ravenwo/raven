@@ -1,15 +1,3 @@
-//! Container rules, written into each `Div`'s style as its layout begins,
-//! with its place among its parent's children when it is one of them. `svg`
-//! rules are written into an `Svg`'s style as its layout begins, and `node`
-//! rules into the finished style any other element hands the layout engine,
-//! each while a `Div` lays it out inside it. A `::before` and an
-//! `::after` are `Div`s of their own, put first and last among a container's
-//! children as its layout begins, which GPUI lays out, paints and drops with
-//! it.
-//!
-//! Lengths in `px` are written as rems, a 16th of one at 100% zoom, so they
-//! follow Discord's zoom as its own sizes do.
-
 use std::{
     cell::{Cell, LazyCell},
     ptr,
@@ -40,21 +28,13 @@ pub static NODE: Hook = hook!("layout request", request_layout);
 pub static SVG: Hook = hook!("svg layout", lay_out_svg);
 
 thread_local! {
-   /// The window the outermost `Div` on this thread is being laid out in, 0
-   /// between layouts.
    static WINDOW: Cell<usize> = const { Cell::new(0) };
-   /// How many added `::before` and `::after` are being laid out: no rule
-   /// applies inside one.
    static ADDING: Cell<u32> = const { Cell::new(0) };
-   /// The rem size the layout engine was last handed.
    static REM: Cell<f32> = const { Cell::new(16.0) };
 }
 
-/// `Option<ElementId>`'s `None`.
 const NO_ID: u8 = 0xFF;
 
-/// What `px` pixels at 100% zoom come to at the rem size the layout engine
-/// was last handed, for what is painted, which takes no rems.
 pub fn at_zoom(px: f32) -> f32 {
     px * REM.try_with(Cell::get).unwrap_or(16.0) / 16.0
 }
@@ -63,74 +43,47 @@ fn adding() -> bool {
     ADDING.try_with(Cell::get).is_ok_and(|count| count > 0)
 }
 
-/// `(engine, &mut Style, rem, scale, children, count)`, the rem size and
-/// scale floats.
-///
-/// # Safety
-/// `call` is Discord's, of the layout engine's entry.
 unsafe fn request_layout(call: Call) -> usize {
     let rem = call.float(0, 2);
     if (4.0..=256.0).contains(&rem) {
         let _ = REM.try_with(|cell| cell.set(rem));
     }
-    // SAFETY: the style the engine is handed, `&mut Style`, and the number of
-    // children.
     guard("styling a layout node", || unsafe {
         style_node(call.x[1], call.int(3, 2))
     });
-    // SAFETY: the caller's call.
     unsafe { NODE.pass(&call) }
 }
 
-/// `(window, global_id, app, svg)`.
-///
-/// # Safety
-/// `call` is Discord's, of `Svg`'s layout.
 unsafe fn lay_out_svg(call: Call) -> usize {
-    // SAFETY: the window and the `Svg` being laid out.
     guard("styling an svg", || unsafe {
         style_svg(call.x[0], call.x[3])
     });
-    // SAFETY: the caller's call.
     unsafe { SVG.pass(&call) }
 }
 
-/// The rules in effect if any ends in `target`, and the ID stack of `window`,
-/// unless an added element is being laid out.
-///
-/// # Safety
-/// `window` is null or the live window being laid out.
 unsafe fn leaf_rules(
     target: Target,
     window: usize,
 ) -> Option<(Rc<InEffect>, &'static Found, Stack<'static>)> {
     let sheet = sheet(|sheet| sheet.index.any_ending_in(target)).filter(|_| !adding())?;
     let found = FOUND.get()?;
-    // SAFETY: forwarded from the caller.
     let stack = unsafe { found.stack(window) }?;
     Some((sheet, found, stack))
 }
 
-/// Writes the `svg` rules that match an `Svg` into its base style.
-///
-/// # Safety
-/// `window` is the window laying out `svg`.
 unsafe fn style_svg(window: usize, svg: usize) {
-    // SAFETY: the caller's window.
     let Some((sheet, found, stack)) =
         (unsafe { leaf_rules(Target::Svg, window) }).filter(|_| svg != 0)
     else {
         return;
     };
     let base = LazyCell::new(|| {
-        // SAFETY: the `Svg`'s boxed base style, where `svg_layout` found it.
         let boxed = unsafe {
             (svg as *const u8)
                 .add(found.svg.style_box)
                 .cast::<*mut u8>()
                 .read_unaligned()
         };
-        // SAFETY: as read there.
         unsafe { Boxed::open(boxed, found) }
     });
     leaf(&sheet, stack, Target::Svg, None, |rule| {
@@ -140,10 +93,6 @@ unsafe fn style_svg(window: usize, svg: usize) {
     });
 }
 
-/// Runs `apply` for each rule of `sheet` ending in `target` that matches a
-/// leaf a `Div` is laying out inside it: its path is the `Div`'s, then any
-/// names pushed since, then the leaf, which has no place. A layout request
-/// with `count` children, as many as the `Div` has, is the `Div`'s own.
 fn leaf(
     sheet: &Sheet,
     stack: Stack<'_>,
@@ -153,8 +102,6 @@ fn leaf(
 ) {
     let _ = FRAMES.try_with(|frames| {
         let frames = frames.try_borrow().ok()?;
-        // SAFETY: the `Div` whose layout is under way, which has laid out its
-        // children by the time it asks for its own box.
         let own = |parent: &Frame, count| {
             unsafe { crate::views::children(parent.div as *mut u8) }
                 .is_none_or(|children| children.len() == count)
@@ -193,43 +140,25 @@ fn leaf(
     });
 }
 
-/// Writes the `node` rules that match a box a `Div` is laying out as one of
-/// its children into the full `Style` it hands the layout engine.
-///
-/// # Safety
-/// `style` is the full `Style` being handed to the layout engine with `count`
-/// children.
 unsafe fn style_node(style: usize, count: usize) {
     let window = WINDOW.try_with(Cell::get).unwrap_or(0);
-    // SAFETY: the window this thread lays out, 0 for none.
     let Some((sheet, found, stack)) =
         (unsafe { leaf_rules(Target::Node, window) }).filter(|_| style != 0)
     else {
         return;
     };
     leaf(&sheet, stack, Target::Node, Some(count), |rule| {
-        // SAFETY: the caller's `Style`, whose fields `nodes.style` holds.
         unsafe { write_node(style as *mut u8, &found.nodes.style, &rule.props) };
     });
 }
 
-/// `(window, inspector_id, closure) -> LayoutId`, the closure's first word the
-/// `Div`. Gives the `Div` a frame for as long as its layout runs, and writes
-/// its rules before Discord reads its style or its children.
-///
-/// # Safety
-/// `call` is Discord's, of a `Div`'s layout.
 unsafe fn lay_out_div(call: Call) -> usize {
     let mut leave = Leave::default();
-    // SAFETY: the caller's call.
     guard("styling a container", || leave = unsafe { enter(&call) });
     let _leave = leave;
-    // SAFETY: the caller's call.
     unsafe { DIV.pass(&call) }
 }
 
-/// What a `Div`'s layout undoes as it ends: its frame, and the count of added
-/// elements being laid out.
 #[derive(Default)]
 struct Leave {
     depth: Option<usize>,
@@ -257,13 +186,6 @@ impl Drop for Leave {
     }
 }
 
-/// Gives the `Div` of `call` a frame, at its place among its parent's
-/// children when it is one of them, and writes its rules; none while no rule
-/// in effect needs one, nor for an added `::before` or `::after`, inside which
-/// no rule applies.
-///
-/// # Safety
-/// `call` is Discord's, of a `Div`'s layout.
 unsafe fn enter(call: &Call) -> Leave {
     let mut leave = Leave::default();
     let inspecting = inspecting();
@@ -272,36 +194,26 @@ unsafe fn enter(call: &Call) -> Leave {
         return leave;
     }
     let [window, _, env, ..] = call.x;
-    // SAFETY: the closure whose first word is the `Div` being laid out.
     let div = if env == 0 {
         ptr::null_mut()
     } else {
         unsafe { *(env as *const *mut u8) }
     };
-    // SAFETY: Discord's live window and the `Div` it is laying out.
     let lit = inspecting && unsafe { inspect(window, div) };
     if styling {
-        // SAFETY: as above.
         unsafe { lay_out(&mut leave, window, div) };
     }
     if lit && let Some(found) = FOUND.get() {
-        // SAFETY: the live `Div` being laid out, after the rules wrote it.
         unsafe { paint_over(found, div) };
     }
     leave
 }
 
-/// Gives the `Div` a frame and writes its rules, as [`enter`] says.
-///
-/// # Safety
-/// `window` is the live window laying out `div`, which is null or live.
 unsafe fn lay_out(leave: &mut Leave, window: usize, div: *mut u8) {
     leave.depth = FRAMES
         .try_with(|frames| {
             let mut frames = frames.try_borrow_mut().ok()?;
             let child = frames.last().and_then(|parent| {
-                // SAFETY: the parent `Div`, whose layout is under way and which
-                // reads its children without changing them.
                 let children = unsafe { crate::views::children(parent.div as *mut u8) }?;
                 let index = crate::views::holding(children, div)?;
                 Some(place(index, children.len(), parent.added))
@@ -328,16 +240,10 @@ unsafe fn lay_out(leave: &mut Leave, window: usize, div: *mut u8) {
     if let Some(found) = FOUND.get()
         && !div.is_null()
     {
-        // SAFETY: Discord's live window and the `Div` being laid out.
         unsafe { style(found, window, div, depth) };
     }
 }
 
-/// Counts the ID path of `div`, if it has an ID, for the debug shell, and
-/// whether it is the path painted over.
-///
-/// # Safety
-/// `window` is the live window laying out `div`, which is null or live.
 unsafe fn inspect(window: usize, div: *mut u8) -> bool {
     let Some(found) = FOUND.get() else {
         return false;
@@ -345,7 +251,6 @@ unsafe fn inspect(window: usize, div: *mut u8) -> bool {
     if div.is_null() {
         return false;
     }
-    // SAFETY: as `style` reads them, from the `Div` being laid out.
     let has_id = unsafe {
         let interactivity = div
             .add(found.gpui.div.interactivity)
@@ -356,7 +261,6 @@ unsafe fn inspect(window: usize, div: *mut u8) -> bool {
     if !has_id {
         return false;
     }
-    // SAFETY: the caller's live window, whose ID stack ends in the `Div`'s.
     let Some(stack) = (unsafe { found.stack(window) }) else {
         return false;
     };
@@ -380,7 +284,6 @@ unsafe fn inspect(window: usize, div: *mut u8) -> bool {
     seen(&path[..len])
 }
 
-/// What the debug shell paints over a container it shows.
 const PAINT_OVER: [Prop; 6] = {
     let red = raven_themes::Color {
         r: 0xff,
@@ -399,12 +302,7 @@ const PAINT_OVER: [Prop; 6] = {
     ]
 };
 
-/// Paints the debug shell's highlight into `div`'s base style.
-///
-/// # Safety
-/// `div` is the live `Div` being laid out.
 unsafe fn paint_over(found: &Found, div: *mut u8) {
-    // SAFETY: as `style` reads it, the base style box of the `Div`.
     let boxed = unsafe {
         let interactivity = div
             .add(found.gpui.div.interactivity)
@@ -426,9 +324,6 @@ unsafe fn paint_over(found: &Found, div: *mut u8) {
     }
 }
 
-/// Child `index`'s place among the `count` of a container, `added` a
-/// `::before` first and an `::after` last: none for those, which CSS does not
-/// count.
 fn place(index: usize, count: usize, [before, after]: [bool; 2]) -> Option<(u32, u32)> {
     let ours = (before && index == 0) || (after && index + 1 == count);
     let total = count.saturating_sub(usize::from(before) + usize::from(after));
@@ -436,15 +331,7 @@ fn place(index: usize, count: usize, [before, after]: [bool; 2]) -> Option<(u32,
     (!ours).then(|| (number(index + 1 - usize::from(before)), number(total)))
 }
 
-/// Writes the rules that match the `Div` whose frame is `depth`, and adds its
-/// `::before` and `::after`.
-///
-/// # Safety
-/// `window` is the live window and `div` the `Div` it is laying out, which
-/// has read neither its style nor its children.
 unsafe fn style(found: &Found, window: usize, div: *mut u8, depth: usize) {
-    // SAFETY: a laid-out `Div` boxes its `Interactivity`, which boxes its
-    // base style and holds its `Option<ElementId>`.
     let (interactivity, base, has_id) = unsafe {
         let interactivity = div
             .add(found.gpui.div.interactivity)
@@ -463,11 +350,9 @@ unsafe fn style(found: &Found, window: usize, div: *mut u8, depth: usize) {
             *interactivity.add(found.layout.element_id) != NO_ID,
         )
     };
-    // SAFETY: the caller's live window.
     let Some(stack) = (unsafe { found.stack(window) }) else {
         return;
     };
-    // SAFETY: the `Div`'s base style, as `interactivity` has it.
     let base = LazyCell::new(|| unsafe { Boxed::open(base, found) });
     let mut hover = None;
     let styled = container(stack, depth, has_id, |rule| {
@@ -475,7 +360,6 @@ unsafe fn style(found: &Found, window: usize, div: *mut u8, depth: usize) {
             Block::Set => base.as_ref(),
             Block::Hover if has_id => {
                 if hover.is_none() {
-                    // SAFETY: the live `Interactivity`, whose hover box is decoded.
                     hover = unsafe { hover_box(found, interactivity, &rule.props) };
                 }
                 hover.as_ref()
@@ -496,7 +380,6 @@ unsafe fn style(found: &Found, window: usize, div: *mut u8, depth: usize) {
         return;
     }
     let (before, after) = (before.into_iter().collect(), after.into_iter().collect());
-    // SAFETY: the caller's `Div`, whose children are not read yet.
     unsafe { crate::views::fill(div, before, after, false) };
     let _ = FRAMES.try_with(|frames| {
         if let Ok(mut frames) = frames.try_borrow_mut()
@@ -507,10 +390,6 @@ unsafe fn style(found: &Found, window: usize, div: *mut u8, depth: usize) {
     });
 }
 
-/// Runs `apply` for each rule that matches the `Div` whose frame is `depth`,
-/// once the frame has what the `Div` adds to the path: the elements inside it
-/// need that of a sheet without container rules too. The rules in effect and
-/// the length of the stack above the `Div`'s own entries, unless none lays out.
 fn container(
     stack: Stack<'_>,
     depth: usize,
@@ -546,8 +425,6 @@ fn container(
     Some((sheet, since))
 }
 
-/// Runs `apply` for the container rules of `sheet` that can style a `Div`
-/// named `own`, whose frame is `depth`, and match its path.
 fn apply_matching(
     sheet: &Sheet,
     own: &[u8],
@@ -575,11 +452,6 @@ fn apply_matching(
     }
 }
 
-/// The `::before` or `::after` (`ending`) of the `Div` laid out first under
-/// the names pushed since the `since` of its parent, the last of them its
-/// own, if a rule that sets `content` matches it: a `Div` styled by each rule
-/// that does, holding the last content. Painted things are found by names
-/// alone, and so is this.
 fn added(sheet: &Sheet, stack: Stack<'_>, since: usize, ending: Target) -> Option<RawAnyElement> {
     let len = stack.len();
     if len <= since || stack.name(len - 1).is_none() || !sheet.index.any_ending_in(ending) {
@@ -622,20 +494,13 @@ fn added(sheet: &Sheet, stack: Stack<'_>, since: usize, ending: Target) -> Optio
     gpui::div_any(div)
 }
 
-/// A boxed `StyleRefinement`, and the solid color a tint takes, from before
-/// any rule wrote to it.
 struct Boxed {
     style: Style,
     under: Option<[f32; 4]>,
 }
 
 impl Boxed {
-    /// The refinement at `ptr`, if that looks like one's box.
-    ///
-    /// # Safety
-    /// `ptr` was read where Discord's element keeps such a box.
     unsafe fn open(ptr: *mut u8, found: &Found) -> Option<Self> {
-        // SAFETY: a heap block of a refinement's size, as far as can be told.
         is_style_box(ptr, found).then(|| Self::new(unsafe { Style::at(ptr, &found.gpui.style) }))
     }
 
@@ -647,18 +512,12 @@ impl Boxed {
     }
 }
 
-/// The `Div`'s hover box, one added where Discord gave it none and `props` set
-/// more than a tint. GPUI frees it with the element.
-///
-/// # Safety
-/// `interactivity` is a live `Div`'s `Interactivity`.
 #[expect(
     clippy::cast_ptr_alignment,
     reason = "the slot uses unaligned reads and writes"
 )]
 unsafe fn hover_box(found: &Found, interactivity: *mut u8, props: &[Prop]) -> Option<Boxed> {
     let at = &found.gpui.style;
-    // SAFETY: the caller's live `Interactivity`, the slot decoded inside it.
     unsafe {
         let slot = interactivity.add(found.styles.hover).cast::<*mut u8>();
         let boxed = slot.read_unaligned();
@@ -672,8 +531,6 @@ unsafe fn hover_box(found: &Found, interactivity: *mut u8, props: &[Prop]) -> Op
             return None;
         }
         let unset = gpui::unset_refinement()?;
-        // No locator reads a refinement's alignment; its widest fields are
-        // words, so 8 on every build seen.
         let fresh = gpui::host_alloc(at.bytes, 8)?;
         std::ptr::copy_nonoverlapping(unset.as_ptr(), fresh, unset.len().min(at.bytes));
         slot.write_unaligned(fresh);
@@ -681,9 +538,6 @@ unsafe fn hover_box(found: &Found, interactivity: *mut u8, props: &[Prop]) -> Op
     }
 }
 
-/// Where a style keeps what a rule sets of a box: its edges, gap, sizes,
-/// position and display, a refinement's or a full `Style`'s, which has no
-/// border or corners a rule sets.
 struct Boxes {
     padding: [usize; 4],
     margin: [usize; 4],
@@ -691,7 +545,6 @@ struct Boxes {
     border: Option<[usize; 4]>,
     radius: Option<[usize; 4]>,
     gap: [usize; 2],
-    /// Size, minimum and maximum.
     sizes: [[usize; 2]; 3],
     position: usize,
     display: usize,
@@ -729,8 +582,6 @@ impl From<&NodeStyle> for Boxes {
     }
 }
 
-/// Writes `prop` through `word` and `byte` if it is an edge, a gap, a size, a
-/// position or `display: none`: whether it is one.
 fn write_box(
     at: &Boxes,
     prop: &Prop,
@@ -780,7 +631,6 @@ fn write_box(
     true
 }
 
-/// Writes `props` into a `StyleRefinement`, a tint over `under`.
 fn write<'a>(style: &Style, under: Option<[f32; 4]>, props: impl IntoIterator<Item = &'a Prop>) {
     let at = style.at;
     let boxes = Boxes::from(at);
@@ -832,8 +682,6 @@ fn write<'a>(style: &Style, under: Option<[f32; 4]>, props: impl IntoIterator<It
                 };
                 style.set(field, overflow_byte(*overflow));
             }
-            // Only an added element's style, which is fresh, takes a font: a
-            // family written over one Discord set would leak it.
             Prop::FontFamily(family) => {
                 let family = SharedString::from_static(gpui::intern_str(family));
                 style.shared_string(at.font_family, family);
@@ -858,7 +706,6 @@ fn write<'a>(style: &Style, under: Option<[f32; 4]>, props: impl IntoIterator<It
     }
 }
 
-/// GPUI's `Overflow`, as a byte.
 const fn overflow_byte(overflow: Overflow) -> u8 {
     match overflow {
         Overflow::Visible => 0,
@@ -867,27 +714,18 @@ const fn overflow_byte(overflow: Overflow) -> u8 {
     }
 }
 
-/// Writes the `node` declarations of `props` into a full `Style`, whose
-/// lengths are encoded as a refinement's.
-///
-/// # Safety
-/// `style` is a live full `Style` whose fields `at` holds.
 unsafe fn write_node(style: *mut u8, at: &NodeStyle, props: &[Prop]) {
     let boxes = Boxes::from(at);
     for prop in props {
         write_box(
             &boxes,
             prop,
-            // SAFETY: a field of the caller's `Style`, eight bytes.
             |field, word| unsafe { style.add(field).cast::<u64>().write_unaligned(word) },
-            // SAFETY: as above, one byte.
             |field, byte| unsafe { style.add(field).write(byte) },
         );
     }
 }
 
-/// A length as GPUI's styles encode it: `px` in rems, which follow
-/// Discord's zoom, and `dpx` in pixels, which do not.
 fn length_word(len: Len) -> u64 {
     match len {
         Len::Px(px) => gpui::zoomed(px),
@@ -897,23 +735,14 @@ fn length_word(len: Len) -> u64 {
     }
 }
 
-/// A gap, padding or line height, which GPUI holds as a `DefiniteLength`:
-/// never `auto`.
 fn definite_word(len: Len) -> Option<u64> {
     (len != Len::Auto).then(|| length_word(len))
 }
 
-/// A border, corner or font size, which GPUI holds as an `AbsoluteLength`:
-/// no share of the parent.
 fn absolute_word(len: Len) -> Option<u64> {
     matches!(len, Len::Px(_) | Len::Dpx(_)).then(|| length_word(len))
 }
 
-/// Whether `ptr` looks like a boxed `StyleRefinement`: the system allocator
-/// says it is a block of that size. That stops most writes through a box read
-/// from a field a build moved, not all: a freed block passes, and so can a
-/// stray pointer. Under a preloaded allocator no box does on Linux, so rules
-/// that write a style do nothing there.
 fn is_style_box(ptr: *const u8, found: &Found) -> bool {
     let boxed =
         !ptr.is_null() && ptr.addr().is_multiple_of(16) && is_block_of(ptr, found.gpui.style.bytes);
@@ -929,19 +758,11 @@ fn is_style_box(ptr: *const u8, found: &Found) -> bool {
     boxed
 }
 
-/// `malloc_size` answers with the size class the request was rounded up to.
 #[cfg(target_os = "macos")]
 fn is_block_of(ptr: *const u8, bytes: usize) -> bool {
-    // SAFETY: `malloc_size` answers 0 for a pointer no zone owns, and
-    // `malloc_good_size` only rounds.
     unsafe { libc::malloc_size(ptr.cast()) == libc::malloc_good_size(bytes) }
 }
 
-/// Discord's Rust heap on Linux is glibc's, which keeps a block's size, three
-/// flag bits low, in the word before it: the request plus that word, rounded
-/// to 16, or up to one minimum block more when glibc kept a remainder too
-/// small to split. `ptr` may be no box at all, so the word is read without
-/// faulting.
 #[cfg(target_os = "linux")]
 fn is_block_of(ptr: *const u8, bytes: usize) -> bool {
     use crate::os::DesktopOs;
@@ -957,11 +778,6 @@ fn is_block_of(ptr: *const u8, bytes: usize) -> bool {
     })
 }
 
-/// Discord's Rust heap on Windows is the process heap, whose blocks from
-/// std's allocator are the request's size, as `HeapSize` answers. `ptr` may be
-/// no box at all, over which `HeapSize` ends the process as heap corruption,
-/// so `HeapValidate`, which only answers, vouches for it first: about 15 ns
-/// for a block among 200,000 on Windows 11.
 #[cfg(windows)]
 fn is_block_of(ptr: *const u8, bytes: usize) -> bool {
     use std::ffi::c_void;
@@ -971,8 +787,6 @@ fn is_block_of(ptr: *const u8, bytes: usize) -> bool {
         fn HeapValidate(heap: *mut c_void, flags: u32, block: *const c_void) -> i32;
         fn HeapSize(heap: *mut c_void, flags: u32, block: *const c_void) -> usize;
     }
-    // SAFETY: `HeapValidate` reads only the heap's own records, and `HeapSize`
-    // runs on a block it vouched for.
     unsafe {
         let heap = GetProcessHeap();
         HeapValidate(heap, 0, ptr.cast()) != 0 && HeapSize(heap, 0, ptr.cast()) == bytes
@@ -998,12 +812,10 @@ mod tests {
         path::tests::{READS, stack},
     };
 
-    /// A block is as large as the allocator rounds its size to.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_style_box_is_known_by_the_size_it_was_asked_for() {
         for bytes in [0x280, 0x288, 0x3F0, 0x4D0] {
-            // SAFETY: a plain allocation, released below.
             unsafe {
                 let block = libc::malloc(bytes).cast::<u8>();
                 assert!(is_block_of(block, bytes), "{bytes:#x}");
@@ -1014,14 +826,10 @@ mod tests {
         }
     }
 
-    /// A block glibc handed out of a refinement's size is one; a small number
-    /// and a pointer whose word before it is on a page not mapped are not, and
-    /// reading them does not fault.
     #[cfg(target_os = "linux")]
     #[test]
     fn only_a_heap_block_of_the_size_is_a_style_box() {
         const BYTES: usize = 0x280;
-        // SAFETY: plain allocation and mapping calls; each is released below.
         unsafe {
             let block = libc::malloc(BYTES).cast::<u8>();
             assert!(is_block_of(block, BYTES));
@@ -1044,15 +852,11 @@ mod tests {
         }
     }
 
-    /// A block of the process heap of a refinement's size is one; a smaller
-    /// size, a pointer into it and one into no heap are not, and asking does
-    /// not end the process.
     #[cfg(windows)]
     #[test]
     fn only_a_process_heap_block_of_the_size_is_a_style_box() {
         const BYTES: usize = 0x280;
         let layout = std::alloc::Layout::from_size_align(BYTES, 8).expect("a layout");
-        // SAFETY: a plain allocation, released below.
         unsafe {
             let block = std::alloc::alloc(layout);
             assert!(is_block_of(block, BYTES));
@@ -1063,7 +867,6 @@ mod tests {
         assert!(!is_block_of(0x10 as *const u8, BYTES));
     }
 
-    /// A refinement of 256 bytes, the fields no test writes at its end.
     fn offsets() -> &'static StyleOffsets {
         const ELSEWHERE: usize = 0xF8;
         Box::leak(Box::new(StyleOffsets {
@@ -1105,15 +908,11 @@ mod tests {
         }))
     }
 
-    /// A tint recolors only a solid background Discord set, its alpha times
-    /// the tint's, and the later of two tints wins; a flex keyword is written
-    /// where the refinement keeps it.
     #[test]
     fn a_container_rule_tints_only_a_solid_background() {
         let at = offsets();
         let mut bytes = [0_u8; 0x100];
         bytes[4] = 2;
-        // SAFETY: a buffer of `at.bytes` bytes.
         let style = unsafe { Style::at(bytes.as_mut_ptr(), at) };
         let red = Prop::BackgroundTint(Color::rgba(255, 0, 0, 128));
         let boxed = Boxed::new(style);
@@ -1134,9 +933,6 @@ mod tests {
         assert_eq!(bytes[0x78], 4);
     }
 
-    /// With nothing in effect, a hook calls its original once with every
-    /// register the caller filled, answers what it answered, and keeps no
-    /// frame, even inside one.
     #[test]
     fn a_hook_with_no_rules_passes_every_register_on() {
         thread_local! {
@@ -1157,7 +953,6 @@ mod tests {
         for hook in [&DIV, &NODE, &SVG].into_iter().chain(&HOOKS) {
             hook.original
                 .store(original, std::sync::atomic::Ordering::Release);
-            // SAFETY: the test's own original, which reads nothing.
             let answer = unsafe { passed.invoke(hook.detour) };
             assert_eq!((answer, CALLS.take()), (7, vec![passed]), "{}", hook.what);
             assert_eq!(FRAMES.with_borrow(Vec::len), 1, "{}", hook.what);
@@ -1165,8 +960,6 @@ mod tests {
         FRAMES.take();
     }
 
-    /// An unnamed `Div` is a level of a leaf's path in a sheet without
-    /// container rules too.
     #[test]
     fn a_node_is_below_every_div_though_no_rule_styles_one() {
         let css = "#list > node { gap: 1px; }\n#list > div > node { gap: 2px; }";
@@ -1191,7 +984,6 @@ mod tests {
         assert_eq!(applied, [Prop::Gap(Len::Px(2.0))]);
     }
 
-    /// A leaf's path is read only once a rule's names are all on it.
     #[test]
     fn a_leafs_path_waits_for_a_rule_whose_names_match() {
         let css = "#list > node { gap: 1px; }";
@@ -1218,9 +1010,6 @@ mod tests {
         assert_eq!(applied("list"), (1, 1));
     }
 
-    /// A `node` rule writes only what a full `Style` holds: no `auto` gap or
-    /// padding, which GPUI holds as definite lengths, and nothing a node has
-    /// no field for.
     #[test]
     fn a_node_rule_writes_only_what_a_style_holds() {
         let at = NodeStyle {
@@ -1241,7 +1030,6 @@ mod tests {
             Prop::Opacity(0.5),
             Prop::Edge(Edges::Radius, 0, Len::Px(4.0)),
         ];
-        // SAFETY: a buffer as long as the fields `at` holds.
         unsafe {
             write_node(style.as_mut_ptr(), &at, &unwritten);
             assert_eq!(style, [0xAA; 168]);
@@ -1254,8 +1042,6 @@ mod tests {
         );
     }
 
-    /// An added `::before` and `::after` take no place, and the children
-    /// Discord gave count as they would without them.
     #[test]
     fn an_added_child_takes_no_place() {
         let places = |added| {

@@ -1,16 +1,3 @@
-//! One query interface over every Discord binary.
-//!
-//! Desktop Phoenix on Windows, Linux and macOS is one Rust tree, and so are
-//! the Android and iOS hosts. A locator written against what that source
-//! forces into the binary (string literals, panic [`Location`]s, tracing
-//! callsites, the call graph) then runs on every build of the family, and only
-//! the last step, reading an offset or immediate out of an instruction, sees
-//! the ISA, through [`Op`].
-//!
-//! [`Index`] decodes every function once on all cores and keeps two sorted
-//! reference tables, calls and address loads, so each query is a binary
-//! search.
-
 pub mod flow;
 pub mod op;
 pub(crate) mod thumb;
@@ -22,15 +9,10 @@ use raven_hook::{arm64::Insn, image::Image, sorted};
 pub use crate::index::op::{Isa, Native, Op, Reg, Step, Value};
 use crate::{Found, one, registry::GatewayRegistry};
 
-/// How far before a match a string literal can start. Rust merges literals
-/// into one blob, so code loads the start of the literal, not the match.
 pub(crate) const LITERAL_REACH: usize = 512;
 
-/// The longest `&str` the string table records.
 const MAX_STR: usize = 4096;
 
-/// `(target << 32 | site)` as offsets from the image base, sorted. Borrowed
-/// only from [`Parts`], which live for good.
 struct Refs(Cow<'static, [u64]>);
 
 struct Tables {
@@ -38,8 +20,6 @@ struct Tables {
     addrs: Refs,
 }
 
-/// A `&'static str` stored in data: the slot holding its pointer, and the
-/// bytes it points at.
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
 pub struct StrSlot {
@@ -48,34 +28,23 @@ pub struct StrSlot {
     pub len: usize,
 }
 
-/// Bumped when [`Parts`] or what its arrays hold changes.
 pub const PARTS_VERSION: u32 = 1;
 
-/// An [`Index`]'s tables as plain arrays, which cross between two copies of
-/// this crate built apart (Raven's and a native plugin library's) in one
-/// process. Addresses are absolute.
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct Parts {
-    /// [`PARTS_VERSION`]. Nothing else is read when it differs.
     pub version: u32,
-    /// The image's lowest address, which the references are offsets from.
     pub base: usize,
-    /// `[start, end)` of every function, sorted.
     pub functions: *const [usize; 2],
     pub functions_len: usize,
-    /// Calls as `(target << 32 | site)` offsets from `base`, sorted.
     pub calls: *const u64,
     pub calls_len: usize,
-    /// Address loads, laid out as `calls`.
     pub addrs: *const u64,
     pub addrs_len: usize,
-    /// Every stored `&str`, sorted by `ptr`.
     pub strs: *const StrSlot,
     pub strs_len: usize,
 }
 
-/// The [`Parts`] of an index, valid while this lives.
 pub struct Shared<'ix> {
     _spans: Vec<[usize; 2]>,
     parts: Parts,
@@ -100,11 +69,6 @@ pub struct Index<'img> {
 }
 
 impl<'img> Index<'img> {
-    /// The steps of the arm64 outlined stub at `target`, through its closing
-    /// `b T` or `ret`, or `None` when `target` is a function of its own. Mach-O
-    /// stubs are functions of at most `most` instructions. ELF builds have no
-    /// function starts, outline up to 12 instructions, and reach stubs past the
-    /// 128 MB `bl` range through a one-instruction linker veneer.
     pub(crate) fn outlined(&self, target: usize, most: usize) -> Option<Vec<Step>> {
         const LONGEST: usize = 48;
         if self.isa != Isa::Aarch64 {
@@ -125,8 +89,6 @@ impl<'img> Index<'img> {
             return None;
         }
         steps.truncate(end + 1);
-        // The outliner never moves the frame pointer, so a leaf setting `x29` is
-        // a function of its own.
         if steps
             .iter()
             .any(|step| step.op == Op::Move { dst: 29, src: 31 })
@@ -136,8 +98,6 @@ impl<'img> Index<'img> {
         if callee.size() > most * 4 && !borrows_frame(&steps) {
             return None;
         }
-        // Mach-O images past 128 MB reach a stub through a lone `b` branch
-        // island.
         if let [
             Step {
                 op: Op::Jump(tail), ..
@@ -151,11 +111,6 @@ impl<'img> Index<'img> {
         Some(steps)
     }
 
-    /// The body of the x86-64 Mach-O leaf at `target`, without its frame
-    /// pointer prologue and epilogue, through its `ret`. The leaf touches only
-    /// registers and memory through them: no stack, calls or branches. macOS
-    /// x86-64 builds since 2.0.101557 keep small constructors and setters like
-    /// these as functions of their own.
     #[cfg(desktop_locators)]
     pub(crate) fn x86_leaf(&self, target: usize) -> Option<Vec<Step>> {
         use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
@@ -205,16 +160,12 @@ impl<'img> Index<'img> {
 
     fn outlined_elf(&self, target: usize, veneer: bool) -> Option<Vec<Step>> {
         const MOST: usize = 12;
-        // A jump inside the function `target` sits in is a branch of its own
-        // body, not a stub's tail.
         let inner = |tail: usize| {
             self.function(target)
                 .is_some_and(|func| (func.start..func.end).contains(&tail))
         };
         let mut steps = Vec::new();
         for step in op::decode_head(self.image, self.isa, target, target + MOST * 4, MOST) {
-            // `br` ends a stub like `b`, and `blr` calls out like `bl`; both are
-            // `Op::Other`.
             match step.native {
                 op::Native::Arm64(Insn::Br { .. }) => {
                     steps.push(step);
@@ -233,8 +184,6 @@ impl<'img> Index<'img> {
                     return Some(steps);
                 }
                 Op::Call(_) | Op::Branch(_) => return None,
-                // Linux saves d8-d15 through a stub that moves `sp` and no general
-                // register.
                 _ if step.writeback.is_some()
                     && !(step.op == Op::Other
                         && step.writes == 0
@@ -269,9 +218,6 @@ impl<'img> Index<'img> {
         index
     }
 
-    /// Win64 leaf functions need no unwind data, so `.pdata` leaves them out.
-    /// A call target outside every listed function starts one, which ends at
-    /// the next listed start.
     fn add_leaves(&mut self) {
         let tables = self.build_tables(&self.functions);
         let unlisted = self.unlisted_calls();
@@ -280,8 +226,6 @@ impl<'img> Index<'img> {
         } else {
             Cow::Owned(sorted::join(vec![tables.calls.0.to_vec(), unlisted]))
         };
-        // The calls are sorted by target, so one walk along the sorted functions
-        // finds each target's function.
         let (mut leaves, mut splits, mut listed, mut previous) = (Vec::new(), Vec::new(), 0, None);
         for r in calls.iter() {
             let target = self.base + (r >> 32) as usize;
@@ -346,13 +290,7 @@ impl<'img> Index<'img> {
         drop(self.tables.set(tables));
     }
 
-    /// The direct calls, packed like [`Tables::calls`], made from arm64 code
-    /// between the functions `.eh_frame_hdr` lists. Android builds since 359206
-    /// keep FDEs only for the C++ that unwinds, so most of the Rust code sits
-    /// there, and the functions it calls start leaves of their own.
     fn unlisted_calls(&self) -> Vec<u64> {
-        // Gaps split into pieces so the decode spreads over threads; arm64 code
-        // is fixed width, so a piece always starts on an instruction.
         const PIECE: usize = 1 << 16;
         if self.isa != Isa::Aarch64
             || self.image.eh_frame_hdr.is_none()
@@ -399,10 +337,6 @@ impl<'img> Index<'img> {
         sorted::join(found)
     }
 
-    /// Whether `addr` opens with a Thumb `push` that saves `lr`. ld merges
-    /// adjacent `.ARM.exidx` entries with the same unwind data, so one listed
-    /// span can hold several functions, and a call into it lands on one of
-    /// these.
     fn thumb_prologue(&self, addr: usize) -> bool {
         if self.isa != Isa::Thumb2 {
             return false;
@@ -414,7 +348,6 @@ impl<'img> Index<'img> {
         first & 0xFF00 == 0xB500 || (first == 0xE92D && second & 0x4000 != 0)
     }
 
-    /// Ends each listed function at the starts in `splits` inside it.
     fn split_at(&mut self, splits: &[usize]) {
         if splits.is_empty() {
             return;
@@ -434,7 +367,6 @@ impl<'img> Index<'img> {
         self.functions = split;
     }
 
-    /// The function holding `addr`.
     #[must_use]
     pub fn function(&self, addr: usize) -> Option<Func<'_>> {
         let index = self
@@ -449,9 +381,6 @@ impl<'img> Index<'img> {
         })
     }
 
-    /// Whether `addr` starts a statically linked `memcpy` or `memmove`, which
-    /// PE arm64 builds call directly where ELF and Mach-O go through an import.
-    /// Its first block compares `x0 - x1` with the length to catch overlap.
     #[must_use]
     pub fn is_block_copy(&self, addr: usize) -> bool {
         self.func(addr).is_ok_and(|func| {
@@ -464,14 +393,12 @@ impl<'img> Index<'img> {
         })
     }
 
-    /// The function starting at `start`.
     pub fn func(&self, start: usize) -> Found<Func<'_>> {
         self.function(start)
             .filter(|func| func.start == start)
             .ok_or_else(|| format!("{start:#x} starts no function"))
     }
 
-    /// The functions holding `sites`, each once.
     pub fn funcs(&self, sites: impl IntoIterator<Item = usize>) -> Funcs<'_> {
         let mut list = sites
             .into_iter()
@@ -482,7 +409,6 @@ impl<'img> Index<'img> {
         Funcs { list }
     }
 
-    /// The gateway registry, walked once (it scans the whole image).
     pub fn registry(&self) -> Found<&GatewayRegistry> {
         self.registry
             .get_or_init(|| GatewayRegistry::locate(self.image).map_err(|err| err.to_string()))
@@ -539,14 +465,11 @@ impl<'img> Index<'img> {
         }
     }
 
-    /// Builds the reference tables now, which every query below needs.
     pub fn warm(&self) {
         self.tables();
         self.strs();
     }
 
-    /// Lends the index's tables as [`Parts`], for a native plugin library
-    /// with its own copy of this crate, which [`Index::from_parts`] reads.
     #[must_use]
     pub fn share(&self) -> Shared<'_> {
         self.warm();
@@ -576,27 +499,15 @@ impl<'img> Index<'img> {
         }
     }
 
-    /// An index of `image` over tables another copy of this crate built and
-    /// lent through [`Index::share`]. Errs when they come from an incompatible
-    /// version or another image.
-    ///
-    /// # Safety
-    ///
-    /// `parts` came from [`Index::share`] on an index of `image`, in this
-    /// process, and the [`Shared`] holding them is never dropped.
     pub unsafe fn from_parts(
         image: &'img Image<'img>,
         isa: Isa,
         parts: &'static Parts,
     ) -> Found<Self> {
-        /// # Safety
-        ///
-        /// `ptr` holds `len` `T`s for good, or `len` is 0.
         const unsafe fn slice<T>(ptr: *const T, len: usize) -> &'static [T] {
             if len == 0 || ptr.is_null() {
                 return &[];
             }
-            // SAFETY: the caller's.
             unsafe { std::slice::from_raw_parts(ptr, len) }
         }
         if parts.version != PARTS_VERSION {
@@ -617,8 +528,6 @@ impl<'img> Index<'img> {
                 parts.base
             ));
         }
-        // SAFETY: `share` laid these arrays out with these lengths, and they
-        // are never freed.
         let (functions, calls, addrs, strs) = unsafe {
             (
                 slice(parts.functions, parts.functions_len),
@@ -647,7 +556,6 @@ impl<'img> Index<'img> {
         Ok(index)
     }
 
-    /// `(site, target)` for every reference in `refs` landing in `targets`.
     fn range(&self, refs: &Refs, targets: Range<usize>) -> impl Iterator<Item = (usize, usize)> {
         let rva = |addr: usize| {
             u64::try_from(addr.saturating_sub(self.base))
@@ -665,7 +573,6 @@ impl<'img> Index<'img> {
         })
     }
 
-    /// The functions that load an address in `targets`.
     #[must_use]
     pub fn loaders(&self, targets: Range<usize>) -> Funcs<'_> {
         self.funcs(
@@ -674,8 +581,6 @@ impl<'img> Index<'img> {
         )
     }
 
-    /// [`Index::loaders`] with each arm64 outlined stub replaced by its
-    /// callers, as ELF builds outline a load with the call it feeds.
     #[must_use]
     pub fn flat_loaders(&self, targets: Range<usize>) -> Funcs<'_> {
         let sites = self.loaders(targets).into_iter().flat_map(|func| {
@@ -688,7 +593,6 @@ impl<'img> Index<'img> {
         self.funcs(sites.collect::<Vec<_>>())
     }
 
-    /// The sites that load an address in `targets`, with the address.
     pub fn loads_of(&self, targets: Range<usize>) -> Vec<(usize, usize)> {
         self.range(&self.tables().addrs, targets).collect()
     }
@@ -697,21 +601,16 @@ impl<'img> Index<'img> {
         self.range(&self.tables().addrs, 0..usize::MAX)
     }
 
-    /// Every call and every tail jump out of a function, `(site, target)`,
-    /// sorted by target.
     pub fn all_calls(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.range(&self.tables().calls, 0..usize::MAX)
     }
 
-    /// The call sites of `callee`.
     pub fn call_sites(&self, callee: usize) -> Vec<usize> {
         self.range(&self.tables().calls, callee..callee + 1)
             .map(|(site, _)| site)
             .collect()
     }
 
-    /// The functions whose first `steps` instructions pass `keep`, checked on
-    /// all cores.
     #[must_use]
     pub fn heads(&self, steps: usize, keep: impl Fn(&[Step]) -> bool + Sync) -> Funcs<'_> {
         let bytes = steps
@@ -744,14 +643,11 @@ impl<'img> Index<'img> {
         self.funcs(starts)
     }
 
-    /// Where the string or constant `needle` sits, per [`Image::find_data`].
     #[must_use]
     pub fn text(&self, needle: &[u8]) -> Vec<usize> {
         self.image.find_data(needle)
     }
 
-    /// The functions that load the string literal holding `needle`. Each hit
-    /// counts the loads of the closest literal start at or before it.
     #[must_use]
     pub fn literal(&self, needle: &[u8]) -> Funcs<'_> {
         let mut sites = Vec::new();
@@ -770,8 +666,6 @@ impl<'img> Index<'img> {
         self.funcs(sites)
     }
 
-    /// Loaded literal addresses holding `needle`, even when packed inside a
-    /// preceding string constant.
     #[must_use]
     pub fn literal_bases(&self, needle: &[u8]) -> Vec<usize> {
         let mut bases = self
@@ -789,12 +683,9 @@ impl<'img> Index<'img> {
         bases
     }
 
-    /// Every `(ptr, len)` pair in data that points at UTF-8 bytes in the image,
-    /// sorted by `ptr`.
     pub fn strs(&self) -> &[StrSlot] {
         self.strs.get_or_init(|| {
             let width = self.image.pointer_width;
-            // A 64-bit image read on a 32-bit host has no pointers it could use.
             let word = |bytes: &[u8]| -> usize {
                 let mut raw = [0u8; 8];
                 raw[..width].copy_from_slice(&bytes[..width]);
@@ -831,7 +722,6 @@ impl<'img> Index<'img> {
         })
     }
 
-    /// The stored `&str`s whose bytes hold `addr`.
     pub fn strs_over(&self, addr: usize) -> impl Iterator<Item = StrSlot> + '_ {
         let strs = self.strs();
         let end = strs.partition_point(|slot| slot.ptr <= addr);
@@ -842,7 +732,6 @@ impl<'img> Index<'img> {
             .filter(move |slot| addr < slot.ptr + slot.len)
     }
 
-    /// The bytes of a stored `&str`.
     #[must_use]
     pub fn str_of(&self, slot: StrSlot) -> &str {
         self.image
@@ -851,7 +740,6 @@ impl<'img> Index<'img> {
             .unwrap_or_default()
     }
 
-    /// Every panic [`Location`] in the image.
     pub fn locations(&self) -> impl Iterator<Item = Location> + '_ {
         let width = self.image.pointer_width;
         self.strs().iter().filter_map(move |&file| {
@@ -869,7 +757,6 @@ impl<'img> Index<'img> {
         })
     }
 
-    /// The [`Location`] stored at `addr`, if one is.
     #[must_use]
     pub fn location_at(&self, addr: usize) -> Option<Location> {
         let width = self.image.pointer_width;
@@ -890,8 +777,6 @@ impl<'img> Index<'img> {
         })
     }
 
-    /// The functions that can panic at a [`Location`] in a file whose path
-    /// ends in `suffix`, `/` matching either separator.
     #[must_use]
     pub fn source(&self, suffix: &str) -> Funcs<'_> {
         let sites = self
@@ -906,9 +791,6 @@ impl<'img> Index<'img> {
         self.funcs(sites)
     }
 
-    /// The functions that enter a tracing span or event whose target is
-    /// `target`, like `libdiscord_media::fetch`, through the callsite its
-    /// metadata names.
     #[must_use]
     pub fn tracing(&self, target: &str) -> Funcs<'_> {
         let width = self.image.pointer_width;
@@ -918,9 +800,6 @@ impl<'img> Index<'img> {
                 if slot.ptr != hit || slot.len != target.len() {
                     continue;
                 }
-                // The metadata's field set names its callsite static, and the
-                // callsite points back at the metadata, which opens a few words
-                // before `name: &str`. Code loads the callsite.
                 let name = slot.slot.saturating_sub(2 * width);
                 let opens = name.saturating_sub(6 * width)..name + 1;
                 let back = |callsite: usize| {
@@ -946,8 +825,6 @@ impl<'img> Index<'img> {
     }
 }
 
-/// `work` over `functions` split across the cores, in order. Targets with one
-/// thread, wasm among them, run it inline.
 #[expect(
     clippy::needless_collect,
     reason = "every chunk spawns before the first join"
@@ -978,7 +855,6 @@ fn across<T: Send>(
     })
 }
 
-/// A `core::panic::Location`, `{ file: &str, line: u32, col: u32 }`.
 #[derive(Clone, Copy, Debug)]
 pub struct Location {
     pub file: StrSlot,
@@ -997,7 +873,6 @@ impl Location {
     }
 }
 
-/// A function the unwind table bounds.
 #[derive(Clone, Copy)]
 pub struct Func<'ix> {
     ix: &'ix Index<'ix>,
@@ -1022,16 +897,11 @@ impl<'ix> Func<'ix> {
         op::decode(self.ix.image, self.ix.isa, self.start, self.end)
     }
 
-    /// The first `count` steps, decoding no further.
     #[must_use]
     pub fn head(&self, count: usize) -> Vec<Step> {
         op::decode_head(self.ix.image, self.ix.isa, self.start, self.end, count)
     }
 
-    /// The functions this one calls, in instruction order, tail jumps
-    /// included. On arm64 the outliner turns repeated sequences into a few
-    /// frameless instructions ending in `b T` or `ret`: a call to one counts as
-    /// a call to `T`, or as none.
     #[must_use]
     pub fn calls(&self) -> Vec<usize> {
         self.calls_at()
@@ -1040,7 +910,6 @@ impl<'ix> Func<'ix> {
             .collect()
     }
 
-    /// [`Func::calls`] with the address of each call site.
     #[must_use]
     pub fn calls_at(&self) -> Vec<(usize, usize)> {
         self.steps()
@@ -1067,18 +936,11 @@ impl<'ix> Func<'ix> {
         })
     }
 
-    /// [`Func::steps`] with each arm64 outlined stub's instructions in place of
-    /// the call or tail jump to it. A stub a call reaches that ends in `b T`
-    /// becomes a call to `T`, one ending in `br xN` a call through `xN`, and one
-    /// ending in `ret` returns to the caller.
-    /// macOS setters open with a 7-instruction stub saving their arguments.
     #[must_use]
     pub fn flat_steps(&self) -> Vec<Step> {
         self.flatten(false)
     }
 
-    /// [`Func::flat_steps`] with each call to an [`Index::x86_leaf`] replaced
-    /// by the leaf's body, for locators reading stores the leaf makes.
     #[must_use]
     pub fn leaf_steps(&self) -> Vec<Step> {
         self.flatten(true)
@@ -1121,7 +983,6 @@ impl<'ix> Func<'ix> {
         flat
     }
 
-    /// The addresses this function loads, in instruction order.
     #[must_use]
     pub fn loads(&self) -> Vec<usize> {
         self.steps()
@@ -1138,15 +999,11 @@ impl<'ix> Func<'ix> {
         self.ix.funcs(self.ix.call_sites(self.start))
     }
 
-    /// [`Func::callers`] with each arm64 outlined stub that ends in a jump
-    /// here replaced by the stub's own callers.
     #[must_use]
     pub fn flat_callers(&self) -> Funcs<'ix> {
         self.ix.funcs(self.flat_call_sites())
     }
 
-    /// The sites calling this function, each arm64 outlined stub that ends in
-    /// a jump here standing for the stub's own call sites.
     #[must_use]
     pub fn flat_call_sites(&self) -> Vec<usize> {
         self.ix
@@ -1163,7 +1020,6 @@ impl<'ix> Func<'ix> {
             .collect()
     }
 
-    /// The function after this one in the image.
     #[must_use]
     pub fn next(&self) -> Option<Self> {
         let at = self
@@ -1178,7 +1034,6 @@ impl<'ix> Func<'ix> {
         })
     }
 
-    /// The `n`th function this one calls.
     pub fn call(&self, n: usize) -> Found<Self> {
         let callee = *self
             .calls()
@@ -1188,7 +1043,6 @@ impl<'ix> Func<'ix> {
     }
 }
 
-/// A set of functions, sorted by start, each once.
 pub struct Funcs<'ix> {
     list: Vec<Func<'ix>>,
 }
@@ -1201,12 +1055,10 @@ impl<'ix> Funcs<'ix> {
         }
     }
 
-    /// The only function, or how many there were.
     pub fn one(&self, what: &str) -> Found<Func<'ix>> {
         one(what, &self.list)
     }
 
-    /// Every function that calls one of these.
     #[must_use]
     pub fn callers(&self) -> Self {
         let Some(first) = self.list.first() else {
@@ -1219,7 +1071,6 @@ impl<'ix> Funcs<'ix> {
         )
     }
 
-    /// These functions that also appear in `other`.
     #[must_use]
     pub fn and(self, other: &Self) -> Self {
         self.filter(|func| other.list.iter().any(|them| them.start == func.start))
@@ -1249,9 +1100,6 @@ impl<'ix> IntoIterator for Funcs<'ix> {
     }
 }
 
-/// Whether `steps` address memory through a callee-saved register before
-/// writing it, which only code running in its caller's frame does. Longer
-/// Mach-O stubs move whole values this way.
 fn borrows_frame(steps: &[Step]) -> bool {
     const CALLEE_SAVED: u32 = 0x1FF8_0000;
     let mut written = 0_u32;
@@ -1280,7 +1128,6 @@ pub(crate) mod test_image {
 
     pub const BASE: usize = 0x1000;
 
-    /// An image of one code segment holding `bytes` at [`BASE`].
     pub fn image(format: Format, bytes: Vec<u8>) -> Image<'static> {
         Image {
             path: "test".to_owned(),
@@ -1302,13 +1149,11 @@ pub(crate) mod test_image {
         }
     }
 
-    /// `read` over one arm64 function of `words` with the index it is in.
     pub fn arm64<T>(words: &[u32], read: impl Fn(&Index<'_>) -> T) -> T {
         let mut code = words
             .iter()
             .flat_map(|word| word.to_le_bytes())
             .collect::<Vec<_>>();
-        // The list of function starts: one, a byte past `BASE - 1`.
         code.push(1);
         let mut image = image(Format::MachO, code);
         image.function_starts = Some(FunctionStarts::new(BASE + 4 * words.len(), 1, BASE - 1));
@@ -1324,7 +1169,6 @@ mod share_tests {
 
     use super::*;
 
-    /// A code segment and a data segment holding one `&str` to "hello".
     fn image() -> Image<'static> {
         const TEXT: usize = test_image::BASE + 0x100;
         let mut data = Vec::new();
@@ -1348,7 +1192,6 @@ mod share_tests {
         let image = Box::leak(Box::new(image()));
         let index = Box::leak(Box::new(Index::new(image, Isa::HOST)));
         let shared = Box::leak(Box::new(index.share()));
-        // SAFETY: the parts come from an index of `image` and are never freed.
         let copy = unsafe { Index::from_parts(image, Isa::HOST, shared.parts()) }.unwrap();
         assert_eq!(copy.strs().len(), 1);
         assert_eq!(copy.strs()[0].ptr, index.strs()[0].ptr);

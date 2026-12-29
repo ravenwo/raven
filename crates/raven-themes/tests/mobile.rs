@@ -1,5 +1,3 @@
-//! The slot list check the runtime runs before it themes a Phoenix build.
-
 use raven_themes::{
     Color, ThemeConfig, ThemeSpec, load_active_spec,
     mobile::{
@@ -8,13 +6,10 @@ use raven_themes::{
     },
 };
 
-/// The newest list, which the tests build their stock tables from.
 fn slots() -> &'static [Slot] {
     LISTS.last().expect("a list")
 }
 
-/// The stock tables of the build the list was made from, as Phoenix stores
-/// them.
 fn stock() -> [Vec<Rgba>; 4] {
     Base::ALL.map(|base| {
         slots()
@@ -28,7 +23,6 @@ fn stock() -> [Vec<Rgba>; 4] {
     })
 }
 
-/// The `(name, byte offset)` pairs the binary names itself.
 fn anchors() -> Vec<(&'static str, usize)> {
     slots()
         .iter()
@@ -132,8 +126,6 @@ fn tolerates_a_few_recolors_and_refuses_a_shifted_list() {
     let map = SlotMap::validate(slots().len(), &anchors(), refs(&tables)).expect("fits");
     assert!(!map.recolored().is_empty() && map.recolored().len() <= 20);
 
-    // A token inserted after the last anchor keeps every name in place and
-    // moves every later color one slot down.
     let mut shifted = stock();
     for table in &mut shifted {
         table.insert(0, [0.5; 4]);
@@ -239,8 +231,6 @@ fn a_desktop_theme_recolors_mobile_surfaces() {
             color(&painted, base, "text_default"),
             Color::rgb(0xCD, 0xD6, 0xF4)
         );
-        // Mobile-only surfaces follow the desktop token they share stock
-        // colors with.
         assert_eq!(
             color(&painted, base, "mobile_actionsheet_background"),
             color(&painted, base, "background_surface_high")
@@ -250,7 +240,6 @@ fn a_desktop_theme_recolors_mobile_surfaces() {
             map.stock()[base.index()][at("mobile_chatinput_background_default")]
         );
     }
-    // Catppuccin Mocha styles only `.theme-dark`.
     assert_eq!(painted.coverage[Base::Light.index()].written, 0);
     assert_eq!(
         painted.tables[Base::Light.index()],
@@ -326,7 +315,6 @@ fn every_shorthand_reaches_a_mobile_slot() {
        #5865f2; --text-1: #303030; --text-3: #808080; --ui-border-color: #505050; \
        --channeltextarea-background: #606060; }",
     )]);
-    // Phones have no hover, and mobile has no tab label token.
     let no_slot = [
         "brand_560",
         "button_filled_brand_background_hover",

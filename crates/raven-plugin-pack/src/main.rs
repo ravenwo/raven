@@ -1,10 +1,3 @@
-//! `plugin-pack [--dev] <plugin dir>... --out <dir>` builds the Rust plugin
-//! crates of the `plugins/` workspace for `wasm32-unknown-unknown`, shrinks
-//! each module with binaryen's `wasm-opt`, wraps it as a component, writes
-//! `<out>/<name>.wasm`, and prints its manifest as a JSON line. `--dev` keeps
-//! panic messages and function names, about 38 KB more on text-replace.
-//! `plugin-pack wit-check <released wit> <wit>` is [`wit_check`].
-
 mod wit_check;
 
 use std::{
@@ -54,14 +47,10 @@ fn main() -> misstep::Result<()> {
 
 #[derive(Clone, Copy)]
 enum Build {
-    /// Panics trap with no message, and names are stripped.
     Release,
-    /// Panics log their message through `log`, and traps name their frames.
     Dev,
 }
 
-/// What `raven_sdk::plugin!` wrote, as `web/tools/bundle-plugins.ts` lists
-/// it.
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 struct Manifest {
@@ -76,15 +65,12 @@ struct Manifest {
     unlisted: bool,
 }
 
-/// One line of output per plugin.
 #[derive(Serialize)]
 struct Packed {
     name: String,
     manifest: Manifest,
 }
 
-/// Builds every plugin in one cargo invocation, so cargo spreads the links
-/// over all cores, then shrinks and wraps the modules on a thread each.
 #[expect(
     clippy::needless_collect,
     reason = "every thread has to start before the first join"
@@ -109,7 +95,6 @@ fn pack(plugins: &[PathBuf], out: &Path, build: Build) -> misstep::Result<Vec<Pa
                 plugin.display()
             );
         }
-        // Two threads would write one module's optimized file at once.
         if !names.contains(&name) {
             names.push(name);
         }
@@ -117,12 +102,8 @@ fn pack(plugins: &[PathBuf], out: &Path, build: Build) -> misstep::Result<Vec<Pa
     let workspace = workspace.context("no plugins")?;
     let mut target =
         env::var_os("CARGO_TARGET_DIR").map_or_else(|| workspace.join("target"), PathBuf::from);
-    // Plain `cargo` so rustup reads plugins/rust-toolchain.toml. `cargo run`
-    // hands its own toolchain down through `CARGO` and `RUSTUP_TOOLCHAIN`.
     let mut cargo = Command::new("cargo");
     if matches!(build, Build::Dev) {
-        // Its own target dir, since build-std rebuilds std for the other panic
-        // strategy.
         target.push("dev");
         cargo
             .env(
@@ -144,7 +125,6 @@ fn pack(plugins: &[PathBuf], out: &Path, build: Build) -> misstep::Result<Vec<Pa
     if !status.success() {
         bail!("cargo build failed with {status}");
     }
-    // A thread, and so a `wasm-opt` process, per core at most.
     let workers = thread::available_parallelism()
         .map_or(1, NonZero::get)
         .min(names.len());
@@ -178,8 +158,6 @@ fn pack(plugins: &[PathBuf], out: &Path, build: Build) -> misstep::Result<Vec<Pa
     done.into_iter().map(|(_, packed)| packed).collect()
 }
 
-/// Shrinks a built module with binaryen's `wasm-opt` and writes it to `out`
-/// as a component.
 fn finish(name: &str, target: &Path, out: &Path, build: Build) -> misstep::Result<Packed> {
     let module_path = target
         .join("wasm32-unknown-unknown/release")
@@ -189,8 +167,6 @@ fn finish(name: &str, target: &Path, out: &Path, build: Build) -> misstep::Resul
     if matches!(build, Build::Dev) {
         wasm_opt.arg("-g");
     }
-    // rustc's default wasm32 features. Enabling more would let wasm-opt emit
-    // instructions the module never had.
     let module = match wasm_opt.status() {
         Ok(status) if status.success() => {
             std::fs::read(&optimized).with_context(|| optimized.display().to_string())?

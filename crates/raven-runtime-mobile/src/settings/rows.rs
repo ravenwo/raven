@@ -1,5 +1,3 @@
-//! Sections, rows and text fields built from Phoenix's captured layouts.
-
 use raven_ui_mobile::{
    Prop,
    Props,
@@ -44,7 +42,6 @@ pub fn section(title: &str, rows: Vec<Tree>) -> Tree {
    section_with_title(title, rows, None)
 }
 
-/// `section`, tinting the header when `title_color` is set.
 fn section_with_title(title: &str, rows: Vec<Tree>, title_color: Option<i64>) -> Tree {
    let layouts = templates();
    let mut section = Tree::from_template(&layouts.section);
@@ -71,7 +68,6 @@ fn section_with_title(title: &str, rows: Vec<Tree>, title_color: Option<i64>) ->
    section
 }
 
-/// `root > row > [icon, text, chevron]`
 pub fn button_row(title: &str, icon: &str, press: Option<Press>, chevron: bool) -> Tree {
    let mut root = Tree::from_template(&templates().button_row);
    root.props.retain(|(key, _)| !is_radius(*key));
@@ -99,10 +95,7 @@ pub fn button_row(title: &str, icon: &str, press: Option<Press>, chevron: bool) 
    root
 }
 
-/// `row`, a [`button_row`], with its icon and label in the danger color, for a
-/// press that removes something.
 pub fn danger(mut row: Tree) -> Tree {
-   // `root > row > [icon, label]`.
    if let Some(inner) = row.kids.first_mut() {
       if let Some(icon) = inner.kids.get_mut(0) {
          icon.set(Prop::TINT, Some(Value::I64(Color::Error.argb())));
@@ -114,8 +107,6 @@ pub fn danger(mut row: Tree) -> Tree {
    row
 }
 
-/// A button row without an icon, with a checkmark in the chevron's place when
-/// `selected`.
 pub fn select_row(label: &str, selected: bool, press: Press) -> Tree {
    let mut root = button_row(label, ICON_PLUGIN, Some(press), selected);
    if let Some(row) = root.kids.first_mut() {
@@ -128,7 +119,6 @@ pub fn select_row(label: &str, selected: bool, press: Press) -> Tree {
    root
 }
 
-/// `root > row > [label, value wrap > value, chevron]`
 pub fn value_row(label: &str, value: &str) -> Tree {
    let mut root = Tree::from_template(&templates().value_row);
    root.props.retain(|(key, _)| !is_radius(*key));
@@ -155,9 +145,6 @@ pub fn value_row(label: &str, value: &str) -> Tree {
    root
 }
 
-/// A read-only notice: `title` heads the section and `value` wraps below,
-/// with both in the error tint when `danger`. Tinting the title keeps a notice
-/// that has no description distinct from a normal section heading.
 pub fn notice_section(title: &str, value: &str, danger: bool) -> Tree {
    let color = danger.then(|| Color::Error.argb());
    let rows = if value.is_empty() {
@@ -168,8 +155,6 @@ pub fn notice_section(title: &str, value: &str, danger: bool) -> Tree {
    section_with_title(title, rows, color)
 }
 
-/// A notice's body, left-aligned and wrapping across the full row width, with
-/// the error tint when `danger`.
 fn notice_row(value: &str, danger: bool) -> Tree {
    let mut root = value_row(value, "");
    root.set(Prop::ACCESSIBILITY_LABEL, Some(text(value)));
@@ -185,8 +170,6 @@ fn notice_row(value: &str, danger: bool) -> Tree {
    root
 }
 
-/// `root > row > [icon, column > [title, subtitle], wrap > track > knob]`.
-/// Pressing the row runs `press`, pressing the switch runs `toggle`.
 pub fn switch_row(
    icon: Option<&str>,
    title: &str,
@@ -242,8 +225,6 @@ pub fn switch_row(
    root
 }
 
-/// Gives a switch part built from the "on" template the props for `on` and a
-/// worklet to spring between both states.
 fn animate(node: &mut Tree, worklet: &'static Worklet, off: &Props, on: bool) {
    let mut off = off.clone();
    template_props(&mut off);
@@ -260,7 +241,6 @@ fn animate(node: &mut Tree, worklet: &'static Worklet, off: &Props, on: bool) {
    });
 }
 
-/// What a text field takes, which picks its keyboard.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum InputKind {
    Text,
@@ -268,7 +248,6 @@ pub enum InputKind {
    Secret,
 }
 
-/// `root > frame > row > [icon wrap > icon, input]`, Phoenix's search box.
 pub fn text_field(
    field: Field,
    icon: Option<&str>,

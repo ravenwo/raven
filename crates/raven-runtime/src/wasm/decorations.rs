@@ -1,7 +1,3 @@
-//! `ui.decorate`: what wasm plugins draw beside Discord's messages, names,
-//! channels and server tooltips, asked for per item by the platforms'
-//! drawing workers.
-
 use std::sync::{
     Mutex, Weak,
     atomic::{AtomicU64, AtomicUsize, Ordering},
@@ -21,8 +17,6 @@ struct Registration {
 }
 
 static REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
-/// Registrations per [`Decoration`], read on Discord's render paths without
-/// the lock.
 static COUNTS: [AtomicUsize; 10] = [const { AtomicUsize::new(0) }; 10];
 
 const fn slot(decoration: Decoration) -> usize {
@@ -40,8 +34,6 @@ const fn slot(decoration: Decoration) -> usize {
     }
 }
 
-/// The places `ui.decorate` takes by name. Profile sections come through
-/// `add-profile-section` instead.
 #[must_use]
 pub fn named(name: &str) -> Option<Decoration> {
     Some(match name {
@@ -58,7 +50,6 @@ pub fn named(name: &str) -> Option<Decoration> {
     })
 }
 
-/// A plugin's registration, which it takes down when dropped.
 pub struct Decorator(WasmDecorator);
 
 impl Drop for Decorator {
@@ -125,7 +116,6 @@ pub fn active(decoration: Decoration) -> bool {
     COUNTS[slot(decoration)].load(Ordering::Acquire) > 0
 }
 
-/// What each plugin decorating at `decoration` draws for `id`, by priority.
 #[must_use]
 #[expect(
     clippy::needless_collect,
@@ -145,8 +135,6 @@ pub fn render(decoration: Decoration, id: u64) -> Vec<Rendered> {
     drawn
 }
 
-/// Non-blocking variant of [`render`]: returns `None` if any active decorator's
-/// plugin store is currently busy so the caller can fall back to a worker.
 #[must_use]
 pub fn try_render(decoration: Decoration, id: u64) -> Option<Vec<Rendered>> {
     if !active(decoration) {
@@ -167,15 +155,11 @@ pub fn try_render(decoration: Decoration, id: u64) -> Option<Vec<Rendered>> {
     Some(drawn)
 }
 
-/// What `decorator` draws for `id`, or `None` when it draws nothing or its
-/// plugin is busy, stopped or trapped. Plugins may register or drop
-/// decorators, so the lock goes before calling them.
 #[must_use]
 pub fn render_one(decorator: u64, id: u64) -> Option<Rendered> {
     render_one_with(decorator, id, true).ok().flatten()
 }
 
-/// The decorator is gone, or its plugin is busy, stopped or trapped.
 struct Unavailable;
 
 fn render_one_with(

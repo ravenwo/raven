@@ -1,6 +1,3 @@
-//! `messages.hook-emoji-picks` and `hook-sticker-picks`: presses in the
-//! picker under the message box, asked of wasm plugins.
-
 use std::sync::{Mutex, Weak};
 
 use wasmtime::component::Resource;
@@ -27,8 +24,6 @@ static PICKS: Mutex<Vec<Pick>> = Mutex::new(Vec::new());
 
 pub struct PickHook(u64);
 
-/// Both ends hold `PICKS` while they switch the platform's picker, so a last
-/// drop racing a first hook can't leave it off.
 impl Drop for PickHook {
     fn drop(&mut self) {
         let mut picks = lock(&PICKS);
@@ -84,8 +79,6 @@ fn hooks(picker: Picker) -> Vec<(Weak<Session>, u32)> {
         .collect()
 }
 
-/// What the first plugin to answer puts in the message box for a press on
-/// custom emoji `emoji`.
 #[must_use]
 pub fn emoji(emoji: u64, channel: Option<u64>) -> Option<String> {
     let place = Place {
@@ -107,7 +100,6 @@ pub fn emoji(emoji: u64, channel: Option<u64>) -> Option<String> {
     })
 }
 
-/// Whether a plugin took the pick of sticker `sticker`.
 #[must_use]
 pub fn sticker(sticker: u64, channel: Option<u64>) -> bool {
     let place = Place {

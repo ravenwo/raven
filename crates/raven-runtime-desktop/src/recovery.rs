@@ -1,11 +1,3 @@
-//! When a critical patch failed, Discord most likely updated past this
-//! Raven. This asks, through native dialogs that need none of the patches,
-//! whether to fetch a newer Raven, installs its loader over the running one
-//! and restarts Discord through the launcher.
-//!
-//! It also brings the installed launcher up to the site's, for installs from
-//! before launchers replaced themselves.
-
 use std::{
     collections::BTreeMap,
     path::Path,
@@ -24,7 +16,6 @@ const TITLE: &str = "Raven - Patch Error";
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 
-/// Runs the recovery dialogs on a thread of their own, once per process.
 pub fn start() {
     if RUNNING.swap(true, Ordering::AcqRel) {
         return;
@@ -105,8 +96,6 @@ fn run() {
             failed_plugins.join("; ")
         );
     }
-    // An old Windows launcher ignores `--wait-pid` and would find this
-    // Discord still running.
     refresh_launcher();
     log::info!("recovery: installed Raven {version}, restarting");
     if let Err(err) = restart() {
@@ -120,8 +109,6 @@ fn run() {
     }
 }
 
-/// Spawns the launcher to start Discord again once this process exits, then
-/// exits. Returns only when it could not.
 pub fn restart() -> Result<(), String> {
     let launcher = raven_ui_desktop::launcher().ok_or("the Raven launcher is not installed")?;
     spawn_after_exit(&launcher, std::process::id())
@@ -159,13 +146,11 @@ fn spawn_after_exit(launcher: &Path, pid: u32) -> std::io::Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        // Its own group, so nothing that ends Discord's ends it too.
         .process_group(0)
         .spawn()
         .map(drop)
 }
 
-/// [`update_launcher`] with the last check's CRC-32s, only logged.
 pub fn refresh_launcher() {
     match update_launcher(&update::launcher_crcs()) {
         Ok(true) => log::info!("launcher: replaced with the site's"),
@@ -174,11 +159,7 @@ pub fn refresh_launcher() {
     }
 }
 
-/// Replaces the installed launcher when the site lists a different one.
-/// True when it did. A development build's launcher is left alone.
 pub fn update_launcher(crcs: &BTreeMap<String, u32>) -> Result<bool, String> {
-    // The background check and recovery may both get here, and they share the
-    // temporary file names.
     static ONE: Mutex<()> = Mutex::new(());
     let Some(&expected) = crcs.get(LAUNCHER) else {
         return Ok(false);
@@ -212,13 +193,10 @@ fn replace_launcher(_home: &Path, launcher: &Path, expected: u32) -> Result<bool
     }
     let bytes = update::download_released(LAUNCHER, b"MZ", expected)?;
     swap(launcher, &bytes)?;
-    // Held only when a launcher still runs; its next start removes it then.
     let _ = std::fs::remove_file(launcher.with_file_name("raven.exe.old"));
     Ok(true)
 }
 
-/// Runs the site's installer with `--launcher-only`, which rewrites the
-/// launcher and records the installer's CRC-32 in `installer.crc`.
 #[cfg(unix)]
 fn replace_launcher(home: &Path, launcher: &Path, expected: u32) -> Result<bool, String> {
     use std::process::{Command, Stdio};
@@ -228,14 +206,12 @@ fn replace_launcher(home: &Path, launcher: &Path, expected: u32) -> Result<bool,
         return Ok(false);
     }
     let script = if cfg!(target_os = "macos") {
-        // Raven.app in /Applications belongs to the admin who installed it.
         let contents = launcher.join("Contents");
         if !writable(&contents) || !writable(&contents.join("MacOS")) {
             return Ok(false);
         }
         contents.join("MacOS/raven")
     } else {
-        // A distribution's package owns its launcher.
         if !launcher.parent().is_some_and(writable) {
             return Ok(false);
         }
@@ -253,7 +229,6 @@ fn replace_launcher(home: &Path, launcher: &Path, expected: u32) -> Result<bool,
         .arg(&tmp)
         .arg("--launcher-only")
         .arg(&discord)
-        // Not this process's loader in the installer and the tools it runs.
         .env_remove("LD_PRELOAD")
         .env_remove("DYLD_INSERT_LIBRARIES")
         .stdin(Stdio::null())
@@ -276,13 +251,10 @@ fn writable(dir: &Path) -> bool {
     use std::os::unix::ffi::OsStrExt as _;
 
     std::ffi::CString::new(dir.as_os_str().as_bytes()).is_ok_and(|path| {
-        // SAFETY: `path` is NUL-terminated and outlives the call.
         unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
     })
 }
 
-/// `key`'s value in a launcher `raven-{linux,macos}.sh` generated, where
-/// it is written single-quoted, with `'\''` for each quote inside.
 #[cfg(any(unix, test))]
 pub fn script_value(script: &str, key: &str) -> Option<String> {
     let mut rest = script
@@ -303,8 +275,6 @@ pub fn script_value(script: &str, key: &str) -> Option<String> {
     Some(value)
 }
 
-/// Writes `bytes` beside `dest` and renames it over `dest`. The mapped old
-/// file stays valid for this process, since the name now points at a new one.
 #[cfg(unix)]
 fn swap_in(
     dest: &Path,
@@ -327,10 +297,6 @@ fn swap_in(
     swapped
 }
 
-/// Downloads loader `version` and puts it over the launcher's copy, stamping
-/// the version file the launcher reads. Only the launcher's own copy is
-/// replaced: a development build is loaded again from where it is on every
-/// restart, so it is left alone.
 pub fn install_loader(version: &str, update: &Update) -> Result<(), String> {
     let Some(dest) = managed::managed() else {
         return Err(match managed::loader() {
@@ -352,8 +318,6 @@ pub fn install_loader(version: &str, update: &Update) -> Result<(), String> {
     Ok(())
 }
 
-/// Whether the running loader is one a launcher installed, so an in-app
-/// update can replace it.
 pub fn installs_loader() -> bool {
     managed::managed().is_some()
 }
@@ -376,7 +340,6 @@ const MAGIC: &[u8] = b"\x7fELF";
 const ASSET: &str = "libraven_loader-macos-arm64.dylib";
 #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
 const ASSET: &str = "libraven_loader-macos-x86_64.dylib";
-/// A 64-bit Mach-O.
 #[cfg(target_os = "macos")]
 const MAGIC: &[u8] = &[0xCF, 0xFA, 0xED, 0xFE];
 
@@ -385,7 +348,6 @@ fn swap(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     swap_in(dest, bytes, |_| Ok(()))
 }
 
-/// Signed ad hoc like `raven-macos.sh` leaves it, or dyld refuses it.
 #[cfg(target_os = "macos")]
 fn swap(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     swap_in(dest, bytes, |tmp| {
@@ -403,8 +365,6 @@ fn swap(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     })
 }
 
-/// Windows lets a loaded DLL be renamed but not overwritten, so it moves
-/// aside to `.old`, and back when the new one can't take its place.
 #[cfg(windows)]
 fn swap(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     let name = dest

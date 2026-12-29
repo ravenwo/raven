@@ -1,18 +1,3 @@
-//! Keeps Raven's update channel and Discord's build together.
-//!
-//! Turning the Updater tab's Prerelease Channel switch on first reads
-//! prerelease's `discord.json` (`discord_pins::fetch_for`). When the installed
-//! Discord is older than its pin, the channel stays where it is until that
-//! build is downloaded, checked and staged (`discord_update`), so the restart
-//! installs Discord and the prerelease loader together: on Windows and Linux
-//! Raven offers the download, on macOS Discord's own updater has to. Going
-//! back to Stable always works and never downgrades Discord.
-//!
-//! A prerelease start compares the installed Discord with prerelease's pin
-//! too. With updates on and a Discord Raven can stage, it downloads the pin
-//! by itself (the launcher keeps the loader it has until then), and otherwise
-//! asks once per pin in a banner that stays until closed.
-
 use std::{
     sync::{Mutex, MutexGuard, PoisonError},
     thread,
@@ -26,31 +11,19 @@ use crate::{
     notices::{self, Notice, NoticeAction},
 };
 
-/// In Raven's home, the last prerelease pin a start asked to download.
-/// Apart from `discord_prompt`'s record, so a stable offer never hides it.
 const PROMPTED: &str = "discord-prerelease.prompted";
-/// In Raven's home, the last prerelease pin a start warned was older than
-/// the installed Discord.
 const WARNED: &str = "discord-prerelease.warned";
-/// Discord's warning yellow.
 const WARNING: u32 = 0xFFF0_B232;
-/// How long a start's banner waits for the overlay hook.
 pub const BANNER_WAIT: Duration = Duration::from_secs(60);
 
-/// How this Discord gets the build a channel needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Updater {
-    /// Raven downloads and stages it for the launcher (Windows, and Linux
-    /// in a folder `scripts/install-discord.sh` made).
     Raven,
-    /// Linux outside such a folder, like an `AppImage`, which can't be
-    /// replaced in place.
     #[cfg_attr(
         not(any(windows, target_os = "linux", test)),
         expect(dead_code, reason = "only Windows and Linux stage Discord builds")
     )]
     Unmanaged,
-    /// Discord's own updater (macOS, and Windows channel installs).
     #[cfg_attr(
         not(any(target_os = "macos", windows, test)),
         expect(dead_code, reason = "Linux never leaves Discord to its own updater")
@@ -58,26 +31,15 @@ pub enum Updater {
     Discord,
 }
 
-/// What turning the switch to a channel does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Verdict {
-    /// Switch on the next start.
     Switch,
-    /// Switch, though the channel is tested with an older Discord than the
-    /// installed one, which is never downgraded.
     SwitchUntested { pin: String },
-    /// Switch: the channel's build is staged already, and the restart
-    /// installs it.
     SwitchStaged { pin: String },
-    /// Download the channel's build first, and switch once it is staged.
     Download(Pin),
-    /// Stay, saying why.
     Refuse(String),
 }
 
-/// Whether to switch to `target` with `installed` Discord, given `target`'s
-/// pins. Stable is the way back from a prerelease that misbehaves, so it is
-/// never refused, even offline.
 pub fn decide(
     target: Channel,
     installed: Option<&str>,
@@ -139,7 +101,6 @@ pub fn decide(
     }
 }
 
-/// Why a Discord Raven can't download has to be updated by hand first.
 fn update_first(updater: Updater, version: &str) -> String {
     match updater {
         Updater::Unmanaged => {
@@ -185,7 +146,6 @@ const fn is_staged(_version: &str) -> bool {
     false
 }
 
-/// Removes a staged build the channel switched away from needed.
 #[cfg(any(windows, target_os = "linux"))]
 fn discard_staged() {
     crate::discord_update::discard_staged();
@@ -194,37 +154,28 @@ fn discard_staged() {
 #[cfg(not(any(windows, target_os = "linux")))]
 const fn discard_staged() {}
 
-/// Where the switch is, for the Updater tab.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Gate {
     #[default]
     Idle,
-    /// Reading prerelease's pins.
     Checking,
-    /// Prerelease needs this build: Download or Cancel.
     Offer(Pin),
-    /// Downloading it, as `discord_update`'s state shows.
     #[cfg_attr(
         not(any(windows, target_os = "linux")),
         expect(dead_code, reason = "only Windows and Linux stage Discord builds")
     )]
     Staging(Pin),
-    /// The switch didn't happen, and why.
     Refused(String),
-    /// The switch happened, with this to know about it.
     Note(String),
 }
 
 impl Gate {
-    /// Whether a switch to prerelease is waiting on the user or a download.
     #[must_use]
     pub const fn pending(&self) -> bool {
         matches!(self, Self::Checking | Self::Offer(_) | Self::Staging(_))
     }
 }
 
-/// The gate and a count bumped on every change from the user, so a check
-/// that finishes after a cancel is dropped.
 static GATE: Mutex<(u64, Gate)> = Mutex::new((0, Gate::Idle));
 
 fn lock() -> MutexGuard<'static, (u64, Gate)> {
@@ -236,7 +187,6 @@ pub fn gate() -> Gate {
     lock().1.clone()
 }
 
-/// Starts a new step, which outdates any check still running.
 fn start(gate: Gate) -> u64 {
     let generation = {
         let mut state = lock();
@@ -248,7 +198,6 @@ fn start(gate: Gate) -> u64 {
     generation
 }
 
-/// Moves `generation`'s step on, unless the user started another since.
 fn advance(generation: u64, gate: Gate) -> bool {
     {
         let mut state = lock();
@@ -261,7 +210,6 @@ fn advance(generation: u64, gate: Gate) -> bool {
     true
 }
 
-/// The switch was turned to `target`.
 pub fn request(target: Channel) {
     let chosen = crate::config::load().channel;
     if target == Channel::Stable {
@@ -358,8 +306,6 @@ fn untested_stable(pin: &str) -> String {
     )
 }
 
-/// The Updater's and the dialog's lines for a download prerelease
-/// needs.
 #[must_use]
 pub fn offer_text(pin: &Pin) -> (String, String) {
     let installed = crate::discord_version::installed().unwrap_or_else(|| "?".to_owned());
@@ -377,8 +323,6 @@ pub fn offer_text(pin: &Pin) -> (String, String) {
     )
 }
 
-/// Asks in a dialog over the Updater tab, whose row offers the same
-/// buttons once it is closed. Its bar shows the download.
 #[cfg(any(windows, target_os = "linux"))]
 fn ask_download(title: &str, body: &str) {
     use crate::discord_prompt::Answer;
@@ -397,7 +341,6 @@ fn ask_download(title: &str, body: &str) {
 #[cfg(not(any(windows, target_os = "linux")))]
 const fn ask_download(_title: &str, _body: &str) {}
 
-/// Downloads the build the switch offered.
 pub fn download() {
     let (generation, Gate::Offer(pin)) = ({
         let state = lock();
@@ -422,8 +365,6 @@ pub fn download() {
     let _ = (generation, pin);
 }
 
-/// Stops a switch to prerelease before it happens. A download stops at its
-/// next chunk and reports back through [`staged`].
 pub fn cancel() {
     match gate() {
         #[cfg(any(windows, target_os = "linux"))]
@@ -435,8 +376,6 @@ pub fn cancel() {
     }
 }
 
-/// How the download for a switch to `channel` ended. Runs on its thread,
-/// before `discord_update` shows the outcome.
 #[cfg(any(windows, target_os = "linux"))]
 pub fn staged(channel: Channel, version: &str, result: &Result<(), String>, canceled: bool) {
     let generation = lock().0;
@@ -448,8 +387,6 @@ pub fn staged(channel: Channel, version: &str, result: &Result<(), String>, canc
                     channel.label()
                 )),
                 Err(err) => {
-                    // Installing it without the channel would put the stable
-                    // loader on a build it isn't tested with.
                     discard_staged();
                     Gate::Refused(format!("{} The download was removed.", not_saved(&err)))
                 }
@@ -463,8 +400,6 @@ pub fn staged(channel: Channel, version: &str, result: &Result<(), String>, canc
     advance(generation, gate);
 }
 
-/// Saves stable, then removes a build staged for prerelease and says when
-/// stable's pin is older than the installed Discord.
 fn back_to_stable(generation: u64) {
     if let Err(err) = crate::config::save_channel(Channel::Stable) {
         advance(generation, Gate::Refused(not_saved(&err)));
@@ -487,18 +422,13 @@ fn back_to_stable(generation: u64) {
     advance(generation, gate);
 }
 
-/// What a prerelease start finds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Startup {
-    /// Discord is prerelease's pin, or there is nothing to compare.
     Current,
-    /// Older than the pin, `previous` included.
     Older(Pin),
-    /// Newer than the pin, or a version that doesn't read as one.
     Untested { installed: String, pin: String },
 }
 
-/// Compares `installed` with prerelease's pin.
 #[must_use]
 pub fn startup(installed: Option<&str>, pins: &Pins) -> Startup {
     let (Some(pin), Some(installed)) = (&pins.pin, installed) else {
@@ -517,15 +447,12 @@ pub fn startup(installed: Option<&str>, pins: &Pins) -> Startup {
     }
 }
 
-/// Whether this start runs or will update from prerelease.
 #[must_use]
 pub fn on_prerelease() -> bool {
     Channel::of_build() == Channel::Prerelease
         || raven_runtime::update::channel() == Channel::Prerelease
 }
 
-/// Checks the installed Discord against prerelease's pin at startup, and
-/// asks or warns once per pin. Offline, it only logs. Blocks on the network.
 pub fn check_on_start() {
     let pins = match discord_pins::fetch_for(Channel::Prerelease) {
         Ok(pins) => pins,
@@ -534,7 +461,6 @@ pub fn check_on_start() {
             return;
         }
     };
-    // Brings the Updater tab's Discord row up to date without its own offer.
     #[cfg(any(windows, target_os = "linux"))]
     let _ = crate::discord_update::check_here();
     let installed = crate::discord_version::installed();
@@ -546,8 +472,6 @@ pub fn check_on_start() {
                 installed.as_deref().unwrap_or("?"),
                 pin.version
             );
-            // The launcher keeps the loader it has until this build is staged,
-            // as on stable.
             if updater() == Updater::Raven
                 && !is_staged(&pin.version)
                 && crate::config::load().auto_update
@@ -575,8 +499,6 @@ fn sticky(title: &str, body: &str, actions: Vec<NoticeAction>) -> Notice {
     }
 }
 
-/// Shows `notice` until it is closed, or as an OS notification when banners
-/// can't draw on this build.
 fn show(notice: Notice) {
     let (title, body) = (notice.title.clone(), notice.body.clone());
     if notices::show_when_ready(notice, BANNER_WAIT).is_none() {
@@ -678,15 +600,11 @@ fn restart_for_discord() {
 #[cfg(not(any(windows, target_os = "linux")))]
 const fn restart_for_discord() {}
 
-/// Saves stable from a start's banner, and offers the restart that puts
-/// the stable loader back.
 fn switch_to_stable() {
     discard_staged();
     switch_from_banner(Channel::Stable);
 }
 
-/// Saves prerelease from a banner on a Discord build prerelease is tested
-/// with, and offers the restart that brings its loader.
 pub fn switch_to_prerelease() {
     switch_from_banner(Channel::Prerelease);
 }
@@ -755,7 +673,6 @@ mod tests {
             to_prerelease(Some("2.0.100900"), Ok(&pins), Updater::Raven),
             Verdict::Switch
         );
-        // Staged by an earlier switch or the Updater row: the restart installs it.
         assert_eq!(
             decide(
                 Channel::Prerelease,
@@ -785,7 +702,6 @@ mod tests {
            to_prerelease(Some("0.1.0.2498"), Ok(&pins), Updater::Unmanaged),
            Verdict::Refuse(why) if why.contains("Raven cannot update an unmanaged install")
         ));
-        // macOS that is already current switches.
         assert_eq!(
             to_prerelease(Some("2.0.100825"), Ok(&pins), Updater::Discord),
             Verdict::Switch
@@ -798,7 +714,6 @@ mod tests {
             to_prerelease(Some("0.1.0.2498"), Ok(&self::pins("2.0.x")), Updater::Raven),
             Verdict::Refuse(_)
         ));
-        // Nothing pinned for this OS: nothing to wait for.
         assert_eq!(
             to_prerelease(Some("0.1.0.2498"), Ok(&Pins::default()), Updater::Raven),
             Verdict::Switch
@@ -820,7 +735,6 @@ mod tests {
             to_stable(Some("0.1.0.2498"), Ok(&pins), Updater::Discord),
             Verdict::Switch
         );
-        // Older than stable's pin: the Updater row offers it after the restart.
         assert_eq!(
             to_stable(Some("0.1.0.2383"), Ok(&pins), Updater::Raven),
             Verdict::Switch
@@ -839,7 +753,6 @@ mod tests {
     fn prerelease_start_compares_with_the_pin() {
         let pins = pins("2.0.100825");
         assert_eq!(startup(Some("2.0.100825"), &pins), Startup::Current);
-        // `previous` is older than the pin too.
         assert_eq!(
             startup(Some("0.1.0.2498"), &pins),
             Startup::Older(pins.pin.clone().unwrap())

@@ -1,8 +1,3 @@
-//! Discord markup under messages: `message-content-markup` decorations and
-//! accessories returning `markup: true`. The text is parsed and its names read
-//! from Phoenix's cache once, off the UI thread where it can be, and
-//! [`crate::gpui::wrap_with_accessories`] draws it on every frame.
-
 use std::{
     collections::HashSet,
     sync::{Arc, Mutex, OnceLock, PoisonError},
@@ -13,15 +8,12 @@ use raven_runtime::markup::{self, Clock, Markup, Names, Server};
 
 use crate::mana_theme::{color_to_hsla, raven_palette, read_token};
 
-/// A message's markup and the names it shows.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Prepared {
     pub markup: Markup,
     pub names: Names,
 }
 
-/// `text` parsed as markup under message `message_id`, with the names its
-/// mentions show in the message's server. `None` for empty text.
 pub fn prepare(text: &str, message_id: u64) -> Option<Arc<Prepared>> {
     if text.trim().is_empty() {
         return None;
@@ -31,7 +23,6 @@ pub fn prepare(text: &str, message_id: u64) -> Option<Arc<Prepared>> {
     Some(Arc::new(Prepared { markup, names }))
 }
 
-/// The server of message `id` from the row that drew it last.
 fn live_guild(id: u64) -> Server {
     live_server(id).unwrap_or(Server::Unknown)
 }
@@ -53,13 +44,11 @@ fn live_server(id: u64) -> Option<Server> {
     Some(markup::channel_guild(&database, channel).map_or(Server::Direct, Server::In))
 }
 
-/// The local clock, its hour cycle read once.
 pub fn clock() -> Clock {
     static HOUR12: OnceLock<bool> = OnceLock::new();
     Clock::local(*HOUR12.get_or_init(markup::hour12))
 }
 
-/// Seconds since the epoch, for relative timestamps.
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -68,13 +57,10 @@ pub fn now() -> i64 {
         })
 }
 
-/// Spoilers pressed open, by [`spoiler_key`].
 static REVEALED: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
 
-/// Spoilers kept open before all close again, so the set stays bounded.
 const REVEALED_LIMIT: usize = 4096;
 
-/// A nonzero key for the `span`th span of `line` under `message`.
 pub const fn spoiler_key(message: u64, line: usize, span: usize) -> u64 {
     let mix = message
         .rotate_left(17)
@@ -102,7 +88,6 @@ pub fn reveal(key: u64) {
     drop(guard);
 }
 
-/// The colors markup draws with, as GPUI `[h, s, l, a]`.
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub text: [f32; 4],
@@ -117,8 +102,6 @@ pub struct Palette {
     pub spoiler_revealed: [f32; 4],
 }
 
-/// Discord's palette for markup, read again at most once a second since a
-/// token read copies the theme's table.
 pub fn palette() -> Palette {
     static CACHED: Mutex<Option<(Instant, Palette)>> = Mutex::new(None);
     let mut cached = CACHED.lock().unwrap_or_else(PoisonError::into_inner);

@@ -9,9 +9,6 @@ use std::{
 use raven_hook::{Inline, image::Image};
 use raven_sigs::locate::windows_restart_script;
 
-/// GPUI's restart script, relaunching through the launcher that started this
-/// Discord so Raven loads again. Without one it restarts Discord as GPUI
-/// would.
 const RESTART_SCRIPT: &str = r#"$oldPid = $env:ZED_RESTART_PID
 $exePath = $env:ZED_RESTART_EXECUTABLE
 $arguments = $env:ZED_RESTART_ARGUMENTS
@@ -31,8 +28,6 @@ if ($arguments) { $opts.ArgumentList = $arguments }
 Start-Process -FilePath $exePath @opts
 "#;
 
-/// Build 2498's Ctrl+R starts `Discord.exe --phoenix-relaunch <pid>`, which
-/// waits for this process and starts Discord without Raven.
 const RELAUNCH_FLAG: &[u8] = b"--phoenix-relaunch";
 
 type CreateProcessW = unsafe extern "system" fn(
@@ -81,11 +76,8 @@ fn redirect_script(image: &Image<'static>) {
         log::warn!("could not redirect Discord restart: replacement script is too long");
         return;
     }
-    // GPUI passes the script as a Rust string slice, so keep its original
-    // length.
     let mut script = vec![b' '; found.len];
     script[..replacement.len()].copy_from_slice(replacement.as_bytes());
-    // SAFETY: the locator matched the script and Discord has yet to start.
     if let Err(err) = unsafe { image.write_code(found.at, &script) } {
         log::warn!("could not redirect Discord restart: {err}");
     }
@@ -93,17 +85,13 @@ fn redirect_script(image: &Image<'static>) {
 
 fn hook_relaunch() {
     let kernelbase = wide(OsStr::new("kernelbase.dll"));
-    // SAFETY: a NUL-terminated name; kernelbase is loaded in every process.
     let module = unsafe { GetModuleHandleW(kernelbase.as_ptr()) };
-    // SAFETY: a live module and a NUL-terminated name.
     let target = NonNull::new(unsafe { GetProcAddress(module, c"CreateProcessW".as_ptr().cast()) });
     let detour = NonNull::new((create_process_detour as *const ()).cast_mut().cast());
     let (Some(target), Some(detour)) = (target, detour) else {
         log::warn!("could not redirect Discord relaunch: no CreateProcessW in kernelbase");
         return;
     };
-    // SAFETY: before Discord's threads run; the detour has CreateProcessW's
-    // signature and reads the original from the slot sunhook fills first.
     if let Err(err) = unsafe { Inline::attach_into(target, detour, &CREATE_PROCESS) } {
         log::warn!("could not redirect Discord relaunch: {err}");
     }
@@ -121,11 +109,9 @@ unsafe extern "system" fn create_process_detour(
     startup: *mut c_void,
     info: *mut c_void,
 ) -> i32 {
-    // SAFETY: sunhook stores the original before the jump goes in.
     let original = unsafe {
         std::mem::transmute::<*mut c_void, CreateProcessW>(CREATE_PROCESS.load(Ordering::Acquire))
     };
-    // SAFETY: CreateProcessW takes a NUL-terminated command line or null.
     let mut relaunch = unsafe { is_relaunch(command) }
         .then(relaunch_command)
         .flatten();
@@ -133,8 +119,6 @@ unsafe extern "system" fn create_process_detour(
         Some((launcher, line)) => (launcher.as_ptr(), line.as_mut_ptr()),
         None => (app, command),
     };
-    // SAFETY: the caller's arguments, or the NUL-terminated relaunch strings
-    // `relaunch` keeps alive across the call.
     unsafe {
         original(
             app,
@@ -151,19 +135,14 @@ unsafe extern "system" fn create_process_detour(
     }
 }
 
-/// # Safety
-///
-/// `command` is null or NUL-terminated.
 unsafe fn is_relaunch(command: *const u16) -> bool {
     if command.is_null() {
         return false;
     }
     let mut len = 0;
-    // SAFETY: NUL-terminated per the caller.
     while unsafe { *command.add(len) } != 0 {
         len += 1;
     }
-    // SAFETY: `len` units were just read.
     let units = unsafe { std::slice::from_raw_parts(command, len) };
     units.windows(RELAUNCH_FLAG.len()).any(|window| {
         window
@@ -173,8 +152,6 @@ unsafe fn is_relaunch(command: *const u16) -> bool {
     })
 }
 
-/// The launcher and its command line, waiting for this process to exit,
-/// both NUL-terminated.
 fn relaunch_command() -> Option<(Vec<u16>, Vec<u16>)> {
     let started = std::env::var_os("RAVEN_RESTART_EXE")
         .map(PathBuf::from)

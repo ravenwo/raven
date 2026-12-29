@@ -1,7 +1,3 @@
-//! `raven.commands` and wasm plugin commands, as Discord's `/` list shows
-//! them. [`crate::builtins`] lists them among Discord's built-ins and runs
-//! them there; nothing about them reaches Discord.
-
 use std::sync::{
     Mutex, PoisonError,
     atomic::{AtomicU64, Ordering},
@@ -9,26 +5,19 @@ use std::sync::{
 
 use raven_runtime::arguments::{Parameter, Subcommand};
 
-/// A plugin command as Discord lists it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
     pub name: String,
     pub description: String,
     pub plugin: String,
-    /// Listed as the command's options, none for a command declaring none or
-    /// declaring subcommands.
     pub parameters: Vec<Parameter>,
-    /// Listed as the command's subcommands and groups, none for a command
-    /// declaring none.
     pub subcommands: Vec<Subcommand>,
 }
 
 static ENTRIES: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 static WASM_ENTRIES: Mutex<Vec<(u64, Entry)>> = Mutex::new(Vec::new());
-/// Counts changes to the commands, so listings rebuild only after one.
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Which change to the commands [`entries`] reflects.
 pub fn generation() -> u64 {
     GENERATION.load(Ordering::Acquire)
 }
@@ -38,7 +27,6 @@ pub fn sync(entries: Vec<Entry>) {
     GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
-/// Registers a wasm plugin's slash command for Discord's `/` list.
 pub fn add_wasm(command: &raven_runtime::WasmCommand) -> Result<(), raven_runtime::CommandRefusal> {
     let js = ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
     let mut wasm = WASM_ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -71,7 +59,6 @@ pub fn remove_wasm(id: u64) {
     GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
-/// The plugins' commands, and `/debug` unless a plugin took its name.
 pub fn entries() -> Vec<Entry> {
     let mut entries = ENTRIES
         .lock()

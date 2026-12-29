@@ -1,5 +1,3 @@
-//! Plugin buttons beside the GIF picker's search bar.
-
 use std::{
     ffi::c_void,
     panic::{self, AssertUnwindSafe},
@@ -19,8 +17,6 @@ use crate::{
     },
 };
 
-/// A plugin button, drawn as Discord's own select over `menu` when it has
-/// rows.
 struct Entry {
     button: Button,
     menu: Vec<MenuEntry>,
@@ -33,11 +29,9 @@ type SearchBarFn =
 
 static SEARCH_BAR: OnceLock<SearchBarFn> = OnceLock::new();
 
-/// The search bar's buttons sit this far apart and from the bar.
 const GAP_REMS: f32 = 0.75;
 const ALIGN_CENTER: u8 = 4;
 const POSITION_ABSOLUTE: u8 = 1;
-/// Wide enough for the longest provider name and the chevron.
 const SELECT_REMS: f32 = 10.0;
 
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
@@ -48,19 +42,13 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
             return;
         }
     };
-    // Call-site hooks only rewrite x86 calls, and arm64 keeps the bar hook.
     if let Some(site) = found.header_row.filter(|_| crate::X86_CODE) {
-        // SAFETY: runs from `prepare` before Discord's threads, and `row` takes
-        // `Div::child`'s return slot, parent and child.
         if let Some(orig) = unsafe {
             crate::hook_call::<ChildFn>(image, site, row as *const () as usize, "gif picker row")
         } {
             let _ = ROW_CHILD.set(orig);
             log::info!("gif picker: hooked the header row @ {site:#x}");
         }
-        // Where the render adds the row, `search_bar` names the last children
-        // copy after the bar's builder (a `Vec` on Windows and Linux
-        // 2.0.100825), which the bar detour must not take for a `Div`.
         return;
     }
     hook_bar(image, &found);
@@ -70,8 +58,6 @@ type ChildFn = unsafe extern "C" fn(*mut RawDiv, *mut RawDiv, *mut RawDiv) -> *m
 
 static ROW_CHILD: OnceLock<ChildFn> = OnceLock::new();
 
-/// `Div::child(out, header, row)`, with the buttons added to the end of `row`
-/// first so they follow the search input.
 unsafe extern "C" fn row(out: *mut RawDiv, header: *mut RawDiv, child: *mut RawDiv) -> *mut RawDiv {
     let orig = *ROW_CHILD
         .get()
@@ -85,13 +71,10 @@ unsafe extern "C" fn row(out: *mut RawDiv, header: *mut RawDiv, child: *mut RawD
             });
         }));
     }
-    // SAFETY: the call's own arguments.
     unsafe { orig(out, header, child) }
 }
 
 fn hook_bar(image: &Image<'static>, found: &GifPicker) {
-    // SAFETY: runs from `prepare` before Discord's threads, and `bar` has the
-    // builder's signature with the return slot first.
     if let Some(orig) = unsafe {
         crate::hook_sret::<SearchBarFn>(
             image,
@@ -116,7 +99,6 @@ pub fn buttons_ready() -> bool {
     SEARCH_BAR.get().is_some() || ROW_CHILD.get().is_some()
 }
 
-/// Adds or replaces the button with `button.id` and redraws.
 pub fn set_button(button: Button, menu: Vec<MenuEntry>) {
     let mut buttons = lock(&BUTTONS);
     match buttons
@@ -133,8 +115,6 @@ pub fn set_button(button: Button, menu: Vec<MenuEntry>) {
     accessories::invalidate_discord_windows();
 }
 
-/// Whether the plain button `id` sits in the picker. Rows with a menu are
-/// Discord's select, which keeps the picker open.
 #[cfg(any(x86_desktop, target_os = "macos"))]
 pub fn holds(id: u64) -> bool {
     lock(&BUTTONS)
@@ -142,7 +122,6 @@ pub fn holds(id: u64) -> bool {
         .any(|entry| entry.button.id == id && entry.menu.is_empty())
 }
 
-/// Takes down whatever `id` names, if it is ours.
 pub fn remove(id: u64) {
     let mut buttons = lock(&BUTTONS);
     let before = buttons.len();
@@ -165,7 +144,6 @@ unsafe extern "C" fn bar(
     let orig = *SEARCH_BAR
         .get()
         .expect("the detour only runs once SEARCH_BAR is set");
-    // SAFETY: forwards every register argument the builder may take.
     let out = unsafe { orig(out, a1, a2, a3, a4, a5) };
     if !out.is_null() {
         let _ = panic::catch_unwind(AssertUnwindSafe(|| join(out)));
@@ -173,9 +151,6 @@ unsafe extern "C" fn bar(
     out
 }
 
-/// Floats the plugin buttons over the bar's right end and pads the bar so its
-/// input stops short of them. The render adds the input to the bar after its
-/// builder returns, so a button pushed here as a child would come before it.
 fn join(slot: *mut RawDiv) {
     let cells = cells();
     if cells.is_empty() {
@@ -200,26 +175,16 @@ fn join(slot: *mut RawDiv) {
     });
 }
 
-/// Replaces the div in `slot` with what `edit` makes of it.
 fn with_div(slot: *mut RawDiv, edit: impl FnOnce(RawDiv) -> RawDiv) {
-    // The slot holds only Discord's own `Div`, smaller than `RawDiv` (0x88 of
-    // 0x100 bytes on 2498): moving a whole `RawDiv` overwrites the caller's
-    // locals past it.
     let Some(size) = gpui::layout().map(|layout| layout.div.size) else {
         return;
     };
     let mut div = RawDiv::zeroed();
-    // SAFETY: `slot` holds a `size`-byte div, which `size` fits in `RawDiv`
-    // (checked by `sigs`), moved out here and the edited one moved back.
     unsafe { ptr::copy_nonoverlapping(slot.cast::<u8>(), div.as_mut_ptr(), size) };
     let div = edit(div);
-    // SAFETY: as above, writing only the slot's own `size` bytes.
     unsafe { ptr::copy_nonoverlapping(div.as_ptr(), slot.cast::<u8>(), size) };
 }
 
-/// Each plugin button in a cell spaced from what it follows, with the cell's
-/// width in rems: Discord's own select over its rows, or a button like the
-/// chat bar's.
 fn cells() -> Vec<(RawDiv, f32)> {
     let buttons = lock(&BUTTONS);
     let built: Vec<(RawDiv, f32)> = buttons
@@ -266,8 +231,6 @@ fn cells() -> Vec<(RawDiv, f32)> {
 
 static SELECT_VTBL: RcFnVtbl = RcFnVtbl::for_u64(select_changed as *const c_void);
 
-/// A native `Select`'s `on_change(&self, &value, window, app)`, its value the
-/// picked row's index and its action id the button's.
 unsafe fn select_changed(
     self_ptr: *const u64,
     value: *const gpui::SharedString,
@@ -278,8 +241,6 @@ unsafe fn select_changed(
         return;
     }
     let _ = panic::catch_unwind(|| {
-        // SAFETY: `self_ptr` points to `RcInner.action_id`, and `value` is the
-        // `SharedString` Discord lends for this call.
         let (id, value) = unsafe { (*self_ptr, gpui::shared_str(value)) };
         let Some(row) = value.and_then(|at| at.parse::<usize>().ok()) else {
             return;
@@ -291,12 +252,10 @@ unsafe fn select_changed(
         let Some(tag) = entry.menu.get(row).map(|picked| picked.tag) else {
             return;
         };
-        // Drawn at once, before the plugin answers with its own update.
         for (at, option) in entry.menu.iter_mut().enumerate() {
             option.on = at == row;
         }
         drop(buttons);
-        // The plugin runs off Discord's UI thread.
         let _ = std::thread::Builder::new()
             .name("raven-gif-menu".into())
             .spawn(move || raven_runtime::wasm::imports::menu_toggled(id, tag, true));

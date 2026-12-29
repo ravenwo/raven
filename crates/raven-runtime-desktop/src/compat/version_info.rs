@@ -1,17 +1,5 @@
-//! A Windows executable's version from its `VS_VERSIONINFO` resource, shared
-//! by the launcher and `crates/raven-runtime-desktop` (which includes this file).
-//!
-//! The `FileVersion` string wins over `VS_FIXEDFILEINFO`, whose four parts are
-//! 16 bits each: Discord 2.0.100825 reads 2.0.35289.0 there, like macOS's
-//! `CFBundleVersion` and Linux's install marker never do. The fixed version
-//! is the fallback when neither string parses. The block is untrusted, so a
-//! malformed one reads as `None`, never a panic.
-
-/// The magic `VS_FIXEDFILEINFO` starts with.
 const FIXED_SIGNATURE: u32 = 0xFEEF_04BD;
 
-/// `exe`'s version, from the block `GetFileVersionInfoW` copies out of its
-/// version resource.
 #[cfg(windows)]
 pub fn of(exe: &std::path::Path) -> Option<Vec<u32>> {
     use std::{ffi::c_void, os::windows::ffi::OsStrExt as _, ptr};
@@ -27,21 +15,17 @@ pub fn of(exe: &std::path::Path) -> Option<Vec<u32>> {
         .encode_wide()
         .chain([0])
         .collect::<Vec<u16>>();
-    // SAFETY: `name` is a NUL-terminated path, and a null handle is allowed.
     let size = unsafe { GetFileVersionInfoSizeW(name.as_ptr(), ptr::null_mut()) };
     if size == 0 {
         return None;
     }
     let mut data = vec![0u8; usize::try_from(size).ok()?];
-    // SAFETY: `data` holds the `size` bytes the call may write.
     if unsafe { GetFileVersionInfoW(name.as_ptr(), 0, size, data.as_mut_ptr().cast()) } == 0 {
         return None;
     }
     parse(&data)
 }
 
-/// The version a `VS_VERSIONINFO` block names: its `FileVersion` string,
-/// else its `ProductVersion` string, else the fixed file version.
 pub fn parse(block: &[u8]) -> Option<Vec<u32>> {
     let root = Node::read(block)?;
     if !root.is("VS_VERSION_INFO") {
@@ -63,8 +47,6 @@ pub fn parse(block: &[u8]) -> Option<Vec<u32>> {
         .or_else(|| fixed(root.value))
 }
 
-/// Joins a version's parts with dots, as the pins in `web/discord.json` are
-/// written.
 pub fn display(version: &[u32]) -> String {
     version
         .iter()
@@ -73,9 +55,6 @@ pub fn display(version: &[u32]) -> String {
         .join(".")
 }
 
-/// The leading dotted number of a version string, so `10.0.22621.1
-/// (WinBuild.160101.0800)` reads 10.0.22621.1. `None` when it has a part that
-/// is not a plain number.
 fn dotted(text: &str) -> Option<Vec<u32>> {
     text.split_whitespace()
         .next()?
@@ -89,8 +68,6 @@ fn dotted(text: &str) -> Option<Vec<u32>> {
         .collect()
 }
 
-/// `VS_FIXEDFILEINFO`'s file version: signature, struct version, then the
-/// high and low words.
 fn fixed(value: &[u8]) -> Option<Vec<u32>> {
     if dword(value, 0)? != FIXED_SIGNATURE {
         return None;
@@ -99,15 +76,9 @@ fn fixed(value: &[u8]) -> Option<Vec<u32>> {
     Some(vec![high >> 16, high & 0xFFFF, low >> 16, low & 0xFFFF])
 }
 
-/// One `VS_VERSIONINFO`, `StringFileInfo`, `StringTable` or `String` node:
-/// its length, value length and type words, a NUL-terminated UTF-16 key, then
-/// the value and the children, each 32-bit aligned from the node's start.
 struct Node<'a> {
-    /// The whole node, as long as its length word says.
     bytes: &'a [u8],
-    /// The key's UTF-16LE bytes, without the NUL.
     key: &'a [u8],
-    /// Where the value starts.
     value_at: usize,
     value: &'a [u8],
     children: &'a [u8],
@@ -121,8 +92,6 @@ impl<'a> Node<'a> {
         let bytes = bytes.get(..len)?;
         let key_end = (6..len).step_by(2).find(|&at| word(bytes, at) == Some(0))?;
         let value_at = align(key_end + 2).min(len);
-        // A text value's length counts UTF-16 units, though some writers count
-        // bytes, so it is clamped to the node.
         let value_bytes = if text { value_len * 2 } else { value_len };
         let value_end = value_at.saturating_add(value_bytes).min(len);
         Some(Self {
@@ -145,8 +114,6 @@ impl<'a> Node<'a> {
                 .all(|(unit, byte)| unit[1] == 0 && unit[0].eq_ignore_ascii_case(&byte))
     }
 
-    /// A `String` node's text, up to its NUL or the node's end. Its value
-    /// length is not trusted to find the end.
     fn text(&self) -> String {
         let units = self.bytes[self.value_at..]
             .as_chunks::<2>()
@@ -159,8 +126,6 @@ impl<'a> Node<'a> {
     }
 }
 
-/// The nodes packed in `bytes`, each starting 32-bit aligned. Stops at the
-/// first one that does not read.
 fn children(mut bytes: &[u8]) -> impl Iterator<Item = Node<'_>> {
     std::iter::from_fn(move || {
         let node = Node::read(bytes)?;
@@ -187,10 +152,7 @@ fn dword(bytes: &[u8], at: usize) -> Option<u32> {
 mod tests {
     use super::*;
 
-    /// `DiscordDevelopment.exe` 2.0.100825's version resource, whose fixed
-    /// version wraps to 2.0.35289.0.
     const DEV_100825: &[u8] = include_bytes!("../testdata/version-2.0.100825.bin");
-    /// `Discord.exe` 0.1.0.2498's, the same both ways.
     const BUILD_2498: &[u8] = include_bytes!("../testdata/version-0.1.0.2498.bin");
 
     fn utf16(text: &str) -> Vec<u8> {
@@ -232,7 +194,6 @@ mod tests {
         )
     }
 
-    /// A block with `strings` in one table and a fixed version of `fixed`.
     fn block(fixed: [u16; 4], strings: &[Vec<u8>]) -> Vec<u8> {
         let [a, b, c, d] = fixed.map(u32::from);
         let value = [FIXED_SIGNATURE, 0x0001_0000, a << 16 | b, c << 16 | d]
@@ -287,7 +248,6 @@ mod tests {
             bad[cut] ^= 0xFF;
             let _ = parse(&bad);
         }
-        // A zero-length child ends the walk instead of looping on it.
         let mut stuck = block([1, 0, 0, 0], &[]);
         stuck.extend([0; 8]);
         let len = u16::try_from(stuck.len()).unwrap();

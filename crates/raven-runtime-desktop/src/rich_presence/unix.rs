@@ -16,7 +16,6 @@ const WRITE_WAIT: Duration = Duration::from_secs(5);
 pub struct Pipe(UnixStream);
 
 impl Pipe {
-    /// The first `discord-ipc-N` socket this process serves, if any.
     pub fn ours() -> Option<Self> {
         Self::among(&folders())
     }
@@ -54,7 +53,6 @@ impl Pipe {
         let mut at = 0;
         while at < bytes.len() {
             let rest = &bytes[at..];
-            // SAFETY: the fd is open and `rest` is valid for the call.
             let sent =
                 unsafe { libc::send(self.0.as_raw_fd(), rest.as_ptr().cast(), rest.len(), FLAGS) };
             match usize::try_from(sent) {
@@ -89,7 +87,6 @@ impl Pipe {
 
     pub fn waiting(&self) -> bool {
         let mut byte = 0_u8;
-        // SAFETY: the fd is open and `byte` is valid for one byte.
         let seen = unsafe {
             libc::recv(
                 self.0.as_raw_fd(),
@@ -119,7 +116,6 @@ fn folders() -> Vec<PathBuf> {
 
 fn option<T>(stream: &UnixStream, level: c_int, name: c_int, mut value: T) -> Option<T> {
     let mut size = libc::socklen_t::try_from(size_of::<T>()).ok()?;
-    // SAFETY: the fd is open and the option buffer has `size` writable bytes.
     let done = unsafe {
         libc::getsockopt(
             stream.as_raw_fd(),
@@ -153,7 +149,6 @@ fn keep_signals_quiet(stream: &UnixStream) -> bool {
     let Ok(size) = libc::socklen_t::try_from(size_of::<c_int>()) else {
         return false;
     };
-    // SAFETY: the fd is open and `on` is one readable integer.
     let done = unsafe {
         libc::setsockopt(
             stream.as_raw_fd(),

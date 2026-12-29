@@ -1,5 +1,3 @@
-//! Messages shown only on this device, fed to Phoenix's own message handlers.
-
 use std::{
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -12,8 +10,6 @@ use crate::gateway;
 
 const DISCORD_EPOCH_MS: u64 = 1_420_070_400_000;
 const EPHEMERAL: u32 = 1 << 6;
-/// Fills the snowflake's low 22 bits, so messages added in one millisecond
-/// get distinct ids.
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Serialize)]
@@ -57,16 +53,12 @@ struct Deleted<'a> {
     channel_id: &'a str,
 }
 
-/// Who a local message shows as, and where.
 pub struct Options<'a> {
     pub author: &'a str,
     pub guild_id: Option<&'a str>,
-    /// A JSON array of embed objects.
     pub embeds: &'a RawValue,
 }
 
-/// Shows `content` in `channel_id` as an ephemeral message from `author` and
-/// returns its id. Nothing is sent to Discord.
 #[must_use]
 pub fn add(channel_id: &str, content: &str, options: &Options<'_>) -> Option<String> {
     let event = gateway::event("MESSAGE_CREATE")?;
@@ -110,7 +102,6 @@ pub fn add(channel_id: &str, content: &str, options: &Options<'_>) -> Option<Str
     Some(id)
 }
 
-/// Feeds `message`, a JSON message object, to Phoenix as an edit.
 #[must_use]
 pub fn update(message: String) -> bool {
     let Some(event) = gateway::event("MESSAGE_UPDATE") else {
@@ -130,11 +121,9 @@ pub fn delete(channel_id: &str, id: &str) -> bool {
     true
 }
 
-/// `2026-11-22T12:30:00.000Z` for a Unix time.
 fn iso8601(secs: u64, millis: u32) -> String {
     let days = secs / 86_400;
     let rest = secs % 86_400;
-    // Howard Hinnant's civil_from_days, for days since 1970-01-01.
     let shifted = days + 719_468;
     let era = shifted / 146_097;
     let day_of_era = shifted % 146_097;

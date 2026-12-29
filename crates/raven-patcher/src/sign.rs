@@ -1,6 +1,3 @@
-//! APK Signature Schemes v2 and v3 with Raven's key (see `keys/README.md`), so
-//! a patched build installs and updates in place on Android 7+.
-
 use std::{
    borrow::Cow,
    mem,
@@ -48,8 +45,6 @@ const CERTIFICATE: &[u8] = include_bytes!("../keys/raven.der");
 
 const V2_BLOCK: u32 = 0x7109_871A;
 const V3_BLOCK: u32 = 0xF053_68C0;
-/// v2's stripping protection, so Android 9+ rejects the APK if the v3 block is
-/// removed.
 const STRIPPING_PROTECTION: u32 = 0xBEEF_F00D;
 const V3_SCHEME: u32 = 3;
 const ROTATION_MIN_SDK: u32 = 28;
@@ -57,7 +52,6 @@ const MAX_SDK: u32 = 0x7FFF_FFFF;
 const CHUNK: usize = 1 << 20;
 const MAGIC: &[u8] = b"APK Sig Block 42";
 
-/// apksigner's choice, SHA-512 for RSA keys over 3072 bits.
 #[derive(Clone, Copy)]
 enum Hash {
    Sha256,
@@ -86,7 +80,6 @@ impl Hash {
       }
    }
 
-   /// The digest of one chunk, given as the slices of the parts it spans.
    fn chunk(self, slices: &[&[u8]]) -> Result<Vec<u8>, Error> {
       let size = le32(slices.iter().map(|slice| slice.len()).sum())?;
       let parts = [&[0xA5][..], &size]
@@ -177,8 +170,6 @@ impl SigningKey {
    }
 }
 
-/// Incremental APK v2/v3 signer: hashes entries in 1 MiB chunks as they stream
-/// out, keeping at most one chunk buffered instead of the whole archive.
 pub struct Signer {
    signing: SigningKey,
    digests: Vec<Vec<u8>>,
@@ -238,9 +229,6 @@ impl Signer {
       Ok(())
    }
 
-   /// Finishes hashing the entries, central directory and pre-block end record,
-   /// updates `end`'s central directory offset past the signing block, and
-   /// returns the signing block.
    pub fn finish(
       mut self,
       entries_len: usize,
@@ -261,8 +249,6 @@ impl Signer {
    }
 }
 
-/// Whether `apk`'s signing block carries phoenix's certificate, as every APK
-/// this crate signs does and an APK signed with another key does not.
 pub fn by_phoenix(apk: &[u8]) -> Result<bool, Error> {
    let start = directory(apk)?.range.start;
    let bytes = Bytes(apk);
@@ -278,8 +264,6 @@ pub fn by_phoenix(apk: &[u8]) -> Result<bool, Error> {
    Ok(memmem::find(bytes.slice(block..start)?, CERTIFICATE).is_some())
 }
 
-/// Signs `archive`: the signing block goes in front of the central directory
-/// and the end record points past it.
 pub fn sign(archive: &mut Archive<'_>) -> Result<(), Error> {
    let signing = SigningKey::load()?;
 
@@ -299,8 +283,6 @@ pub fn sign(archive: &mut Archive<'_>) -> Result<(), Error> {
    Ok(())
 }
 
-/// Splits one section into 1 MiB chunks, each the slices of the parts it
-/// spans. A chunk may span parts but never another section.
 fn split_section<'p>(parts: &'p [Cow<'_, [u8]>], out: &mut Vec<Vec<&'p [u8]>>) {
    let mut chunk = Vec::new();
    let mut filled = 0;
@@ -322,8 +304,6 @@ fn split_section<'p>(parts: &'p [Cow<'_, [u8]>], out: &mut Vec<Vec<&'p [u8]>>) {
    }
 }
 
-/// The digests of `chunks` in order. Chunks are hashed independently, so on
-/// native targets threads take them one at a time from a shared index.
 fn digest_chunks(hash: Hash, chunks: &[Vec<&[u8]>]) -> Result<Vec<Vec<u8>>, Error> {
    let threads = if cfg!(target_arch = "wasm32") {
       1
@@ -342,8 +322,6 @@ fn digest_chunks(hash: Hash, chunks: &[Vec<&[u8]>]) -> Result<Vec<Vec<u8>>, Erro
       }
    };
    let mut done = thread::scope(|scope| {
-      // A thread the OS refuses leaves its share to the others, this one
-      // included.
       let workers = (1..threads.min(chunks.len()))
          .filter_map(|_| thread::Builder::new().spawn_scoped(scope, work).ok())
          .collect::<Vec<_>>();
@@ -361,7 +339,6 @@ fn digest_chunks(hash: Hash, chunks: &[Vec<&[u8]>]) -> Result<Vec<Vec<u8>>, Erro
    Ok(done.into_iter().map(|(_, digest)| digest).collect())
 }
 
-/// `bytes` behind its u32 length.
 fn prefixed(bytes: &[u8]) -> Result<Vec<u8>, Error> {
    Ok([&le32(bytes.len())?[..], bytes].concat())
 }

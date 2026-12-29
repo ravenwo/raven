@@ -1,5 +1,3 @@
-//! Native in-app notification banners over the root view.
-
 use std::{
    sync::atomic::{
       AtomicU32,
@@ -44,18 +42,14 @@ use crate::{
    },
 };
 
-/// What happens when the user taps an in-app notification banner.
 pub enum BannerAction {
    None,
    ApplyUpdate,
-   /// Opens the site, where iOS users patch a new IPA.
    OpenSite,
-   /// Opens Settings on the Discord update page.
    OpenDiscordUpdate,
    JsCallback,
 }
 
-/// Specification for a native Discord in-app notification banner.
 pub struct BannerSpec {
    pub id:          u32,
    pub title:       String,
@@ -66,8 +60,6 @@ pub struct BannerSpec {
    pub action:      BannerAction,
 }
 
-/// Shows a native Discord in-app notification banner at the top of the screen.
-/// Returns the banner id so it can be dismissed early with [`dismiss_banner`].
 pub fn show_banner(
    title: String,
    body: Option<String>,
@@ -91,13 +83,10 @@ pub fn show_banner(
    id
 }
 
-/// Dismisses an in-app notification banner early if it is still visible.
 pub fn dismiss_banner(id: u32) {
    queue(Job::DismissBanner(id));
 }
 
-/// Delay after the first `Op::Root` before showing cold-start banners so they
-/// appear over the live screen rather than behind the splash animation.
 const BANNER_STARTUP_DELAY: Duration = Duration::from_millis(1500);
 
 #[derive(Default)]
@@ -116,7 +105,6 @@ enum Startup {
 }
 
 impl Startup {
-   /// How long banners still wait, `None` before the root view exists.
    fn remaining(&mut self) -> Option<Duration> {
       match *self {
          Self::NoRoot => None,
@@ -182,13 +170,11 @@ impl Patches {
       out
    }
 
-   /// Attaches a native Phoenix `banner` overlay to the root view.
    fn open_banner(&mut self, spec: BannerSpec) -> Vec<Op> {
       let Some(root) = self.mirror.root() else {
          self.banner_queue.pending.push(spec);
          return Vec::new();
       };
-      // Replace any currently visible banner so notifications don't pile up.
       let mut out = Vec::new();
       let existing = self
          .slots
@@ -475,7 +461,6 @@ fn banner_dismiss(id: u32) -> Draft {
    }
 }
 
-/// Whether a banner shows or waits to, since a new one replaces it.
 pub fn busy() -> bool {
    let patches = patches();
    !patches.banner_actions.is_empty() || !patches.banner_queue.pending.is_empty()

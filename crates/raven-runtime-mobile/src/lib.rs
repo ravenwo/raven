@@ -1,7 +1,3 @@
-//! phoenix on Phoenix's mobile clients: the UI-op bridge, the settings pages
-//! and the UI patches. Android adds JNI for HTTP, SQL and the installer, iOS
-//! uses Foundation and a bundled SQLite.
-
 #![cfg(any(target_os = "android", target_os = "ios"))]
 
 mod bridge;
@@ -98,7 +94,6 @@ use crate::patches::banners::{
 
 struct Mobile;
 
-/// Starts phoenix inside Phoenix's mobile client.
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
    let image = raven_runtime::target()?;
    #[cfg(target_os = "android")]
@@ -107,7 +102,6 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
    raven_runtime::start_hooked(&Mobile, image, registry, home, bundled)
 }
 
-/// Raven's green, for update banners.
 pub(crate) const ACCENT: i64 = 0xFF23_A55A;
 
 impl Platform for Mobile {
@@ -177,7 +171,6 @@ impl Platform for Mobile {
 
    #[cfg(target_os = "android")]
    fn before_plugins(&self, home: &Path) {
-      // Still inside the loader's constructor, before the guest renders.
       if let Some(state) = raven_runtime::state() {
          themes::start(&state.image, home);
       }
@@ -193,7 +186,6 @@ impl Platform for Mobile {
    }
 
    fn started(&self, _first_run: bool, _plugins: &[String]) {
-      // The shell is a saved setting here, so it comes back on at launch.
       raven_runtime::remote::ensure_started();
       #[cfg(target_os = "android")]
       if let Some(state) = raven_runtime::state() {
@@ -223,7 +215,6 @@ impl Platform for Mobile {
    }
 
    fn logged(&self, target: &str) {
-      // A warning from refreshing the page would refresh it again, forever.
       if !target.starts_with(concat!(module_path!(), "::settings")) {
          settings::log_changed();
       }
@@ -387,8 +378,6 @@ impl Platform for Mobile {
    fn notify(&self, notice: Notice<'_>) {
       match notice {
          Notice::UpdateAvailable(update) => {
-            // The IPA is signed, so iOS takes a new loader only from a
-            // reinstall, and applying one in-app can only say so.
             let action = if cfg!(target_os = "ios") && update.loader.is_some() {
                BannerAction::OpenSite
             } else {

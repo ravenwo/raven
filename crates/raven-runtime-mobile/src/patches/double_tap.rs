@@ -1,6 +1,3 @@
-//! Double taps on message rows for wasm plugins. The gesture a plugin picks
-//! runs as its row in the long-press sheet, which opens hidden.
-
 use std::{
    sync::{
       Mutex,
@@ -39,11 +36,9 @@ use crate::patches::{
    },
 };
 
-/// The event hook and node watcher id, past any the JS side hands out.
 pub const ID: u64 = u64::MAX;
 const OWNER: &str = "wasm";
 const SHEET: &str = "message.actions.root";
-/// How long the hidden sheet waits for its row to be pressed.
 const WINDOW: Duration = Duration::from_secs(2);
 
 static ON: AtomicBool = AtomicBool::new(false);
@@ -75,8 +70,6 @@ pub fn set(on: bool) {
    nodes::add_node_watcher(ID, OWNER.to_owned(), NodeMatch::Exact(SHEET.to_owned()));
 }
 
-/// Whether a wasm plugin took a double tap on row list `node`, opening the
-/// row's sheet hidden for [`sheet_opened`] to press.
 pub fn tapped(node: i32, event: Key, payload: &Value, message: &str) -> bool {
    if !ON.load(Ordering::Acquire) || event != prop!("rowDoubleTap").key() {
       return false;
@@ -101,8 +94,6 @@ pub fn tapped(node: i32, event: Key, payload: &Value, message: &str) -> bool {
    events::dispatch_event(node, prop!("rowLongPress").key(), payload)
 }
 
-/// Presses the pending gesture's row in the sheet that just opened, or
-/// dismisses the sheet when it has no such row.
 pub fn sheet_opened(info: &NodeInfo) {
    let pending = PENDING.lock().unwrap_or_else(PoisonError::into_inner).take();
    let Some((gesture, _)) = pending.filter(|(_, at)| at.elapsed() < WINDOW) else {

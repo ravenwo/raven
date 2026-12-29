@@ -1,6 +1,3 @@
-//! The profile popout's role list, which the `expand-profile-roles` tweak
-//! draws whole.
-
 use std::collections::HashMap;
 
 use iced_x86::Mnemonic;
@@ -12,13 +9,9 @@ use crate::{
     locate::{CodePatch, arm64_b, one_decoded},
 };
 
-/// The most steps between a value and its use here. The button's branch is 3
-/// steps before the second read on Windows, 1 on Linux x86-64 and 4 on macOS,
-/// and Linux arm64 moves the offset 4 steps before its read.
 const NEAR: usize = 6;
 const SPLIT_TOGGLE: usize = 0x800;
 
-/// The patches that draw every role and leave out the toggle under them.
 pub fn expand_roles(ix: &Index<'_>) -> Found<Vec<CodePatch>> {
     let func = ix.literal(b"Collapse Roles").one("profile roles")?;
     if matches!(ix.isa, Isa::X86_64 { .. }) && func.size() < SPLIT_TOGGLE {
@@ -155,14 +148,7 @@ fn nop_cmov(ix: &Index<'_>, cmov: &Step) -> Found<CodePatch> {
     }
 }
 
-/// Up to 2.0.100825 the builder reads the popout's expanded byte twice. The
-/// first read flips it into a collapsed flag, which the first patch holds at
-/// the byte itself, 0 while no toggle can set it. The second read sits past a
-/// branch that skips the "View All Roles" button when every role fits, which
-/// the second patch always takes.
 fn inline_toggle(ix: &Index<'_>, func: &Func<'_>) -> Found<[CodePatch; 2]> {
-    // macOS 2.0.100825 saves registers and probes the stack through outlined
-    // stubs, which a plain call would clobber the first argument across.
     let steps = func.flat_steps();
     let bases = arg_bases(ix, &steps);
     let reads = steps
@@ -179,14 +165,11 @@ fn inline_toggle(ix: &Index<'_>, func: &Func<'_>) -> Found<[CodePatch; 2]> {
         .collect::<Vec<_>>();
     twice.sort_unstable();
     twice.dedup();
-    // Windows since 2.0.3 reads other popout bytes twice too, so the
-    // expanded byte is the one both patches decode at.
     one_decoded("profile roles expanded byte", twice, |expanded| {
         patches(ix, &steps, &reads, expanded)
     })
 }
 
-/// Both patches for the byte at `expanded`, read at the two `reads`.
 fn patches(
     ix: &Index<'_>,
     steps: &[Step],
@@ -209,9 +192,6 @@ fn patches(
     Ok([collapsed_off(ix, steps, first)?, always_skip(ix, guard)?])
 }
 
-/// The offset of the byte `step` reads off a non-stack base, `base` past the
-/// first argument where that is known, or on arm64 the offset the step before
-/// moved into the index register.
 fn byte_read(
     ix: &Index<'_>,
     steps: &[Step],
@@ -247,9 +227,6 @@ fn byte_read(
     }
 }
 
-/// Patches the `xor r8, 1` after the first read at `read` to `xor r8, 0`, the
-/// `mov w, #1` that arm64's `bic` after it takes to `mov w, #0`, or arm64's
-/// `eor w, w, #1` to `mov w, w`.
 fn collapsed_off(ix: &Index<'_>, steps: &[Step], read: usize) -> Found<CodePatch> {
     let mut after = read + 1..steps.len().min(read + 1 + NEAR);
     let at = if ix.isa == Isa::Aarch64 {
@@ -301,7 +278,6 @@ fn collapsed_off(ix: &Index<'_>, steps: &[Step], read: usize) -> Found<CodePatch
     }
 }
 
-/// `(rd, rn)` of an arm64 `eor wd, wn, #1`.
 const fn flips_one(native: Native) -> Option<(Reg, Reg)> {
     match native {
         Native::Arm64(Insn::Other(word)) if word & 0xFFFF_FC00 == 0x5200_0000 => {
@@ -311,9 +287,6 @@ const fn flips_one(native: Native) -> Option<(Reg, Reg)> {
     }
 }
 
-/// What [`arg_bases`] knows before a step: each register as an offset past
-/// the builder's first argument or as an immediate, and the frame slots
-/// holding such offsets.
 #[derive(Clone, Default)]
 struct Known {
     offsets: [Option<isize>; 32],
@@ -322,7 +295,6 @@ struct Known {
 }
 
 impl Known {
-    /// Keeps what `other`, reaching the same step on another path, agrees on.
     fn meet(&mut self, other: &Self) {
         for (mine, theirs) in self.offsets.iter_mut().zip(other.offsets) {
             *mine = mine.filter(|&at| Some(at) == theirs);
@@ -341,11 +313,6 @@ impl Known {
     }
 }
 
-/// Each step's base register as an offset past the builder's first argument,
-/// where known. arm64 adds a large offset to it in a register, spills the sum
-/// to the frame and reloads it before each read, and steps through it with
-/// pre-indexed loads. Code after a return starts from what its branches knew,
-/// since an early return restores the frame base.
 fn arg_bases(ix: &Index<'_>, steps: &[Step]) -> Vec<Option<isize>> {
     let mut known = Known::default();
     if let Some(arg) = ix.isa.arg(0) {
@@ -432,15 +399,12 @@ fn arg_bases(ix: &Index<'_>, steps: &[Step]) -> Vec<Option<isize>> {
     bases
 }
 
-/// The last of the [`NEAR`] steps before `at` that writes `reg`.
 fn last_write(steps: &[Step], at: usize, reg: u8) -> Option<&Step> {
     steps[at.saturating_sub(NEAR)..at]
         .iter()
         .rfind(|step| step.writes & 1 << reg != 0)
 }
 
-/// Turns the `je` or `b.eq` that skips the button when every role fits into a
-/// jump.
 fn always_skip(ix: &Index<'_>, guard: &Step) -> Found<CodePatch> {
     let site = guard.at;
     if let Native::Arm64(insn) = guard.native {
@@ -451,8 +415,6 @@ fn always_skip(ix: &Index<'_>, guard: &Step) -> Found<CodePatch> {
             _ => Err(format!("the roles button branch at {site:#x} is no b.eq")),
         };
     }
-    // A `je rel32` patch writes two bytes, so they must share an aligned word
-    // for a thread to run the old or the new jump whole.
     match ix.image.read(site, 2) {
         Some([0x74, _]) => CodePatch::at(ix, site, &[0xEB]),
         Some([0x0F, 0x84]) if site % 8 != 7 => CodePatch::at(ix, site, &[0x90, 0xE9]),
@@ -462,12 +424,6 @@ fn always_skip(ix: &Index<'_>, guard: &Step) -> Found<CodePatch> {
     }
 }
 
-/// 2.0.101056 and later build the toggle in its own helper, the function
-/// loading "Collapse Roles", two calls below the role section. The section's
-/// caller hands the expanded byte to a small helper that flips it into the
-/// collapsed flag and selects how many roles show, then selects it as the
-/// toggle's state, or 2 for no toggle once every role fits. The patches hold
-/// the flag at the byte, select every role, and always select 2.
 fn split_toggle(ix: &Index<'_>, label: &Func<'_>) -> Found<Vec<CodePatch>> {
     let list = label.callers().one("profile roles list")?;
     let section = list.callers().one("profile roles section")?;
@@ -496,13 +452,8 @@ fn split_toggle(ix: &Index<'_>, label: &Func<'_>) -> Found<Vec<CodePatch>> {
     Ok(vec![flag, every, toggle?])
 }
 
-/// The most bytes the role count helper takes.
 const HELPER: usize = 0x200;
 
-/// The helper's flip of the expanded byte into the collapsed flag, held at
-/// the byte as [`collapsed_off`] does, and its select of how many roles show,
-/// turned into one that always takes every role, the last select since
-/// arm64 selects the flag first. `None` when `func` is no such helper.
 fn shown_roles(ix: &Index<'_>, func: &Func<'_>) -> Option<Found<[CodePatch; 2]>> {
     if func.size() > HELPER {
         return None;
@@ -518,7 +469,6 @@ fn shown_roles(ix: &Index<'_>, func: &Func<'_>) -> Option<Found<[CodePatch; 2]>>
     )
 }
 
-/// Whether `step` is an x86 `xor` with 1 or an arm64 `eor` with 1.
 fn flips(ix: &Index<'_>, step: &Step) -> bool {
     match step.native {
         Native::X86(Mnemonic::Xor) => {
@@ -528,12 +478,8 @@ fn flips(ix: &Index<'_>, step: &Step) -> bool {
     }
 }
 
-/// How many steps before the toggle state select set the 2. Windows arm64
-/// sets it 8 before.
 const TWO_REACH: usize = 12;
 
-/// The select in `steps` after the role count helper's call that picks the
-/// toggle's state or 2, turned into one that always takes the 2.
 fn no_toggle(ix: &Index<'_>, steps: &[Step]) -> Found<CodePatch> {
     let twos = |at: usize| {
         steps[at.saturating_sub(TWO_REACH)..at]
@@ -564,8 +510,6 @@ fn no_toggle(ix: &Index<'_>, steps: &[Step]) -> Found<CodePatch> {
     always_select(ix, steps, at, false)
 }
 
-/// The destination and the register a select takes when its condition holds:
-/// an x86 `cmovne`, or an arm64 `csel` and its first source.
 fn conditional_select(ix: &Index<'_>, step: &Step) -> Option<(Reg, Reg)> {
     match step.native {
         Native::X86(Mnemonic::Cmovne) => {
@@ -581,9 +525,6 @@ fn conditional_select(ix: &Index<'_>, step: &Step) -> Option<(Reg, Reg)> {
     }
 }
 
-/// Patches the select at `at` to always take its first source (arm64, by
-/// condition AL), or on x86 to always move (`cmovae`) or never (`cmovo`) when
-/// `moves` says so, both of which hold after the `test` that sets its flags.
 fn always_select(ix: &Index<'_>, steps: &[Step], at: usize, moves: bool) -> Found<CodePatch> {
     let select = &steps[at];
     if ix.isa == Isa::Aarch64 {

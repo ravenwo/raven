@@ -1,5 +1,3 @@
-//! Targeted invalidation of desktop GPUI entities.
-
 use std::{
     collections::HashSet,
     ffi::c_void,
@@ -31,7 +29,6 @@ pub enum Target {
     Overlays,
 }
 
-/// Work for [`with_app`], handed the live `&mut App`.
 pub type Task = Box<dyn FnOnce(*mut c_void) + Send>;
 
 #[derive(Default)]
@@ -135,8 +132,6 @@ pub fn install(image: &raven_hook::image::Image<'static>, ix: &crate::located::L
             return;
         }
     };
-    // SAFETY: the locators check the native argument setup for the notification,
-    // App update routines, and the last-strong-reference drop.
     let layout = unsafe {
         Layout {
             view,
@@ -156,7 +151,6 @@ pub fn available() -> bool {
     LAYOUT.get().is_some()
 }
 
-/// The composer render's Window argument index, its Context the next.
 pub fn composer_window() -> Option<usize> {
     LAYOUT.get().map(|layout| layout.view.composer_window)
 }
@@ -168,15 +162,11 @@ fn queue() -> MutexGuard<'static, Queue> {
         .unwrap_or_else(PoisonError::into_inner)
 }
 
-/// # Safety
-///
-/// Called on GPUI's UI thread with a live Window, or null.
 pub unsafe fn read_current_view(window: *mut c_void) -> Option<EntityId> {
     let view = &LAYOUT.get()?.view;
     if window.is_null() {
         return None;
     }
-    // SAFETY: the locator checked both Vec fields on this live, UI-owned Window.
     let (ptr, len) = unsafe {
         (
             window
@@ -193,27 +183,20 @@ pub unsafe fn read_current_view(window: *mut c_void) -> Option<EntityId> {
         return None;
     }
     let last = len.checked_sub(1)?;
-    // SAFETY: last is within the initialized render stack on this UI thread.
     Some(unsafe { ptr.add(last).read() })
 }
 
 struct App {
-    // One Weak count keeps the allocation header live after App teardown.
     cell: usize,
     thread: std::thread::ThreadId,
 }
 
-/// # Safety
-///
-/// Called with a live App inside GPUI's UI-thread render, or null.
 pub unsafe fn observe_app(app: *mut c_void) {
     let Some(layout) = LAYOUT.get() else { return };
     if APP.get().is_some() || app.is_null() {
         return;
     }
     let fields = &layout.app;
-    // SAFETY: App::this is a Weak on this live App. Check its empty sentinel
-    // and its provenance against the inline App in the Rc allocation.
     let cell = unsafe { app.cast::<*mut usize>().byte_add(fields.app_this).read() };
     if cell.is_null()
         || cell.addr() == usize::MAX
@@ -221,8 +204,6 @@ pub unsafe fn observe_app(app: *mut c_void) {
     {
         return;
     }
-    // SAFETY: App::this keeps the header live, and all Rc owners are UI-thread
-    // local. The live App passed in belongs to this exact allocation.
     let weak = unsafe {
         if cell.read() == 0 {
             return;
@@ -241,7 +222,6 @@ pub unsafe fn observe_app(app: *mut c_void) {
         })
         .is_err()
     {
-        // SAFETY: the active render still owns the App while we release this count.
         unsafe { weak.write(weak.read() - 1) };
     } else {
         #[cfg(not(target_os = "linux"))]
@@ -284,19 +264,12 @@ pub fn invalidate_or_fallback(targets: &[Target]) {
     }
 }
 
-/// # Safety
-///
-/// Called on GPUI's UI thread with the live Window of the current render, or null.
 pub unsafe fn capture(target: Target, window: *mut c_void) {
-    // SAFETY: the caller supplies the active Window on its UI thread.
     if let Some(entity) = unsafe { read_current_view(window) } {
         register(target, entity);
     }
 }
 
-/// Runs `task` with the live `&mut App` on GPUI's UI thread, inside an
-/// update the way a listener runs. False, with `task` dropped unrun, before
-/// Discord has drawn a chat bar or where this build has no transport.
 pub fn with_app(task: Task) -> bool {
     let (Some(_), Some(wake)) = (APP.get(), WAKE.get()) else {
         return false;
@@ -333,9 +306,6 @@ impl AppGuard {
     const fn acquire(layout: &'static Layout, app: &App) -> Borrow {
         let cell = ptr::with_exposed_provenance_mut::<usize>(app.cell);
         let fields = &layout.app;
-        // SAFETY: drain runs on GPUI's UI thread. Our Weak count keeps the
-        // allocation header live. Read App fields only with a live strong count
-        // and take the exclusive borrow before calling any host function.
         unsafe {
             let strong = cell;
             let count = strong.read();
@@ -359,8 +329,6 @@ impl AppGuard {
     fn notify(&self, mut entities: HashSet<EntityId>) -> (HashSet<EntityId>, bool) {
         let layout = self.layout;
         let dead = remove_dead(&mut entities, |id| {
-            // SAFETY: the guard keeps App alive and exclusively borrowed on the UI
-            // thread, with the entity slot layout verified in GPUI.
             unsafe { is_live(self.app, &layout.app.entities, id) }
         });
         if entities.is_empty() {
@@ -368,19 +336,14 @@ impl AppGuard {
         }
         let notified = self.update(|app| {
             for id in entities {
-                // SAFETY: `app` is this guard's App, inside its update.
                 unsafe { (layout.notify)(app, id.generation, id.idx) };
             }
         });
         (dead, notified)
     }
 
-    /// Runs `body` inside an App update and flushes its effects the way
-    /// `App::update` does. False when the update depth would overflow.
     fn update(&self, body: impl FnOnce(*mut c_void)) -> bool {
         let layout = self.layout;
-        // SAFETY: the guard keeps App alive and exclusively borrowed on the UI
-        // thread, with the exact update-depth field and calls verified in GPUI.
         unsafe {
             let depth = self.app.cast::<usize>().byte_add(layout.app.update_depth);
             let Some(next) = depth.read().checked_add(1) else {
@@ -406,8 +369,6 @@ impl AppGuard {
 impl Drop for AppGuard {
     fn drop(&mut self) {
         let fields = &self.layout.app;
-        // SAFETY: this guard owns the borrow flag and one strong count. Native
-        // drop_slow takes the address of an Rc pointer whose count reached zero.
         unsafe {
             self.cell
                 .byte_add(fields.borrow_flag)
@@ -423,25 +384,15 @@ impl Drop for AppGuard {
     }
 }
 
-/// Whether the entity whose id `id` points at is still in `app`'s map.
-///
-/// # Safety
-///
-/// `app` is the live App on the UI thread and `id` points at an `EntityId`.
 pub unsafe fn is_entity_live(app: *mut c_void, id: *const EntityId) -> bool {
     let Some(layout) = LAYOUT.get() else {
         return false;
     };
-    // SAFETY: the caller's App and id, with the slot layout verified in GPUI.
     unsafe { is_live(app, &layout.app.entities, id.read()) }
 }
 
-/// # Safety
-///
-/// App is exclusively borrowed on the UI thread, with a located slot layout.
 const unsafe fn is_live(app: *mut c_void, slots: &EntitySlots, id: EntityId) -> bool {
     let idx = id.idx as usize;
-    // SAFETY: only read the slot if it is in the initialized part of this map.
     unsafe {
         let map = app.cast::<usize>().byte_add(slots.app_entities);
         if idx >= map.byte_add(slots.len).read() {
@@ -479,7 +430,6 @@ fn drain() {
     }
     let fallback = match AppGuard::acquire(layout, app) {
         Borrow::Ready(app) => {
-            // GPUI callbacks can enqueue new work while effects are flushed.
             let tasks = mem::take(&mut queue().tasks);
             if !tasks.is_empty() {
                 app.update(|cx| {
@@ -575,7 +525,6 @@ mod transport {
     }
 
     fn create_wake_window() -> isize {
-        // SAFETY: null selects the executable instance in this process.
         let instance = unsafe { GetModuleHandleW(ptr::null()) };
         let name = "RavenRedraw\0".encode_utf16().collect::<Vec<_>>();
         let class = WindowClass {
@@ -590,8 +539,6 @@ mod transport {
             menu: ptr::null(),
             name: name.as_ptr(),
         };
-        // SAFETY: Win32 copies the class name during registration. The callback
-        // is static, and HWND_MESSAGE binds the new window to this UI thread.
         unsafe {
             let atom = RegisterClassW(&raw const class);
             if atom == 0 {
@@ -621,12 +568,10 @@ mod transport {
         }
 
         pub(super) fn post(&self) -> bool {
-            // SAFETY: PostMessage takes a cross-thread HWND and queues the callback.
             (unsafe { PostMessageW(self.0, WM_RAVEN_NOTIFY, 0, 0) }) != 0
         }
 
         pub(super) fn retry(&self) -> bool {
-            // SAFETY: the window and its timer belong to the calling UI thread.
             (unsafe { SetTimer(self.0, RETRY_TIMER, RETRY_MS, None) }) != 0
         }
     }
@@ -643,13 +588,11 @@ mod transport {
                 return 0;
             }
             if msg == WM_TIMER && wparam == RETRY_TIMER {
-                // SAFETY: this callback runs on the HWND's thread for its own timer.
                 unsafe { KillTimer(hwnd, RETRY_TIMER) };
                 drain();
                 return 0;
             }
         }
-        // SAFETY: Win32 supplied the arguments to this window's procedure.
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 }
@@ -678,7 +621,6 @@ mod transport {
 
     impl Wake {
         pub(super) fn new() -> Option<Self> {
-            // SAFETY: libdispatch provides the process-wide main queue.
             unsafe {
                 (libc::pthread_main_np() != 0)
                     .then_some(Self((&raw const _dispatch_main_q).expose_provenance()))
@@ -686,7 +628,6 @@ mod transport {
         }
 
         pub(super) fn post(&self) -> bool {
-            // SAFETY: libdispatch owns the main queue and the callback needs no context.
             unsafe {
                 dispatch_async_f(
                     ptr::with_exposed_provenance(self.0),
@@ -698,7 +639,6 @@ mod transport {
         }
 
         pub(super) fn retry(&self) -> bool {
-            // SAFETY: the deadline and main queue are supplied by libdispatch.
             unsafe {
                 dispatch_after_f(
                     dispatch_time(0, 10_000_000),
@@ -728,7 +668,6 @@ mod transport {
 
     use super::{APP, WAKE, c_void, drain, mem};
 
-    // calloop's Result is returned through rdi; the LoopData pointer is in rsi.
     type Dispatch =
         unsafe extern "C" fn(*mut c_void, *const c_void, u64, u32, *mut c_void) -> *mut c_void;
 
@@ -744,8 +683,6 @@ mod transport {
             }
         };
         let _ = OFFSETS.set(offsets);
-        // SAFETY: the located calloop entry takes the five SysV slots forwarded by
-        // detour.
         if let Some(original) = unsafe {
             crate::hook::<Dispatch>(
                 image,
@@ -772,15 +709,11 @@ mod transport {
             && WAKE.get().is_none()
             && let Some(offsets) = OFFSETS.get()
         {
-            // SAFETY: the host supplied the live LoopData and owns its Rc chain during
-            // dispatch.
             if let Some(wake) = unsafe { create_wake(data, offsets) } {
                 let _ = WAKE.set(wake);
             }
         }
 
-        // SAFETY: the trampoline gets every original argument and writes to the host's
-        // return slot.
         let result = unsafe { (ORIGINAL.wait())(out, data, seconds, nanos, state) };
         if ui_thread && let Some(wake) = WAKE.get() {
             let posted = read_ready(&wake.event);
@@ -801,7 +734,6 @@ mod transport {
         if data.is_null() {
             return None;
         }
-        // SAFETY: each located link is a live pointer in the LoopData's Rc chain.
         let epoll = unsafe {
             let inner = data
                 .byte_add(offsets.loop_inner)
@@ -822,8 +754,6 @@ mod transport {
         if epoll < 0 {
             return None;
         }
-        // SAFETY: these calls have no pointer arguments. Each successful result is a
-        // new fd.
         let (event, timer) = unsafe {
             let event = libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC);
             if event < 0 {
@@ -840,12 +770,10 @@ mod transport {
             (event, OwnedFd::from_raw_fd(timer))
         };
         for fd in [&event, &timer] {
-            // polling filters this key out before calloop dispatches sources.
             let mut entry = libc::epoll_event {
                 events: libc::EPOLLIN.cast_unsigned(),
                 u64: u64::MAX,
             };
-            // SAFETY: epoll is borrowed from the live poller. The kernel copies entry.
             if unsafe {
                 libc::epoll_ctl(epoll, libc::EPOLL_CTL_ADD, fd.as_raw_fd(), &raw mut entry)
             } != 0
@@ -859,7 +787,6 @@ mod transport {
     impl Wake {
         pub(super) fn post(&self) -> bool {
             let increment = 1_u64;
-            // SAFETY: eventfd consumes exactly one initialized u64 from the caller.
             (unsafe {
                 libc::write(
                     self.event.as_raw_fd(),
@@ -880,8 +807,6 @@ mod transport {
                     tv_nsec: 10_000_000,
                 },
             };
-            // SAFETY: timer is initialized and the caller does not request the previous
-            // value.
             (unsafe {
                 libc::timerfd_settime(
                     self.timer.as_raw_fd(),
@@ -895,7 +820,6 @@ mod transport {
 
     fn read_ready(fd: &OwnedFd) -> bool {
         let mut count = mem::MaybeUninit::<u64>::uninit();
-        // SAFETY: the nonblocking fd writes at most one u64 into the aligned buffer.
         (unsafe { libc::read(fd.as_raw_fd(), count.as_mut_ptr().cast(), size_of::<u64>()) }) == 8
     }
 }

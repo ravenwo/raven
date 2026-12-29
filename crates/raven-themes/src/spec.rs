@@ -1,5 +1,3 @@
-//! Normalized [`ThemeSpec`] and mode-resolved [`ResolvedPalette`].
-
 use std::collections::BTreeMap;
 
 use crate::{
@@ -11,8 +9,6 @@ use crate::{
     params::Picked,
 };
 
-/// Platform-agnostic theme specification before resolving against Discord's
-/// current dark/light mode.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThemeSpec {
     pub meta: ThemeMeta,
@@ -20,18 +16,11 @@ pub struct ThemeSpec {
     pub dark: BTreeMap<String, String>,
     pub light: BTreeMap<String, String>,
     pub radius_scale: Option<f32>,
-    /// Whether it declares a `@shader background`, which shader-background
-    /// draws behind its surfaces.
     pub has_shader: bool,
-    /// What was picked for its `@param`s, which [`ThemeSpec::resolve`] gives
-    /// its CSS as `--param-<name>`.
     pub picked: Picked,
-    /// Its stylesheet, empty for a manifest, then each merged onto it, which
-    /// its element rules are read from.
     pub source: Vec<String>,
 }
 
-/// Fully resolved token table and controls for a concrete [`ThemeMode`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResolvedPalette {
     pub mode: ThemeMode,
@@ -41,15 +30,11 @@ pub struct ResolvedPalette {
 
 impl ResolvedPalette {
     #[must_use]
-    #[allow(clippy::missing_const_for_fn)] // BTreeMap::is_empty is not const on stable
+    #[allow(clippy::missing_const_for_fn)]
     pub fn is_active(&self) -> bool {
         !self.tokens.is_empty() || self.radius_scale.is_some()
     }
 
-    /// This palette with every translucent token laid over an opaque
-    /// backdrop: its lowest background made opaque, else `backdrop`. For a
-    /// theme meant to show a background shader through its surfaces while
-    /// none draws, so the window behind Discord doesn't show instead.
     #[must_use]
     pub fn opaque(&self, backdrop: Color) -> Self {
         let backdrop = self
@@ -80,8 +65,6 @@ impl ResolvedPalette {
     }
 }
 
-/// The token under every other surface, which shader-background also clears
-/// to while its shader compiles.
 pub const LOWEST_BACKGROUND: &str = "background-base-lowest";
 
 fn parse_float(raw: Option<&str>, range: std::ops::RangeInclusive<f32>) -> Option<f32> {
@@ -95,7 +78,6 @@ fn extract_radius_scale(vars: &BTreeMap<String, String>) -> Option<f32> {
 }
 
 impl ThemeSpec {
-    /// Parses a `.theme.css` stylesheet.
     #[must_use]
     pub fn parse_css(css: &str) -> Self {
         let parsed = parse_css(css);
@@ -111,22 +93,17 @@ impl ThemeSpec {
         }
     }
 
-    /// Its element rules, the rules for Discord's elements that tokens cannot
-    /// say, read from each of its stylesheets in turn as one sheet.
     #[must_use]
     pub fn elements(&self) -> Elements {
         Elements::parse(&self.source, self)
     }
 
-    /// This theme with `picked` for its `@param`s.
     #[must_use]
     pub fn with_picked(mut self, picked: Picked) -> Self {
         self.picked = picked;
         self
     }
 
-    /// Whether its colors or element rules read a `@param`, so they change
-    /// with what is picked for it.
     #[must_use]
     pub fn reads_params(&self) -> bool {
         !self.meta.params.is_empty()
@@ -137,13 +114,11 @@ impl ThemeSpec {
                     .any(|value| value.contains("--param-")))
     }
 
-    /// Parses a `.theme.json` manifest.
     pub fn parse_json(json: &str) -> Result<Self, serde_json::Error> {
         let manifest: ThemeManifest = serde_json::from_str(json)?;
         Ok(Self::from(manifest))
     }
 
-    /// Parses either `.theme.json` or `.theme.css` based on file extension.
     pub fn parse_file(file_name: &str, content: &str) -> Result<Self, String> {
         if file_name.to_ascii_lowercase().ends_with(".theme.json") {
             Self::parse_json(content).map_err(|err| format!("invalid theme json: {err}"))
@@ -152,7 +127,6 @@ impl ThemeSpec {
         }
     }
 
-    /// Layers `overlay` (such as user quick-css) on top of `self`.
     #[must_use]
     pub fn merge(&self, overlay: &Self) -> Self {
         let mut out = self.clone();
@@ -176,8 +150,6 @@ impl ThemeSpec {
         out
     }
 
-    /// Resolves variables, aliases, and control flags for Discord's current
-    /// `base_mode` (overridden by `@mode` when explicitly declared).
     #[must_use]
     pub fn resolve(&self, base_mode: ThemeMode) -> ResolvedPalette {
         let mode = self.meta.mode.unwrap_or(base_mode);
@@ -191,8 +163,6 @@ impl ThemeSpec {
         }
     }
 
-    /// Its variables in `mode`, `:root`'s, that mode's and its `@param`s', as
-    /// written.
     pub(crate) fn vars(&self, mode: ThemeMode) -> BTreeMap<String, String> {
         let mut raw = self.root.clone();
         let scoped = match mode {
@@ -206,7 +176,6 @@ impl ThemeSpec {
         raw
     }
 
-    /// Whether this theme produces any active override in dark or light mode.
     #[must_use]
     pub fn is_active(&self) -> bool {
         self.resolve(ThemeMode::Dark).is_active()

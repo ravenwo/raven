@@ -1,6 +1,3 @@
-//! The forward dialog's channel switch, which `raven.ui.stayAfterForward`
-//! turns off.
-
 use raven_hook::arm64::Insn;
 
 use crate::{
@@ -13,26 +10,10 @@ use crate::{
 };
 
 const TOAST: &[u8] = b"Message forwarded!";
-/// The longest arm64 outlined stub between the dialog and the switch, which
-/// moves three arguments and branches.
 const STUB: usize = 6;
-/// The switch is 54 bytes on Linux, 59 on Windows and 72 on macOS.
 const MOST: usize = 0x80;
-/// The most steps past an inlined switch's branch to its pointer read and
-/// dialog offset.
 const INLINED: usize = 32;
 
-/// The function the forward dialog calls after sending to open the one
-/// destination's channel, patched to return at its entry.
-///
-/// It reads the dialog's destinations as a `Vec`, and when there is exactly
-/// one and it is a channel, passes its id to the workspace at a field of the
-/// dialog. Returning at once leaves the current channel open, the way a
-/// forward to several destinations does.
-///
-/// The dialog is the function loading the "Message forwarded!" toast, or on
-/// macOS calling the outlined helper that loads it. It calls the switch three
-/// times, through an outlined stub on macOS.
 pub fn stay_after_forward(ix: &Index<'_>) -> Found<CodePatch> {
     let dialog = ix.isa.arg(0).ok_or("no first argument register")?;
     let loaders = ix.literal(TOAST);
@@ -65,19 +46,12 @@ pub fn stay_after_forward(ix: &Index<'_>) -> Found<CodePatch> {
     }
 }
 
-/// The switch inlined into a dialog (Windows since 2.0.3), patched to always
-/// skip it: the branch on the inlined `len == 1` test becomes a jump. Reads
-/// match the tested register's walked offset, since a linear walk through
-/// other blocks can shift it off the dialog's.
 fn inlined_switch(ix: &Index<'_>, dialogs: &[Func<'_>], dialog: Reg) -> Found<CodePatch> {
     let mut skips = Vec::new();
     for func in dialogs {
         let steps = seeded_steps(ix, func.flat_steps(), &[(dialog, 0)]);
         let steps = reloaded(ix, steps);
         let regs = regs_of(ix, &steps);
-        // Windows arm64 2.0.101557 tests a `Vec` it collected from the
-        // dialog's into its own frame, addressed from a copy of `sp` its stack
-        // probe leaves the walk unable to value.
         let (frames, homes) = frame_and_homes(ix, &steps, &regs);
         let origin_of = |at: usize, base: Reg| match regs[at][usize::from(base)] {
             value @ Val::Stack(_) if arg_offset(value).is_some() => {
@@ -93,8 +67,6 @@ fn inlined_switch(ix: &Index<'_>, dialogs: &[Func<'_>], dialog: Reg) -> Found<Co
                     size: 8,
                     value: 1,
                 } => origin_of(at, base).map(|origin| (origin, offset, at + 1)),
-                // Windows arm64 2.0.101557 puts an unrelated `add` between the
-                // load and the compare.
                 Op::Load {
                     reg,
                     base,
@@ -151,7 +123,6 @@ fn inlined_switch(ix: &Index<'_>, dialogs: &[Func<'_>], dialog: Reg) -> Found<Co
             }
         }
     }
-    // A test of the dialog's own `Vec` wins over one of a frame copy.
     if skips.iter().any(|&(framed, ..)| !framed) {
         skips.retain(|&(framed, ..)| !framed);
     }
@@ -166,8 +137,6 @@ fn inlined_switch(ix: &Index<'_>, dialogs: &[Func<'_>], dialog: Reg) -> Found<Co
     skip_patch(ix, site, target, native, test)
 }
 
-/// The patch making the branch at `site` on an inlined `len == 1` `test`
-/// always skip the switch.
 fn skip_patch(
     ix: &Index<'_>,
     site: usize,
@@ -185,13 +154,9 @@ fn skip_patch(
             )),
         };
     }
-    // `jne rel8` becomes `jmp rel8`, `jne rel32` a `nop` and `jmp rel32`,
-    // whose two bytes must share an aligned word.
     match ix.image.read(site, 2) {
         Some([0x75, _]) => CodePatch::at(ix, site, &[0xEB]),
         Some([0x0F, 0x85]) if site % 8 != 7 => CodePatch::at(ix, site, &[0x90, 0xE9]),
-        // Linux 2.0.101056 puts the opcode across a word, so its `cmp [len], 1`
-        // compares with -128 instead, which no length equals.
         Some([0x0F, 0x85])
             if matches!(test.op, Op::CmpMem { .. })
                 && test.at + usize::from(test.len) == site
@@ -211,9 +176,6 @@ fn skip_patch(
     }
 }
 
-/// The registers addressing the frame, `sp` and its copies, and those the
-/// dialog is moved to, which its later uses go through after calls the
-/// linear walk loses it across.
 fn frame_and_homes(ix: &Index<'_>, steps: &[Step], regs: &[Regs]) -> (Vec<Reg>, Vec<Reg>) {
     let sp = ix.isa.sp();
     let frames = steps
@@ -243,18 +205,12 @@ fn frame_and_homes(ix: &Index<'_>, steps: &[Step], regs: &[Regs]) -> (Vec<Reg>, 
     (frames, homes)
 }
 
-/// Where a tested `Vec` sits: in the dialog at an offset, or in the frame.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Origin {
     Dialog(isize),
-    /// The register addressing the frame.
     Frame(Reg),
 }
 
-/// `steps` with each frame reload of a value [`seeded_steps`] seeded turned
-/// into the offset it reloads, since the walk keeps no memory. Windows arm64
-/// 2.0.100825 spills the dialog across a call and tests its destinations
-/// through the reload. A reload takes the last store to its slot before it.
 fn reloaded(ix: &Index<'_>, mut steps: Vec<Step>) -> Vec<Step> {
     let sp = ix.isa.sp();
     let regs = regs_of(ix, &steps);
@@ -262,7 +218,6 @@ fn reloaded(ix: &Index<'_>, mut steps: Vec<Step>) -> Vec<Step> {
         Val::Stack(frame) if arg_offset(Val::Stack(frame)).is_none() => Some(frame + offset),
         _ => None,
     };
-    // `(slot, what it holds)`, in step order.
     let mut stored = Vec::<(isize, Option<isize>)>::new();
     for at in 0..steps.len() {
         match steps[at].op {
@@ -315,8 +270,6 @@ fn reloaded(ix: &Index<'_>, mut steps: Vec<Step>) -> Vec<Step> {
     steps
 }
 
-/// Whether `start` tests `len == 1` on a `Vec` field of `dialog`, reads that
-/// `Vec`'s pointer just below, and offsets `dialog` to another field.
 fn opens_channel(ix: &Index<'_>, start: usize, dialog: Reg) -> bool {
     let Some(func) = ix.function(start) else {
         return false;

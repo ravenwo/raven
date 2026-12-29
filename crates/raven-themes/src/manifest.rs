@@ -1,5 +1,3 @@
-//! Optional JSON theme manifest format convertible to [`ThemeSpec`].
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -10,7 +8,6 @@ use crate::{
     spec::ThemeSpec,
 };
 
-/// JSON representation of a Raven theme (`.theme.json`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ThemeManifest {
     #[serde(default)]
@@ -25,8 +22,6 @@ pub struct ThemeManifest {
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<ThemeMode>,
-    /// Base variables applied in both dark and light modes (with or without
-    /// leading `--`).
     #[serde(default)]
     pub tokens: BTreeMap<String, String>,
     #[serde(default)]
@@ -35,10 +30,8 @@ pub struct ThemeManifest {
     pub light_tokens: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radius_scale: Option<f32>,
-    /// WGSL shaders by name, which the shader-background plugin draws.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub shaders: BTreeMap<String, String>,
-    /// Its settings, as `@param` tags give them in a `.theme.css`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<Param>,
 }

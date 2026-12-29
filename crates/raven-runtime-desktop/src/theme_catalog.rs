@@ -1,6 +1,3 @@
-//! The Theme Catalog: themes published in Raven's `ravenwo/themes`
-//! repository, fetched from its `index.json` and installed into `themes/`.
-
 use std::{
     sync::{Mutex, PoisonError},
     thread,
@@ -10,14 +7,10 @@ use serde::Deserialize;
 
 use crate::looks;
 
-/// Where the themes repository publishes its generated catalog.
 pub const CATALOG_URL: &str = "https://raw.githubusercontent.com/ravenwo/themes/main/index.json";
-/// Only themes served from the official themes repository are offered.
 const THEME_SOURCE: &str = "https://raw.githubusercontent.com/ravenwo/themes/";
-/// Themes are a few kilobytes; anything far larger is a wrong URL.
 const CATALOG_LIMIT: usize = 1 << 20;
 
-/// One theme the catalog lists.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct CatalogTheme {
     pub name: String,
@@ -38,7 +31,6 @@ struct Index {
     themes: Vec<CatalogTheme>,
 }
 
-/// What the last fetch of the theme catalog found.
 #[derive(Clone)]
 pub enum Catalog {
     Unfetched,
@@ -49,7 +41,6 @@ pub enum Catalog {
 
 static CATALOG: Mutex<Catalog> = Mutex::new(Catalog::Unfetched);
 
-/// The theme catalog as last fetched.
 pub fn catalog() -> Catalog {
     CATALOG
         .lock()
@@ -57,15 +48,11 @@ pub fn catalog() -> Catalog {
         .clone()
 }
 
-/// Fetches the theme catalog again, so themes added since the last fetch
-/// show after it loads.
 pub fn refresh_catalog() {
     *CATALOG.lock().unwrap_or_else(PoisonError::into_inner) = Catalog::Unfetched;
     fetch_catalog();
 }
 
-/// Fetches the theme catalog in the background, unless it is loaded or on
-/// its way. A failed fetch is retried on the next call.
 pub fn fetch_catalog() {
     {
         let mut catalog = CATALOG.lock().unwrap_or_else(PoisonError::into_inner);
@@ -89,7 +76,6 @@ pub fn fetch_catalog() {
     });
 }
 
-/// Parses and validates the catalog `index.json`.
 fn parse(body: &[u8]) -> Result<Vec<CatalogTheme>, String> {
     if body.len() > CATALOG_LIMIT {
         return Err(format!(
@@ -137,9 +123,6 @@ fn parse(body: &[u8]) -> Result<Vec<CatalogTheme>, String> {
     Ok(themes)
 }
 
-/// Downloads `theme`, checks its SHA-256, validates it, and saves it in the
-/// themes folder. Returns the notice to show. Downloads, so call it off
-/// Discord's UI thread.
 pub fn install(theme: &CatalogTheme) -> Result<String, String> {
     let bytes = raven_runtime::fetch::get(&theme.url)
         .map_err(|err| format!("Downloading {}: {err}", theme.file))?;
@@ -237,8 +220,6 @@ mod tests {
 
     #[test]
     fn catalog_theme_names_import_unchanged() {
-        // The themes repository keeps file names in the same form Raven's
-        // importer gives a theme, so an installed theme keeps its catalog name.
         let css = "/**\n * @name Midnight\n * @author Raven\n * @description Dark\n * @version 1.0.0\n **/\n:root { --bg-primary: #16181d; --accent: #4c8dff; }";
         for file in [
             "midnight.theme.css",

@@ -1,5 +1,3 @@
-//! What draws and computes Phoenix's pending friend and message request counts.
-
 use crate::{
     Found,
     index::{
@@ -10,42 +8,25 @@ use crate::{
     one,
 };
 
-/// The id the DM list gives its pending friend requests badge.
 pub const FRIENDS_BADGE: &[u8] = b"dm-friends-badge";
-/// The id the DM list gives its message requests badge.
 pub const MESSAGE_REQUESTS_BADGE: &[u8] = b"dm-message-requests-badge";
-/// The Friends page's Pending tab label.
 const PENDING_TAB: &[u8] = b"FRIENDS_SECTION_PENDING";
-/// The DM list's Friends row link, which 2.0.101321 has in place of
-/// [`FRIENDS_BADGE`].
 const FRIENDS_LINK: &[u8] = b"dm-friends-link";
 const MESSAGE_REQUESTS_LINK: &[u8] = b"dm-message-requests-link";
-/// The rows' labels, which each row's own builder loads since 2.0.101321.
 const FRIENDS_LABEL: &[u8] = b"Friends";
 const MESSAGE_REQUESTS_LABEL: &[u8] = b"Message Requests";
-/// How far past the load of its id the call drawing a badge is.
 const BADGE_REACH: usize = 0x40;
 
-/// What draws the DM list's pending counts.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PendingCounts {
     pub badges: Badges,
-    /// `u32 f(&RelationshipStore)`, the incoming friend and game friend
-    /// requests the DM list's Friends row and the inbox's Friends tab show.
     pub friend_requests: usize,
-    /// `u32 f(&Store)`, the message requests the DM list's Message Requests
-    /// row and the Home button's count show.
     pub message_requests: usize,
 }
 
-/// What draws the DM list's row badges.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Badges {
-    /// `fn(out, id: &str, count: u32, _, _) -> out`, which draws
-    /// [`FRIENDS_BADGE`] and [`MESSAGE_REQUESTS_BADGE`] only. Linux builds give
-    /// each id its own copy of it.
     ById(Vec<usize>),
-    /// Each row's own `fn(out, count: u32, _) -> out`, since 2.0.101321.
     PerRow {
         friends: usize,
         message_requests: usize,
@@ -65,12 +46,6 @@ impl Badges {
     }
 }
 
-/// The DM list draws both badges through one builder, each call just after the
-/// load of its id.
-///
-/// The friends count comes from the call whose result the count argument was
-/// copied from. Where the ids are gone, each row has a builder of its own that
-/// loads the row's label.
 pub fn pending_counts(ix: &Index<'_>) -> Found<PendingCounts> {
     let (badges, friend_requests, message_requests) = if ix.text(FRIENDS_BADGE).is_empty() {
         let (friends, friend_requests) = row_badge(ix, FRIENDS_LINK, FRIENDS_LABEL)?;
@@ -113,37 +88,20 @@ pub fn pending_counts(ix: &Index<'_>) -> Found<PendingCounts> {
     })
 }
 
-/// How a Home count or badge gets the friend requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FriendRequests {
-    /// Counted in its own code, so a hook on the friend requests count misses it.
     Inlined,
-    /// Through [`PendingCounts::friend_requests`], whose hook already applies.
     Called,
-    /// From the relationship tallies [`PendingCounts::friend_requests`] also
-    /// adds up. Their hook moves only the incoming requests, so the count's
-    /// original still answers what it leaves, the game friend requests.
     Tallied,
 }
 
-/// A Home count or badge and how it gets the friend requests.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Home {
     pub func: usize,
     pub friend_requests: FriendRequests,
 }
 
-/// `u32 f(&RelationshipStore)`, the number on the Home button.
-///
-/// It adds other counts to the friend requests `friend_requests` counts,
-/// inlined but for its one call, which counts the game friend requests. The
-/// Home button is the other caller of that which counts incoming requests and
-/// returns a plain count. Newer builds call `friend_requests` itself instead,
-/// and Windows calls the tallies `friend_requests` adds up and the message
-/// requests count.
 pub fn home_count(ix: &Index<'_>, found: &PendingCounts) -> Found<Home> {
-    // Build 2383 adds a memoized `(out, cell, &Store, _)` caller, later builds
-    // an `(out, &Store)` one.
     let plain = |func: &Func<'_>| {
         !returns_badge(ix, func) && !reads_arg(ix, func, 1) && !reads_arg(ix, func, 2)
     };
@@ -157,11 +115,6 @@ pub fn home_count(ix: &Index<'_>, found: &PendingCounts) -> Found<Home> {
     )
 }
 
-/// The one Home count or badge among the callers of the game friend requests
-/// count that `inlined` accepts, or else among the callers of
-/// `friend_requests` that `called` accepts. Where `friend_requests` adds up
-/// relationship tallies, it is the one caller of everything `friend_requests`
-/// calls that `tallied` accepts.
 fn home(
     ix: &Index<'_>,
     friend_requests: usize,
@@ -208,8 +161,6 @@ fn home(
         })
 }
 
-/// What `func` calls, and the code its loads of a pointer slot reach, since
-/// Linux 2.0.101557's Home count loads one callee into a register for a loop.
 fn calls_or_loads(ix: &Index<'_>, func: &Func<'_>) -> Vec<usize> {
     let mut calls = func.calls();
     calls.extend(func.steps().iter().filter_map(|step| match step.op {
@@ -222,8 +173,6 @@ fn calls_or_loads(ix: &Index<'_>, func: &Func<'_>) -> Vec<usize> {
     calls
 }
 
-/// What `func` calls while its first argument register still holds the store
-/// it was passed.
 fn store_calls(ix: &Index<'_>, func: &Func<'_>) -> Found<Vec<usize>> {
     let store = ix.isa.arg(0).ok_or("no first argument register")?;
     let mut calls = Vec::new();
@@ -237,7 +186,6 @@ fn store_calls(ix: &Index<'_>, func: &Func<'_>) -> Found<Vec<usize>> {
     Ok(calls)
 }
 
-/// Whether `func` reads argument register `index` before writing it.
 fn reads_arg(ix: &Index<'_>, func: &Func<'_>, index: usize) -> bool {
     let Some(arg) = ix.isa.arg(index) else {
         return false;
@@ -259,12 +207,6 @@ fn reads_arg(ix: &Index<'_>, func: &Func<'_>, index: usize) -> bool {
     false
 }
 
-/// `(state, count) f(&Store, _)`, a badge built from the friend requests count
-/// and returned in the first two return registers.
-///
-/// State 2 is a count, state 1 an unread dot. The badge is the caller of the
-/// game friend requests count which returns a count beside its state. It shares
-/// [`home_count`]'s friend requests but not its message requests.
 pub fn home_badge(ix: &Index<'_>, found: &PendingCounts) -> Found<Home> {
     home(
         ix,
@@ -276,23 +218,10 @@ pub fn home_badge(ix: &Index<'_>, found: &PendingCounts) -> Found<Home> {
     )
 }
 
-/// The tally words the Friends page reads, `out[0..=4]`.
 const TAB_WORDS: u8 = 0b1_1111;
 
-/// How many tallies a build keeps. macOS keeps a second one with the first's
-/// loop, which x86 builds inline into the Friends page.
 pub const TALLIES: usize = 2;
 
-/// Each `fn(out: &mut [u64; N], &RelationshipStore) -> out` that tallies the
-/// relationships by type, with `N` 8 until build 2498 and 5 since.
-///
-/// The Friends page badges its Pending tab with the incoming requests in
-/// `out[1]`, and shows the tab while `out[1..=4]` adds up to more than 0. A
-/// tally is what the page, which loads the tab's label, reaches in at most two
-/// calls that compares a relationship type with 3 and 4 and fills its return
-/// slot. Tallies the entry hook can't take are left out. Linux 2.0.101557's
-/// page no longer reaches it within two calls, so the DM list's friend
-/// requests count, which calls the same tally, is a second way in.
 pub fn relationship_counts(ix: &Index<'_>) -> Found<Vec<usize>> {
     let near = ix
         .literal(PENDING_TAB)
@@ -315,8 +244,6 @@ pub fn relationship_counts(ix: &Index<'_>) -> Found<Vec<usize>> {
             .collect::<Vec<_>>();
         sorting.sort_unstable();
         sorting.dedup();
-        // arm64 builds keep a 5-word tally beside the 8-word one, so the 5
-        // words the page reads only qualify where no 8-word tally is left.
         let widest = if sorting.iter().any(|&(_, words)| words == u8::MAX) {
             u8::MAX
         } else {
@@ -349,8 +276,6 @@ pub fn relationship_counts(ix: &Index<'_>) -> Found<Vec<usize>> {
     Ok(hookable)
 }
 
-/// The relationship tallies `counter` calls and adds the incoming words of,
-/// which Windows does since 2.0.3.
 fn called_tallies<'ix>(ix: &'ix Index<'ix>, counter: &Func<'_>) -> Vec<Func<'ix>> {
     let mut calls = counter.calls();
     calls.sort_unstable();
@@ -365,8 +290,6 @@ fn called_tallies<'ix>(ix: &'ix Index<'ix>, counter: &Func<'_>) -> Vec<Func<'ix>
         .collect()
 }
 
-/// Whether `func` compares one register with 3 and with 4, the last two
-/// relationship types.
 fn sorts_relationships(func: &Func<'_>) -> bool {
     let steps = func.steps();
     let compared = |value| {
@@ -378,10 +301,6 @@ fn sorts_relationships(func: &Func<'_>) -> bool {
     compared(3) & compared(4) != 0
 }
 
-/// Whether `func` switches on relationship types 1 to 4 through a jump table,
-/// indexed by the type less 1 after a bound check against 3, which Windows
-/// compiles its tally to since 2.0.3. Linux 2.0.100825 loads the table's
-/// address between the check and the load.
 fn switches_relationships(func: &Func<'_>) -> bool {
     let steps = func.steps();
     steps.iter().enumerate().any(|(at, step)| {
@@ -395,8 +314,6 @@ fn switches_relationships(func: &Func<'_>) -> bool {
     })
 }
 
-/// The words of the counts `func` returns through a slot that it writes, as a
-/// bit per word.
 fn filled_words(ix: &Index<'_>, func: &Func<'_>) -> u8 {
     let Some(slot) = ix.isa.slot() else {
         return 0;
@@ -430,11 +347,8 @@ fn filled_words(ix: &Index<'_>, func: &Func<'_>) -> u8 {
     words
 }
 
-/// The function loading the UI id `id`, and the site and callee of the call
-/// that draws its badge, the first after the load.
 fn badge_call<'ix>(ix: &'ix Index<'ix>, id: &[u8]) -> Found<(Func<'ix>, usize, usize)> {
     let name = String::from_utf8_lossy(id);
-    // The ids are packed back to back without a NUL, so `literal` misses them.
     let loads = ix
         .text(id)
         .into_iter()
@@ -454,8 +368,6 @@ fn badge_call<'ix>(ix: &'ix Index<'ix>, id: &[u8]) -> Found<(Func<'ix>, usize, u
     Ok((list, site, badge))
 }
 
-/// The builder of the row whose link `link` is, the one call in the row's
-/// function to something that loads `label`, and the count it is passed.
 fn row_badge(ix: &Index<'_>, link: &[u8], label: &[u8]) -> Found<(usize, usize)> {
     let name = String::from_utf8_lossy(link);
     let loads_of = |text: &[u8]| {
@@ -487,8 +399,6 @@ fn row_badge(ix: &Index<'_>, link: &[u8], label: &[u8]) -> Found<(usize, usize)>
     Ok((badge, count_source(ix, &list, site, 0)?))
 }
 
-/// Follows the count argument of the call at `site` in `list` back through
-/// register copies and stack spills to the call that returned it.
 fn count_source(ix: &Index<'_>, list: &Func<'_>, site: usize, count: usize) -> Found<usize> {
     let mut reg = ix.isa.slot_arg(count).ok_or("no count argument register")?;
     let steps = list.steps();
@@ -497,7 +407,6 @@ fn count_source(ix: &Index<'_>, list: &Func<'_>, site: usize, count: usize) -> F
         Val::Stack(at) => Some(at + offset),
         _ => None,
     };
-    // The frame slot the count was reloaded from, while looking for its store.
     let mut spilled = None;
     let before = steps.partition_point(|step| step.at < site);
     for (index, step) in steps[..before].iter().enumerate().rev() {
@@ -545,8 +454,6 @@ fn count_source(ix: &Index<'_>, list: &Func<'_>, site: usize, count: usize) -> F
     Err(format!("the badge call at {site:#x} has no count source"))
 }
 
-/// The one call `friend_requests` passes its store to, which counts the game
-/// friend requests. Newer builds also call a relationship predicate.
 fn game_requests<'ix>(ix: &'ix Index<'ix>, friend_requests: usize) -> Found<Func<'ix>> {
     let mut calls = store_calls(ix, &ix.func(friend_requests)?)?;
     calls.dedup();
@@ -559,7 +466,6 @@ fn game_requests<'ix>(ix: &'ix Index<'ix>, friend_requests: usize) -> Found<Func
     ix.func(game_requests)
 }
 
-/// Whether `func` compares a relationship type with 3, an incoming request.
 fn counts_incoming(func: &Func<'_>) -> bool {
     func.steps().iter().any(|step| {
         matches!(
@@ -574,9 +480,6 @@ fn counts_incoming(func: &Func<'_>) -> bool {
     })
 }
 
-/// Whether `func` can answer state 2, directly or through a register it moves
-/// to the return register, and sets the second return register after its
-/// last call or on the way to a return.
 fn returns_badge(ix: &Index<'_>, func: &Func<'_>) -> bool {
     let second: Reg = match ix.isa {
         Isa::X86_64 { .. } => 2,
@@ -609,17 +512,12 @@ fn returns_badge(ix: &Index<'_>, func: &Func<'_>) -> bool {
     state && (sets_second(tail) || before_ret)
 }
 
-/// Whether two copies of the badge builder read the same stack arguments:
-/// build 2383 compiles one per id with different code.
 fn same_arity(ix: &Index<'_>, first: usize, second: usize) -> bool {
     let arity = |func: usize| ix.func(func).ok().and_then(|func| stack_arity(ix, &func));
     let first = arity(first);
     first.is_some() && first == arity(second)
 }
 
-/// Whether `first` and `second` run the same instructions, whatever they
-/// branch to or call, but for a few in 32. Each copy of a generic calls its
-/// own copies of others, and macOS outlines different runs of each.
 fn same_shape(ix: &Index<'_>, first: usize, second: usize) -> bool {
     let shape = |func: usize| {
         ix.func(func).map(|func| {
@@ -642,7 +540,6 @@ fn same_shape(ix: &Index<'_>, first: usize, second: usize) -> bool {
     let (Ok(first), Ok(second)) = (shape(first), shape(second)) else {
         return false;
     };
-    // Longest common subsequence, as outlining moves a few steps around.
     let mut row = vec![0_usize; second.len() + 1];
     for step in &first {
         let mut diagonal = 0;

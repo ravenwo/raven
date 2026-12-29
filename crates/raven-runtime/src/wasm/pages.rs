@@ -1,6 +1,3 @@
-//! `ui.open-page` and `ui.open-dialog`: a plugin's node tree drawn as a page
-//! of its own, redrawn whenever a node in it changes.
-
 use std::{
     collections::BTreeMap,
     sync::{
@@ -23,7 +20,6 @@ use crate::{
     },
 };
 
-/// What a node draws: a `component`, or one of the controls added after it.
 pub(crate) enum Made {
     Component(ui::Component),
     Select(ui::Select),
@@ -37,8 +33,6 @@ pub(crate) enum Made {
 }
 
 impl Made {
-    /// Whether what the user did in it is drawn from the node rather than
-    /// held by the platform, as a range's dragged pair is.
     const fn picks(&self) -> bool {
         matches!(
             self,
@@ -47,22 +41,14 @@ impl Made {
     }
 }
 
-/// A node as the host keeps it: a page holds its root, and each node holds
-/// its children, so nodes outlive the handles the plugin drops.
 pub struct NodeData {
-    /// Names the node in drawings and [`PageEvent`]s, kept for its lifetime
-    /// so a text box keeps its state while nodes around it change.
     key: u32,
     pub(crate) tag: u32,
     pub(crate) made: Made,
     pub(crate) children: Vec<Arc<Mutex<Self>>>,
     pub(crate) parent: Weak<Mutex<Self>>,
-    /// The platform id while the node is mounted as a button slot's root.
     pub(crate) mounted: Option<u64>,
-    /// The page id while the node is an open page's root or footer.
     pub(crate) page: Option<u64>,
-    /// What the user typed into an input or picked in a select, which
-    /// replaces the plugin's text or pick until the plugin sets it again.
     pub(crate) typed: Option<String>,
     pub(crate) highlight: bool,
 }
@@ -84,7 +70,6 @@ impl NodeData {
         }))
     }
 
-    /// The component, for a node made from one.
     pub(crate) const fn component(&self) -> Option<&ui::Component> {
         match &self.made {
             Made::Component(component) => Some(component),
@@ -97,11 +82,8 @@ struct Page {
     session: Weak<Session>,
     title: String,
     root: Arc<Mutex<NodeData>>,
-    /// Set when the plugin opened the page as a dialog.
     dialog: Option<Dialog>,
-    /// Set when the plugin opened it as a floating panel with a header tree.
     header: Option<Arc<Mutex<NodeData>>>,
-    /// The node behind each key of the last drawing.
     keys: BTreeMap<u32, Weak<Mutex<NodeData>>>,
 }
 
@@ -112,7 +94,6 @@ pub(crate) struct Dialog {
 }
 
 impl Page {
-    /// What the platforms draw, numbering nodes into `keys`.
     fn spec(&self, keys: &mut BTreeMap<u32, Weak<Mutex<NodeData>>>) -> PageSpec {
         PageSpec {
             title: self.title.clone(),
@@ -126,7 +107,6 @@ impl Page {
         }
     }
 
-    /// Lets go of the page's trees, so they can be shown again.
     fn release(&self) {
         lock(&self.root).page = None;
         if let Some(footer) = self
@@ -144,7 +124,6 @@ impl Page {
 
 static PAGES: Mutex<BTreeMap<u64, Page>> = Mutex::new(BTreeMap::new());
 
-/// `node`'s subtree as the platforms draw it, numbering nodes into `keys`.
 fn draw(node: &Arc<Mutex<NodeData>>, keys: &mut BTreeMap<u32, Weak<Mutex<NodeData>>>) -> PageNode {
     let data = lock(node);
     let key = data.key;
@@ -172,8 +151,6 @@ fn draw(node: &Arc<Mutex<NodeData>>, keys: &mut BTreeMap<u32, Weak<Mutex<NodeDat
             color: badge.color,
         },
         Made::Slider(slider) => {
-            // The platform keeps the user's drag, so the value is the
-            // plugin's: a platform moves the knob only when it changes.
             PageKind::Slider {
                 min: slider.min,
                 max: slider.max,
@@ -190,14 +167,11 @@ fn draw(node: &Arc<Mutex<NodeData>>, keys: &mut BTreeMap<u32, Weak<Mutex<NodeDat
             }
         }
         Made::Range(range) => {
-            // What the drag last reported, until `update-range` replaces it.
             let (low, high) = data
                 .typed
                 .as_deref()
                 .and_then(|pair| pair.split_once(','))
                 .and_then(|(low, high)| Some((low.parse().ok()?, high.parse().ok()?)))
-                // A span wide enough to overflow reports NaN, which clamp below
-                // would panic on.
                 .filter(|&(low, high): &(f32, f32)| low.is_finite() && high.is_finite())
                 .unwrap_or((range.low, range.high));
             let low = low.clamp(range.min, range.max);
@@ -211,7 +185,6 @@ fn draw(node: &Arc<Mutex<NodeData>>, keys: &mut BTreeMap<u32, Weak<Mutex<NodeDat
         }
         Made::Progress(progress) => {
             PageKind::Progress {
-                // `clamp` keeps a NaN, which would reach the bar.
                 value: if progress.value.is_nan() {
                     0.0
                 } else {
@@ -343,7 +316,6 @@ impl From<ui::ButtonStyle> for ButtonStyle {
     }
 }
 
-/// The tree's root, following parents up from `node`.
 fn root_of(node: &Arc<Mutex<NodeData>>) -> Arc<Mutex<NodeData>> {
     let mut at = Arc::clone(node);
     loop {
@@ -355,7 +327,6 @@ fn root_of(node: &Arc<Mutex<NodeData>>) -> Arc<Mutex<NodeData>> {
     }
 }
 
-/// Redraws the page `node` is on, if it is on one.
 pub(crate) fn redraw(node: &Arc<Mutex<NodeData>>) {
     let root = root_of(node);
     let Some(id) = lock(&root).page else {
@@ -374,15 +345,10 @@ pub(crate) fn redraw(node: &Arc<Mutex<NodeData>>) {
     }
 }
 
-/// Where a page's tree is put on screen.
 pub(crate) enum How<'a> {
-    /// A page of its own.
     Page,
-    /// That tab's page on the user's profile.
     Tab(&'a WasmTab, u64),
     Dialog(Dialog),
-    /// A floating panel over Discord's own window, with a header tree drawn
-    /// beside its collapse and close controls. Desktop only.
     Floating(
         crate::platform::FloatingPanelLook,
         Option<Arc<Mutex<NodeData>>>,
@@ -390,7 +356,6 @@ pub(crate) enum How<'a> {
 }
 
 impl Guest {
-    /// Shows `root`'s tree the way `how` asks.
     pub(crate) fn show_page(
         &mut self,
         title: String,
@@ -400,7 +365,6 @@ impl Guest {
         self.show(title, root, how)
     }
 
-    /// Shows `root`'s tree as a dialog, with `footer`'s buttons in its footer.
     pub(crate) fn show_dialog(
         &mut self,
         dialog: ui::Dialog,
@@ -416,7 +380,6 @@ impl Guest {
         self.show(dialog.title, root, How::Dialog(shown))
     }
 
-    /// A tree no page shows and no node holds, which a page can show.
     pub(crate) fn free_tree(
         &self,
         node: &Resource<Node>,
@@ -447,8 +410,6 @@ impl Guest {
             How::Floating(look, header) => (None, header, How::Floating(look, None)),
             how => (None, None, how),
         };
-        // Neither the footer nor the header may be the root as well: the page
-        // would hold the same nodes twice and draw them in two places.
         let footer = dialog.as_ref().and_then(|dialog| dialog.footer.as_ref());
         if footer
             .into_iter()
@@ -502,7 +463,6 @@ pub(crate) fn is_open(id: u64) -> bool {
     lock(&PAGES).contains_key(&id)
 }
 
-/// Forgets page `id`, closing it on screen when the plugin asked.
 pub(crate) fn close(id: u64) {
     let Some(page) = lock(&PAGES).remove(&id) else {
         return;
@@ -513,7 +473,6 @@ pub(crate) fn close(id: u64) {
     }
 }
 
-/// Sends what the user did on page `id` to the plugin that opened it.
 pub fn event(id: u64, event: PageEvent) {
     let found = {
         let mut pages = lock(&PAGES);
@@ -546,7 +505,6 @@ pub fn event(id: u64, event: PageEvent) {
     let ui_event = match event {
         PageEvent::Pressed(_) => UiEvent::Press,
         PageEvent::Toggled(_, on) => {
-            // The user's click shows until the plugin sets the box again.
             if let Made::Checkbox(checkbox) = &mut data.made {
                 checkbox.checked = on;
                 select = true;
@@ -563,8 +521,6 @@ pub fn event(id: u64, event: PageEvent) {
             let Made::Range(range) = &data.made else {
                 return;
             };
-            // Dropped rather than clamped: the pair is in a scale this node no
-            // longer has.
             if scale
                 != [
                     range.min.to_bits(),
@@ -581,10 +537,6 @@ pub fn event(id: u64, event: PageEvent) {
         PageEvent::Dismissed => UiEvent::Dismissed,
     };
     drop(data);
-    // A pick draws from the page's snapshot, so the user's pick only shows
-    // once the page draws again. That redraw runs as the plugin's job, which
-    // holds its store like the plugin's own redraws, so an older drawing can't
-    // land after a newer one.
     let feedback =
         (select && matches!(ui_event, UiEvent::Input(_) | UiEvent::Toggled(_))).then_some(node);
     let Some(session) = session.upgrade() else {

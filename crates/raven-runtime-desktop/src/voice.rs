@@ -1,6 +1,3 @@
-//! Mute, deafen and leave voice through Discord's own buttons' functions
-//! ([`raven_sigs::locate::voice_controls`]).
-
 use std::{
     ffi::c_void,
     sync::{
@@ -16,10 +13,7 @@ use raven_sigs::locate::voice_controls::{LEAVE_LABEL, VoiceControls};
 
 static CONTROLS: OnceLock<VoiceControls> = OnceLock::new();
 
-/// The `source` Discord's own Mute and Deafen buttons pass.
 const SOURCE: u8 = 8;
-/// How long a caller waits for the UI thread to start the task, as Mark As
-/// Read does.
 const WAIT: Duration = Duration::from_secs(5);
 
 pub fn install(ix: &crate::located::LazyIndex<'_>) {
@@ -29,13 +23,10 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
     }
 }
 
-/// Runs `action` on Discord's UI thread, as its button would.
 pub fn run(action: VoiceAction) -> Result<(), DiscordError> {
     let found = *CONTROLS.get().ok_or(DiscordError::NotInBuild {
         what: "the voice controls",
     })?;
-    // The task claims this to start and a caller giving up claims it to cancel,
-    // so exactly one of them wins.
     let claimed = Arc::new(AtomicBool::new(false));
     let (done, ran) = mpsc::channel();
     let started = Arc::clone(&claimed);
@@ -43,8 +34,6 @@ pub fn run(action: VoiceAction) -> Result<(), DiscordError> {
         if started.swap(true, Ordering::AcqRel) {
             return;
         }
-        // SAFETY: located functions taking `(source, cx: &mut App)` or
-        // `(cx, label, len)`, called with the live App inside an update.
         unsafe {
             match action {
                 VoiceAction::ToggleMute | VoiceAction::ToggleDeafen => {
@@ -68,8 +57,6 @@ pub fn run(action: VoiceAction) -> Result<(), DiscordError> {
     if !crate::redraw::with_app(task) {
         return Err(DiscordError::NoWindow);
     }
-    // A task the queue drops unrun drops `done`. Only starting has a deadline:
-    // a started task runs to the end, so the call waits for that.
     match ran.recv_timeout(WAIT) {
         Ok(()) => Ok(()),
         Err(_) if claimed.swap(true, Ordering::AcqRel) => {

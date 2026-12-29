@@ -1,5 +1,3 @@
-//! The node tree pages are built as, and the motion slots its animations use.
-
 use std::collections::HashMap;
 
 use raven_ui_mobile::{
@@ -32,12 +30,9 @@ pub struct Tree {
    pub animate: Option<Animate>,
 }
 
-/// A node the host animates between two prop sets, like a switch's knob.
 pub struct Animate {
    pub worklet: &'static Worklet,
-   /// The props of the other state.
    pub other:   Props,
-   /// Set when the node starts at `other` and springs to its own props.
    pub flipped: bool,
    pub spring:  Spring,
 }
@@ -79,7 +74,6 @@ impl Tree {
       slots
    }
 
-   /// Marks the animated nodes under the one `press` targets as just flipped.
    pub fn flip(&mut self, press: Press, inside: bool) {
       let inside = inside || (self.press == Some(press) && self.animate.is_some());
       if inside && let Some(animate) = &mut self.animate {
@@ -97,8 +91,6 @@ impl Tree {
    }
 }
 
-/// Whether `new` can update `old` in place: the same nodes, handlers and
-/// animations, and no prop dropped (an update can only set props).
 pub fn same_shape(old: &Tree, new: &Tree) -> bool {
    old.kind == new.kind
       && old.press == new.press
@@ -124,7 +116,6 @@ pub fn text(value: &str) -> Value {
    Value::Str(value.to_owned())
 }
 
-/// A colored piece of a text's `spans`.
 pub fn span(piece: &str, color: i64) -> Value {
    Value::Obj(vec![
       (Prop::TEXT.key(), text(piece)),
@@ -132,7 +123,6 @@ pub fn span(piece: &str, color: i64) -> Value {
    ])
 }
 
-/// Motion slots for animated nodes, reused once a node is deleted.
 pub struct SlotPool {
    pub next:  i32,
    pub free:  Vec<(i32, i32)>,
@@ -140,8 +130,6 @@ pub struct SlotPool {
 }
 
 impl SlotPool {
-   /// The first of `count` slots for `node`, and whether they were used
-   /// before.
    pub fn take(&mut self, node: i32, count: i32) -> (i32, bool) {
       let (first, reused) = if let Some(at) = self.free.iter().position(|&(_, size)| size == count)
       {

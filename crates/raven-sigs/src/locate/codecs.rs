@@ -1,11 +1,3 @@
-//! The codec list a voice connection advertises to Discord's voice server.
-//!
-//! `SelectProtocol` (op 1, in its `udp` and `webrtc` forms) and the codec
-//! update (op 14) turn their `codecs: Vec<Codec>` into a `serde_json::Value`
-//! through one function, `fn(out, &Vec<Codec>)`, the one caller of `Codec`'s
-//! serializer that steps through a `Vec` by its size. `Codec`'s derived
-//! `Serialize` passes each field's address, which gives its layout.
-
 use std::collections::HashSet;
 
 use crate::{
@@ -14,7 +6,6 @@ use crate::{
     locate::serde_layout,
 };
 
-/// Every field `Codec` serializes, all of which the size accounts for.
 const FIELDS: [&[u8]; 7] = [
     b"name",
     b"type",
@@ -25,28 +16,18 @@ const FIELDS: [&[u8]; 7] = [
     b"decode",
 ];
 
-/// Calls from the list serializer down to `Codec`'s: the element serializer,
-/// then on Windows a thunk dereferencing `&&Codec`.
 const MOST_HOPS: usize = 4;
 
-/// Steps of the list serializer that read the `Vec`'s pointer and length.
 const HEAD_STEPS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CodecList {
-    /// `fn(out: *mut Result<Value, Error>, codecs: &Vec<Codec>)`.
     pub serialize: usize,
-    /// `size_of::<Codec>()`, the list serializer's stride.
     pub size: usize,
-    /// `name: String`.
     pub name: usize,
-    /// `type: String`, `"audio"` or `"video"`.
     pub kind: usize,
-    /// `priority: u32`, lower first.
     pub priority: usize,
-    /// `encode: Option<bool>`.
     pub encode: usize,
-    /// `decode: Option<bool>`.
     pub decode: usize,
 }
 
@@ -54,8 +35,6 @@ pub fn codec_list(ix: &Index<'_>) -> Found<CodecList> {
     let codec = serde_layout::struct_serializer(ix, b"Codec", &FIELDS)?;
     let steps = codec.flat_steps();
     let at = |name: &[u8]| serde_layout::offset(ix, &steps, name);
-    // Each field's offset and size: `String` is three words, `Option<u8>` two
-    // bytes, `Option<bool>` and `u8` one.
     let fields = [
         (at(b"name")?, 24),
         (at(b"type")?, 24),
@@ -95,9 +74,6 @@ pub fn codec_list(ix: &Index<'_>) -> Found<CodecList> {
     })
 }
 
-/// The caller of `codec`, within [`MOST_HOPS`] calls, that reads a `Vec`
-/// through its first argument and steps through it by `size`. From 2.0.101557
-/// the serializers calling it store the `codecs` key as immediates.
 fn list_serializer(ix: &Index<'_>, codec: usize, size: usize) -> Found<usize> {
     let mut seen = HashSet::from([codec]);
     let mut level = vec![codec];
@@ -121,8 +97,6 @@ fn list_serializer(ix: &Index<'_>, codec: usize, size: usize) -> Found<usize> {
     ))
 }
 
-/// The functions calling `func`, or loading a pointer to it: Linux builds
-/// call the element serializer through a pointer read once before the loop.
 fn callers(ix: &Index<'_>, func: usize) -> Vec<usize> {
     let direct = ix
         .call_sites(func)
@@ -136,15 +110,12 @@ fn callers(ix: &Index<'_>, func: usize) -> Vec<usize> {
     direct.chain(through).map(|caller| caller.start).collect()
 }
 
-/// Whether `func` loads a `Vec { cap, ptr, len }`'s pointer and length through
-/// its first argument and advances a pointer by `size`.
 fn reads_vec(ix: &Index<'_>, func: usize, size: usize) -> bool {
     let (Some(arg), Ok(func), Ok(size)) =
         (ix.isa.slot_arg(0), ix.func(func), isize::try_from(size))
     else {
         return false;
     };
-    // arm64 builds load the `Vec` in outlined stubs.
     let steps = func.flat_steps();
     let head = &steps[..steps.len().min(HEAD_STEPS)];
     let loads = |offset: isize| {

@@ -1,5 +1,3 @@
-//! The composer's autocomplete state and the layout of its mention suggestion.
-
 use std::collections::{BTreeSet, HashMap};
 
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind, Register};
@@ -27,8 +25,6 @@ pub struct Autocomplete {
     pub item_size: usize,
     pub label: usize,
     pub insert: usize,
-    /// First words set to the absent niche, including a nested server avatar
-    /// when present.
     pub absent: Vec<usize>,
 }
 
@@ -46,9 +42,6 @@ fn ranges(size: usize, fields: &mut [(usize, usize)]) -> Found<()> {
     Ok(())
 }
 
-/// Whether the copy at `at` fills the slot the builder returns: from 2.0.101557
-/// on Linux the slot stays in a callee-saved register across paths, so only the
-/// `mov rdi, reg; memcpy; mov rax, reg; ret` around the copy names it.
 fn copies_returned(ix: &Index<'_>, steps: &[Step], at: usize) -> bool {
     let Some(dest) = ix.isa.arg(0) else {
         return false;
@@ -81,9 +74,6 @@ fn copies_returned(ix: &Index<'_>, steps: &[Step], at: usize) -> bool {
         })
 }
 
-/// Both x64 builders take twelve or fourteen integer-class words, including
-/// the return slot. The original slot is saved in the prologue and receives
-/// the final state copy.
 pub fn autocomplete(ix: &Index<'_>) -> Found<Autocomplete> {
     let func = builder(ix)?;
     let build = func.start;
@@ -197,10 +187,6 @@ fn builder<'a>(ix: &'a Index<'a>) -> Found<Func<'a>> {
     ix.func(one("autocomplete builder", &candidates)?)
 }
 
-/// selected(previous, trigger, query, items) compares the previous trigger and
-/// query, then scales the previous items' length by the item stride. Reading
-/// the callee works both when the new items slice is in registers and when
-/// Win64 puts it on the stack.
 fn selection(ix: &Index<'_>, func: &Func<'_>) -> Option<(usize, usize, usize, usize)> {
     let (prev, trigger) = (ix.isa.arg(0)?, ix.isa.arg(1)?);
     let steps = seeded_steps(ix, func.head(48), &[(prev, 0)]);
@@ -238,8 +224,6 @@ fn selection(ix: &Index<'_>, func: &Func<'_>) -> Option<(usize, usize, usize, us
                 && ins.op1_kind() == OpKind::Register
                 && ins.op1_register().is_gpr64()
             {
-                // From 2.0.101557 the query's equality is inlined, comparing its
-                // length first.
                 let len = field(
                     i,
                     Reg::try_from(ins.memory_base().number()).ok()?,
@@ -275,8 +259,6 @@ fn selection(ix: &Index<'_>, func: &Func<'_>) -> Option<(usize, usize, usize, us
     None
 }
 
-/// The label, insert and absent fields of the item drop whose insert String
-/// a mention rewrites, which tells it from other drops of the same size.
 fn labelled_drop(
     ix: &Index<'_>,
     steps: &[crate::index::Step],
@@ -303,27 +285,11 @@ fn labelled_drop(
     Ok((label, insert, drops.swap_remove(at).absent))
 }
 
-/// How deep [`item_drops`] looks below the builder for the item's drop glue.
 const DROP_DEPTH: usize = 4;
 
-/// The item's owned fields, read off `drop_in_place::<AutocompleteItem>`,
-/// which the builder reaches when it replaces the previous items. Its body
-/// is one call per field with the field's address:
-///
-/// ```text
-/// drop(item): string(item + 0x10); option(item + 0x40); ..; string(item + 0x28);
-///             ..; jmp avatar(item + 0x100)
-/// option(s):  cmp qword [s], -1; jne string
-/// avatar(a):  cmp qword [a + 8], -1; je ret; a += 8; jmp string
-/// ```
-///
-/// From 2.0.101557 the option drops are inlined as `cmp qword [item + at],
-/// -1; je next; string(item + at)`.
 #[derive(Debug, PartialEq, Eq)]
 struct ItemDrop {
-    /// The two plain `String`s, label and insert in some order.
     strings: [usize; 2],
-    /// Words set to `u64::MAX` for an absent field.
     absent: Vec<usize>,
 }
 
@@ -347,13 +313,11 @@ fn item_drops(ix: &Index<'_>, build: usize, size: usize) -> Vec<ItemDrop> {
     found
 }
 
-/// `func` as an item drop, when every call it makes drops one field.
 fn drop_glue(ix: &Index<'_>, func: usize, size: usize) -> Option<ItemDrop> {
     let func = ix.func(func).ok()?;
     let item = ix.isa.arg(0)?;
     let steps = seeded_steps(ix, func.flat_steps(), &[(item, 0)]);
     let regs = regs_of(ix, &steps);
-    // Win64 spills the item to its frame and reloads it before each call.
     let mut spills = HashMap::new();
     let mut fields = Vec::new();
     let mut guard = None;
@@ -440,7 +404,6 @@ fn drop_glue(ix: &Index<'_>, func: usize, size: usize) -> Option<ItemDrop> {
     Some(ItemDrop { strings, absent })
 }
 
-/// Whether `func` calls, jumps or branches to `target`.
 fn reaches(ix: &Index<'_>, func: usize, target: usize) -> bool {
     ix.func(func).is_ok_and(|func| {
         func.steps().iter().any(
@@ -449,8 +412,6 @@ fn reaches(ix: &Index<'_>, func: usize, target: usize) -> bool {
     })
 }
 
-/// Where a field drop tests its absent niche, as an offset from the address it
-/// takes: `cmp qword [field + niche], -1` before anything else it calls.
 fn niche_at(ix: &Index<'_>, func: usize) -> Option<usize> {
     const HEAD: usize = 6;
     let field = ix.isa.arg(0)?;
@@ -470,9 +431,6 @@ fn niche_at(ix: &Index<'_>, func: usize) -> Option<usize> {
         })
 }
 
-/// The builder refreshes a mention's insert String. Its loop maps both
-/// Option<id> tags (0 and 1) to the same arm, then drops the old String at the
-/// serialized insert offset.
 fn rewrites_mention(ix: &Index<'_>, steps: &[crate::index::Step], insert: usize) -> bool {
     let Some(first) = ix.isa.arg(0) else {
         return false;
@@ -502,10 +460,6 @@ fn rewrites_mention(ix: &Index<'_>, steps: &[crate::index::Step], insert: usize)
     })
 }
 
-/// Where the `je` at `steps[je]` goes when the tag loaded just before it is 0
-/// or 1. Build 2498 folds the tags with `cmp tag, 1; adc tag, -1`; build
-/// 100825 with `sub tag, 1` and a `cmov` of zero on borrow, then `test`,
-/// which 2.0.101557 loads as `mov tag, [items + index]`.
 fn tag_arm(ix: &Index<'_>, steps: &[crate::index::Step], je: usize) -> Option<usize> {
     let Op::Branch(target) = steps[je].op else {
         return None;
@@ -565,9 +519,6 @@ fn tag_arm(ix: &Index<'_>, steps: &[crate::index::Step], je: usize) -> Option<us
         .then_some(target)
 }
 
-/// The register `step` points at an item's insert String: `add reg, insert`
-/// after the item's address, or the `lea reg, [items + index + insert]` macOS
-/// x64 folds that into.
 fn insert_address(ix: &Index<'_>, step: &crate::index::Step, insert: usize) -> Option<Reg> {
     if let Op::Offset { reg, base, offset } = step.op {
         return (reg == base && usize::try_from(offset) == Ok(insert)).then_some(reg);

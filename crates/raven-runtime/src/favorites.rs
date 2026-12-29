@@ -1,13 +1,8 @@
-//! The signed-in account's favorite GIFs, read from Discord's settings API.
-
 use base64::{Engine, engine::general_purpose::STANDARD};
 
-/// A GIF in the signed-in account's favorites.
 #[derive(Debug)]
 pub struct FavoriteGif {
-    /// What a message sends to show it.
     pub url: String,
-    /// The media file the picker plays.
     pub src: String,
     pub width: u32,
     pub height: u32,
@@ -24,15 +19,11 @@ pub enum FavoritesError {
     Unreadable,
 }
 
-/// `GET /users/@me/settings-proto/2`, the `FrecencyUserSettings` protobuf in
-/// base64.
 #[derive(serde::Deserialize)]
 struct Settings {
     settings: String,
 }
 
-/// The signed-in account's favorite GIFs, in the order its picker shows them.
-/// Discord's API answers with what a star in the picker saved a moment ago.
 pub fn favorite_gifs() -> Result<Vec<FavoriteGif>, FavoritesError> {
     let platform = crate::platform().ok_or(FavoritesError::NoSession)?;
     let response = platform
@@ -54,7 +45,6 @@ pub fn favorite_gifs() -> Result<Vec<FavoriteGif>, FavoritesError> {
     Ok(gifs)
 }
 
-/// One field of a protobuf message, by its wire type.
 enum Field<'a> {
     Varint(u64),
     Bytes(&'a [u8]),
@@ -74,8 +64,6 @@ fn varint(bytes: &mut &[u8]) -> Option<u64> {
     None
 }
 
-/// The fields of a protobuf message by number, or `None` when it is cut short
-/// or uses a group, which no settings message does.
 fn fields(mut bytes: &[u8]) -> Option<Vec<(u64, Field<'_>)>> {
     let mut out = Vec::new();
     while !bytes.is_empty() {
@@ -103,9 +91,6 @@ fn fields(mut bytes: &[u8]) -> Option<Vec<(u64, Field<'_>)>> {
     Some(out)
 }
 
-/// `FrecencyUserSettings.favorite_gifs` (2), a `FavoriteGIFs` whose `gifs` (1)
-/// map each URL to a `FavoriteGIF { format = 1, src = 2, width = 3,
-/// height = 4, order = 5 }`.
 fn decode_favorite_gifs(frecency: &[u8]) -> Option<Vec<FavoriteGif>> {
     let mut gifs = Vec::new();
     for (number, field) in fields(frecency)? {

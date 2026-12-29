@@ -1,6 +1,3 @@
-//! Patches to the library holding Phoenix's guest, located from anchors so a
-//! new build only needs a re-run while the code keeps its shape.
-
 use std::ops::Range;
 
 use memchr::memmem;
@@ -26,33 +23,24 @@ use crate::{
    bytes::Bytes,
 };
 
-/// Where builds keep the guest, newest first. From 358207 it is `libapp.so`,
-/// which `liblibdiscord_wasm_host.so` opens, and only it needs `liblog.so`.
 const LIBRARIES: [&str; 2] = ["libapp.so", "liblibdiscord_wasm_host.so"];
 
-/// The guest library among an APK's entry `names`.
 pub fn library<'a>(names: &(impl Iterator<Item = &'a str> + Clone)) -> Option<&'static str> {
    LIBRARIES
       .into_iter()
       .find(|&library| names.clone().any(|name| lib_dir(name, library).is_some()))
 }
 
-/// The `lib/<abi>/` directory of `name` when it is `library`.
 pub fn lib_dir<'a>(name: &'a str, library: &str) -> Option<&'a str> {
    name
       .strip_suffix(library)
       .filter(|dir| dir.starts_with("lib/") && dir.ends_with('/'))
 }
 
-/// The loader's name inside the APK. It replaces `liblog.so` in the host's
-/// `DT_NEEDED` list, so it must be the same length to fit in `.dynstr`. The
-/// loader itself needs `liblog.so`, which keeps the host's log imports bound.
 pub const INJECTED: &str = "libplm.so";
 const REPLACED: &str = "liblog.so";
 const _: () = assert!(INJECTED.len() == REPLACED.len());
 
-/// The client-access evaluator is the only function that references the
-/// experiment table whose first entry is `{"2026-11-phoenix-app-access", 26}`.
 const EXPERIMENT: &str = "2026-11-phoenix-app-access";
 
 pub struct Patched {
@@ -60,7 +48,6 @@ pub struct Patched {
    pub access:  usize,
 }
 
-/// `e_machine` of an ELF file, without mapping it.
 pub fn machine(path: &str, data: &[u8]) -> Result<Machine, Error> {
    let bytes = Bytes(data);
    if bytes.array::<4>(0).ok() != Some(*b"\x7fELF") {
@@ -79,8 +66,6 @@ pub fn machine(path: &str, data: &[u8]) -> Result<Machine, Error> {
    }
 }
 
-/// Makes the access evaluator return true and, with `needed`, renames the
-/// host's `DT_NEEDED` `liblog.so` to it.
 pub fn patch(path: &str, data: &mut [u8], needed: Option<&str>) -> Result<Patched, Error> {
    let (machine, name, access, access_at) = {
       let file = ElfFile::parse(path, data).map_err(Error::Elf)?;
@@ -95,8 +80,6 @@ pub fn patch(path: &str, data: &mut [u8], needed: Option<&str>) -> Result<Patche
    if let (Some(at), Some(needed)) = (name, needed) {
       data[at..at + needed.len()].copy_from_slice(needed.as_bytes());
    }
-   // Returns Some(true), an Option<bool> in the low byte of the return
-   // register. ARM is Thumb-2, the evaluator is a Thumb function.
    let return_true: &[u8] = match machine {
       Machine::Aarch64 => &[0x20, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6],
       Machine::X86_64 => &[0xB0, 0x01, 0xC3],
@@ -106,7 +89,6 @@ pub fn patch(path: &str, data: &mut [u8], needed: Option<&str>) -> Result<Patche
    Ok(Patched { machine, access })
 }
 
-/// Renames a library's `DT_NEEDED` `liblog.so` to `needed`, the same length.
 pub fn rename_needed(path: &str, data: &mut [u8], needed: &str) -> Result<(), Error> {
    if needed.len() != REPLACED.len() {
       return Err(Error::Host(format!(
@@ -118,7 +100,6 @@ pub fn rename_needed(path: &str, data: &mut [u8], needed: &str) -> Result<(), Er
    Ok(())
 }
 
-/// File offset of the `liblog.so` string a `DT_NEEDED` entry names.
 fn needed_name(path: &str, data: &[u8]) -> Result<usize, Error> {
    const DT_NEEDED: u64 = 1;
 
@@ -133,7 +114,6 @@ fn needed_name(path: &str, data: &[u8]) -> Result<usize, Error> {
    let dynamic = Bytes(data).slice(range(".dynamic")?)?;
    let strings = range(".dynstr")?;
 
-   // `Dyn` is two words, 8 bytes each in ELF64 and 4 in ELF32.
    let word = if file.is_64() { 8 } else { 4 };
    let read = |bytes: &[u8]| -> u64 {
       let mut buf = [0u8; 8];
@@ -161,9 +141,6 @@ fn needed_name(path: &str, data: &[u8]) -> Result<usize, Error> {
    }
 }
 
-/// The evaluator [`locate::mobile::access_evaluator`] finds on arm64 and
-/// Thumb-2, so the patcher and the runtime read the same function. The wasm
-/// build has no x86-64 decoder, so `x86_64` hosts keep the table scan.
 fn access_evaluator(path: &str, data: &[u8], file: &ElfFile<'_>) -> Result<usize, Error> {
    let isa = match file.machine {
       Machine::Aarch64 => Isa::Aarch64,
@@ -239,10 +216,6 @@ fn section<'data, 'file>(
       .ok_or_else(|| Error::Host(format!("{path}: no {name} section")))
 }
 
-/// Instruction addresses whose PC-relative target is in `slots`. On arm64 that
-/// is `adrp` followed within four instructions by an `add` or 64-bit `ldr` on
-/// the same register. On `x86_64` it is a REX.W `lea` or `mov` from
-/// `[rip + disp32]`. ARM is [`thumb_references_to`].
 fn references_to(machine: Machine, base: usize, code: &[u8], slots: &[usize]) -> Vec<usize> {
    if slots.is_empty() {
       return Vec::new();
@@ -313,9 +286,6 @@ fn references_to(machine: Machine, base: usize, code: &[u8], slots: &[usize]) ->
    }
 }
 
-/// Thumb-2 forms a `.data.rel.ro` address as `ldr Rn, [pc, #x]` or its `ldr.w`
-/// form, loading `target - (pc + 4)` from the literal pool, then `add Rn, pc`.
-/// The target itself never appears in the file.
 fn thumb_references_to(base: usize, code: &[u8], slots: &[usize]) -> Vec<usize> {
    let half = |at: usize| Some(u16::from_le_bytes(code.get(at..at + 2)?.try_into().ok()?));
    let word = |at: usize| Some(i32::from_le_bytes(code.get(at..at + 4)?.try_into().ok()?));

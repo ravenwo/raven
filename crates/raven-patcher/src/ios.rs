@@ -1,7 +1,3 @@
-//! Patches a decrypted iOS IPA so Phoenix opens without the client-access
-//! gate or a build expiry and loads the plugin runtime, the build the site
-//! hands the user to sideload.
-
 use std::{
    borrow::Cow,
    collections::BTreeMap,
@@ -32,31 +28,19 @@ use crate::{
    },
 };
 
-/// `mov w0, #1; ret`, which makes an evaluator report access.
 const RETURN_TRUE: [u8; 8] = [0x20, 0x00, 0x80, 0x52, 0xC0, 0x03, 0x5F, 0xD6];
-/// `str wzr, [x8]; ret`, which makes the expiry check report a valid build.
 const RETURN_VALID: [u8; 8] = [0x1F, 0x01, 0x00, 0xB9, 0xC0, 0x03, 0x5F, 0xD6];
 
-/// The Mach-O inside the framework, by the suffix of its archive path.
 const FRAMEWORK: &str = "PhoenixFatClient.framework/PhoenixFatClient";
-/// The Hermes bundle holding the Phoenix switch experiment.
 const JS_BUNDLE: &str = "Payload/Discord.app/main.jsbundle";
-/// The app's executable, which gets the load command for [`LOADER`].
 const EXECUTABLE: &str = "Payload/Discord.app/Discord";
-/// The app's `Info.plist`, where thinned IPAs list `UISupportedDevices`.
 const INFO_PLIST: &str = "Payload/Discord.app/Info.plist";
-/// Where the loader and, beside it, [`PLUGIN_BUNDLE`] go.
 const FRAMEWORKS: &str = "Payload/Discord.app/Frameworks/";
 const LOADER: &str = "libraven_loader.dylib";
-/// The path [`EXECUTABLE`] loads [`LOADER`] from.
 const LOADER_PATH: &str = "@executable_path/Frameworks/libraven_loader.dylib";
-/// Discord 358.0 asks for iOS 18.0 in its `Info.plist`, but every Mach-O in
-/// the app is built for 16.0 and weak-links the newer frameworks.
 const MINIMUM_OS: &str = "16.0";
 
-/// A piece of the patched IPA, in file order.
 pub enum Part<'a> {
-   /// This range of the input, unchanged.
    Copy(Range<usize>),
    Bytes(Cow<'a, [u8]>),
 }
@@ -67,7 +51,6 @@ enum Target {
    Bundle,
    Executable,
    InfoPlist,
-   /// Absent from builds that predate it, so not required.
    Aliases,
 }
 
@@ -98,12 +81,6 @@ impl Target {
    }
 }
 
-/// Opens the access gate, offers the Phoenix switch and adds `loader` with
-/// `plugins` to a decrypted IPA, handing the result to `emit` in order.
-///
-/// The patched and added files are stored uncompressed, and every other entry
-/// is a [`Part::Copy`] of its bytes in `ipa`. Only one patched file is in
-/// memory at a time, so a phone's browser can patch a 230 MB IPA.
 pub fn build_patched_ipa<'a, S: Source + ?Sized>(
    ipa: &S,
    loader: &'a [u8],
@@ -217,13 +194,8 @@ const LC_SEGMENT_64: u32 = 0x19;
 const LC_LOAD_DYLIB: u32 = 0xC;
 const LC_LOAD_WEAK_DYLIB: u32 = 0x8000_0018;
 const HEADER: usize = 32;
-/// `cmd`, `cmdsize`, the name's offset, timestamp and both versions.
 const DYLIB_COMMAND: u32 = 24;
 
-/// Adds an `LC_LOAD_WEAK_DYLIB` for `dylib` to a thin arm64 Mach-O, in the
-/// padding between its load commands and its first section. Weak, so a
-/// missing loader leaves Discord running without plugins. Does nothing when
-/// the binary already loads `dylib`.
 fn load_weak(path: &str, data: &mut [u8], dylib: &str) -> Result<(), Error> {
    let fail = |what: &str| Error::Host(format!("{path}: {what}"));
    let word = |data: &[u8], at: usize| {
@@ -291,11 +263,6 @@ fn load_weak(path: &str, data: &mut [u8], dylib: &str) -> Result<(), Error> {
    Ok(())
 }
 
-/// Makes the Phoenix switch experiment's default config its enabled variation,
-/// so Settings offers the switch without the staff flag.
-///
-/// The switch is a convenience, so a bundle it does not decode in is left as
-/// is rather than failing the whole patch.
 fn offer_switch(data: &mut [u8]) {
    let Ok(switch) = ios::switch_entrypoint(data) else {
       return;
@@ -307,13 +274,6 @@ fn offer_switch(data: &mut [u8]) {
    );
 }
 
-/// Makes both `ClientAccessGate` evaluators return true and the build expiry
-/// check report a valid build in a thin arm64 `PhoenixFatClient`. Both
-/// evaluators are patched because they share a lock and patching one crashes
-/// the client. A canary build otherwise disconnects and shows "Build expired"
-/// 14 days after it was built. The media viewer's favorite star patches go in
-/// too, since signed iOS code cannot be patched at runtime, and a build they
-/// miss on is left without them.
 fn patch_framework(path: &str, data: &mut [u8]) -> Result<(), Error> {
    let writes = {
       let file = MachOFile::parse(path, data).map_err(Error::Elf)?;
@@ -351,8 +311,6 @@ fn patch_framework(path: &str, data: &mut [u8]) -> Result<(), Error> {
    Ok(())
 }
 
-/// Removes `UISupportedDevices` from an XML `Info.plist` so thinned iPad IPAs
-/// can be sideloaded onto iPhones (which `UIDeviceFamily` already allows).
 fn strip_supported_devices(data: &mut Vec<u8>) {
    let Ok(text) = std::str::from_utf8(data) else {
       return;
@@ -375,8 +333,6 @@ fn strip_supported_devices(data: &mut Vec<u8>) {
    data.drain(line_start..remove_end);
 }
 
-/// Sets `MinimumOSVersion` in an XML `Info.plist` to [`MINIMUM_OS`] when it
-/// asks for a newer iOS.
 fn lower_minimum_os(data: &mut Vec<u8>) {
    let Ok(text) = std::str::from_utf8(data) else {
       return;

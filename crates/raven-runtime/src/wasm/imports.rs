@@ -1,10 +1,3 @@
-//! The host side of every `raven:plugin` import, and the dispatch from the
-//! runtime's hook points into the guests that registered for them.
-//!
-//! Registrations live in process-wide lists keyed by plugin name. Each one is
-//! owned by a resource in the guest's table, whose `Drop` takes it out, so a
-//! store dropped after a trap or an unload leaves nothing behind.
-
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -62,8 +55,6 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The URLs in Discord's replies to plugins' own GETs, which vouch for a
-/// rewrite handing them back, like a message fetched to fill a page.
 static SEEN: LazyLock<Mutex<crate::js::SeenUrls>> = LazyLock::new(Mutex::default);
 
 fn seen(url: &str) -> bool {
@@ -124,8 +115,6 @@ impl host::Host for Guest {
     }
 }
 
-/// The deepest node tree a plugin may build, since drawing one recurses on
-/// the host's stack.
 const TREE_DEPTH: usize = 64;
 
 impl<T: Send> host::HostWithStore<T> for HasSelf<Guest> {
@@ -151,22 +140,16 @@ impl guest_log::Host for Guest {
     }
 }
 
-/// A plugin's storage file, parsed once and written behind on the I/O pool.
-/// Every copy of a plugin shares it through [`stored`], so a replaced plugin
-/// reads writes still queued and two writers never race on one file.
 #[derive(Default)]
 pub(crate) struct Stored {
     values: Option<BTreeMap<String, Box<RawValue>>>,
-    /// `values` changed since the writer last took them.
     dirty: bool,
     writing: bool,
-    /// A write failed since the plugin last stored something.
     failed: bool,
 }
 
 static STORED: Mutex<BTreeMap<PathBuf, Weak<Mutex<Stored>>>> = Mutex::new(BTreeMap::new());
 
-/// The storage state for the file at `path`, shared while any copy holds it.
 pub(crate) fn stored(path: &Path) -> Arc<Mutex<Stored>> {
     let mut every = lock(&STORED);
     every.retain(|_, stored| stored.strong_count() > 0);
@@ -178,11 +161,9 @@ pub(crate) fn stored(path: &Path) -> Arc<Mutex<Stored>> {
     stored
 }
 
-/// Storage writers running or queued, which [`flush`] waits out.
 static WRITERS: Mutex<usize> = Mutex::new(0);
 static WRITTEN: Condvar = Condvar::new();
 
-/// Waits up to `wait` for queued storage writes to reach the disk.
 pub(crate) fn flush(wait: Duration) {
     let writers = lock(&WRITERS);
     drop(
@@ -192,8 +173,6 @@ pub(crate) fn flush(wait: Duration) {
     );
 }
 
-/// Writes a plugin's storage until it stops changing. Dropped unrun or
-/// unwound, it lets the next change start another.
 struct Writer(Option<Arc<Shared>>);
 
 impl Writer {
@@ -240,8 +219,6 @@ impl Drop for Writer {
 }
 
 impl Guest {
-    /// Runs `use_values` on the parsed file. A file that can't be read or
-    /// parsed is an error, so a write never replaces it.
     fn with_stored<R>(
         &self,
         use_values: impl FnOnce(&mut BTreeMap<String, Box<RawValue>>) -> R,
@@ -269,9 +246,6 @@ impl Guest {
         })
     }
 
-    /// Marks the file changed for the writer, so the store never waits on
-    /// serializing or the disk. Reports a write that failed since the last
-    /// change.
     fn write_behind(&self) -> Result<(), storage::StorageError> {
         let (start, failed) = {
             let mut stored = lock(&self.plugin.stored);
@@ -325,12 +299,10 @@ pub fn value_of(chosen: &Chosen) -> settings::Value {
         Chosen::Switch(on) => settings::Value::Switch(*on),
         Chosen::Number(number) => settings::Value::Number(*number),
         Chosen::Text(text) => settings::Value::Text(text.clone()),
-        // WIT has no multiselect, so a list here was saved by a JS plugin of the same name.
         Chosen::List(_) => settings::Value::None,
     }
 }
 
-/// The setting as the platform's settings page shows it.
 #[must_use]
 pub fn setting_of(spec: &settings::Spec, chosen: Option<&Chosen>) -> Setting {
     let control = match (&spec.kind, chosen) {
@@ -378,8 +350,6 @@ pub fn setting_of(spec: &settings::Spec, chosen: Option<&Chosen>) -> Setting {
     }
 }
 
-/// The keys shortcut `spec` listens for: the user's, or its default when
-/// they picked none or what they saved no longer reads.
 #[must_use]
 pub fn keys_of(spec: &settings::Shortcut, chosen: Option<&Chosen>) -> ShortcutSpec {
     match chosen {
@@ -394,7 +364,6 @@ pub fn keys_of(spec: &settings::Shortcut, chosen: Option<&Chosen>) -> ShortcutSp
     })
 }
 
-/// The shortcut as the platform's settings page shows it.
 #[must_use]
 pub fn shortcut_setting(spec: &settings::Shortcut, chosen: Option<&Chosen>) -> Setting {
     Setting {
@@ -409,11 +378,8 @@ pub fn shortcut_setting(spec: &settings::Shortcut, chosen: Option<&Chosen>) -> S
     }
 }
 
-/// The plugin and setting key of each shortcut [`KeyHold`] has the platform
-/// listen for, by its id.
 static SETTING_KEYS: Mutex<BTreeMap<u64, (String, String)>> = Mutex::new(BTreeMap::new());
 
-/// A shortcut the platform listens for, let go when dropped.
 pub struct KeyHold {
     id: u64,
     keys: ShortcutSpec,
@@ -472,7 +438,6 @@ impl settings::Host for Guest {
     }
 }
 
-/// A gateway registration, either side of Discord's handler.
 struct Hook {
     id: u64,
     session: Weak<Session>,
@@ -703,14 +668,12 @@ fn matches(filter: &gateway::Filter, json: &Json) -> bool {
         )
 }
 
-/// Whether any plugin hooks `event` on that side, checked before parsing it.
 fn hooked(event: EventId, rewrite: bool) -> bool {
     lock(&HOOKS)
         .iter()
         .any(|hook| hook.event == event && hook.rewrite == rewrite)
 }
 
-/// The registrations for `event` on one side of the handler, by plugin.
 fn hooks_for(event: EventId, rewrite: bool, json: &Json) -> Vec<(Weak<Session>, u32)> {
     lock(&HOOKS)
         .iter()
@@ -721,8 +684,6 @@ fn hooks_for(event: EventId, rewrite: bool, json: &Json) -> Vec<(Weak<Session>, 
         .collect()
 }
 
-/// The links in the text the hooks so far accepted, once a check needed
-/// them, so each check scans only the text a hook proposes.
 #[derive(Default)]
 struct Vouched(Option<Links>);
 
@@ -736,9 +697,6 @@ impl Vouched {
         self.added(permissions, || Links::in_payload(before), after)
     }
 
-    /// The host `after` points Discord at that the plugin has no grant for and
-    /// the accepted text `before` did not hold. Keeps `after`'s links when it
-    /// passes.
     fn added(
         &mut self,
         permissions: &Permissions,
@@ -759,8 +717,6 @@ impl Vouched {
     }
 }
 
-/// A payload's tree, matching the text the event goes on with, so its
-/// observers reuse it.
 pub struct Parsed(Arc<Mutex<Doc>>);
 
 pub enum Rewritten {
@@ -769,9 +725,6 @@ pub enum Rewritten {
     Replaced(String, Option<Parsed>),
 }
 
-/// Runs the rewrite hooks for `event` on `json`. Each sees the tree the ones
-/// before it left, and an edit a hook may not make, or one a trap cut short,
-/// goes back to the last accepted text.
 #[must_use]
 pub fn before(event: EventId, name: &str, json: &str) -> Rewritten {
     if !hooked(event, true) {
@@ -789,8 +742,6 @@ pub fn before(event: EventId, name: &str, json: &str) -> Rewritten {
         let Some(session) = session.upgrade() else {
             continue;
         };
-        // An earlier hook can retain an entity in its resource table, which must
-        // not see this hook's edits.
         if Arc::get_mut(&mut current).is_none() {
             let snapshot = lock(&current).parsed.clone();
             current = Doc::shared(snapshot);
@@ -842,7 +793,6 @@ pub fn before(event: EventId, name: &str, json: &str) -> Rewritten {
                 }
             }
         }
-        // The text came from this tree, or from Phoenix and parsed already.
         let Ok(tree) = serde_json::from_str(before) else {
             let Some(text) = accepted else {
                 return Rewritten::Kept(None);
@@ -854,16 +804,11 @@ pub fn before(event: EventId, name: &str, json: &str) -> Rewritten {
     let parsed = Some(Parsed(Arc::clone(&current)));
     match accepted {
         Some(text) => Rewritten::Replaced(text, parsed),
-        // An edit that went back still sends the payload as the tree writes it.
         None if edited => Rewritten::Replaced(lock(&current).parsed.to_string(), parsed),
         None => Rewritten::Kept(parsed),
     }
 }
 
-/// `json` as text, like `to_string`, when `serde_json` can parse it back. It
-/// refuses 128 levels of nesting, and an edit can nest a subtree that parsed
-/// alone below one that brings it past that, while the next rollback has to
-/// parse the accepted text.
 fn written(json: &Json) -> Option<String> {
     use std::io::{self, Write};
 
@@ -911,7 +856,6 @@ fn written(json: &Json) -> Option<String> {
     String::from_utf8(text).ok()
 }
 
-/// Runs the observers of `json`, reusing the tree [`before`] left for it.
 pub fn after(event: EventId, name: &str, json: &str, parsed: Option<Parsed>) {
     if !hooked(event, false) {
         return;
@@ -997,13 +941,11 @@ impl messages::HostSendHook for Guest {
     }
 }
 
-/// Whether any wasm plugin intercepts sends.
 #[must_use]
 pub fn intercepts_sends() -> bool {
     !lock(&SENDS).is_empty()
 }
 
-/// `text` after every wasm send hook, or `None` when one drops the send.
 #[must_use]
 pub fn on_send(text: String, channel: Option<&str>) -> Option<String> {
     let sends = lock(&SENDS)
@@ -1079,9 +1021,6 @@ impl gateway_send::HostSendHook for Guest {
     }
 }
 
-/// Runs the wasm send hooks `hooks` in turn on `frame`, a gateway frame with
-/// opcode `op` the client is about to send, each on the `d` the ones before it
-/// left. A gone, busy or trapped store keeps the frame.
 #[must_use]
 pub(crate) fn intercept_gateway_send(hooks: &[WasmSend], op: u32, frame: &str) -> SendAction {
     let Ok(mut fields) = serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(frame) else {
@@ -1255,7 +1194,6 @@ impl discord_write::Host for Guest {
     }
 }
 
-/// The plugin whose store `accessor` reaches.
 pub(crate) fn owner<T>(accessor: &Accessor<T, HasSelf<Guest>>) -> Arc<Shared> {
     accessor.with(|mut access| Arc::clone(&access.get().plugin))
 }
@@ -1292,8 +1230,6 @@ async fn api(
     .await
     .ok_or(discord::RequestError::Network)??;
     let body = String::from_utf8_lossy(&sent.body).into_owned();
-    // Not an error reply, which quotes back whatever the plugin sent, and not a
-    // write's.
     if method == "GET" && (200..300).contains(&sent.status) {
         remember(&Links::scan(&body));
     }
@@ -1413,7 +1349,6 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
             discord_write::VoiceAction::ToggleDeafen => crate::VoiceAction::ToggleDeafen,
             discord_write::VoiceAction::Leave => crate::VoiceAction::Leave,
         };
-        // A blocking hook holds up the UI thread the action runs on.
         if accessor.with(|mut access| access.get().blocking) {
             return Err("voice can't run from a blocking hook".to_owned());
         }
@@ -1447,15 +1382,12 @@ impl<T: Send> discord_write::HostWithStore<T> for HasSelf<Guest> {
     }
 }
 
-/// A body as a document the hooks share.
 #[derive(Clone)]
 struct BodyDoc {
     doc: Arc<Mutex<Doc>>,
-    /// Whether the body was JSON; when not, `doc` holds null.
     is_json: bool,
 }
 
-/// `bytes` as a document.
 fn parse_body(bytes: &[u8]) -> BodyDoc {
     let parsed = std::str::from_utf8(bytes)
         .ok()
@@ -1466,7 +1398,6 @@ fn parse_body(bytes: &[u8]) -> BodyDoc {
     }
 }
 
-/// A body as the guests see it: parsed when it is JSON, with its bytes.
 fn body_of(bytes: Arc<Vec<u8>>, writable: bool) -> (Lease, Body) {
     let BodyDoc { doc, is_json } = parse_body(&bytes);
     let lease = Lease::new(&doc, writable);
@@ -1478,13 +1409,11 @@ fn body_of(bytes: Arc<Vec<u8>>, writable: bool) -> (Lease, Body) {
     (lease, body)
 }
 
-/// The body after a handler's edits, when it made any.
 fn edited(lease: &Lease) -> Option<String> {
     let doc = lock(lease.doc());
     doc.changed.then(|| doc.parsed.to_string())
 }
 
-/// Whether `after` adds a host `plugin` has no grant for to `before`.
 fn adds_foreign(plugin: &Shared, before: &[u8], after: &str) -> bool {
     let (before, after) = (
         Links::scan(&String::from_utf8_lossy(before)),
@@ -1496,8 +1425,6 @@ fn adds_foreign(plugin: &Shared, before: &[u8], after: &str) -> bool {
         .is_some()
 }
 
-/// Runs the wasm request interceptors among `matched` on a request the client
-/// is about to send.
 #[must_use]
 pub fn intercept_request(matched: &[u64], method: &str, path: &str, body: &[u8]) -> RequestAction {
     use crate::wasm::bindings::exports::raven::plugin::discord_write_handler::RequestVerdict;
@@ -1563,11 +1490,9 @@ pub fn intercept_request(matched: &[u64], method: &str, path: &str, body: &[u8])
     }
 }
 
-/// A response as the hooks so far left it, parsed once for all of them.
 struct Draft {
     status: i32,
     bytes: Arc<Vec<u8>>,
-    /// `bytes` parsed, once a hook needed them.
     doc: Option<BodyDoc>,
     vouched: Vouched,
 }
@@ -1582,10 +1507,8 @@ impl Draft {
         }
     }
 
-    /// The document the next hook sees.
     fn doc(&mut self, writes: bool) -> BodyDoc {
         let body = self.doc.get_or_insert_with(|| parse_body(&self.bytes));
-        // Even a finished writer can retain a readable entity in its resource table.
         if writes && Arc::get_mut(&mut body.doc).is_none() {
             let snapshot = lock(&body.doc).parsed.clone();
             body.doc = Doc::shared(snapshot);
@@ -1602,8 +1525,6 @@ impl Draft {
     }
 }
 
-/// Runs the wasm response hooks among `matched`, in order, and returns the
-/// response the client sees.
 #[must_use]
 pub fn intercept_response(
     matched: &[u64],
@@ -1631,8 +1552,6 @@ pub fn intercept_response(
         let request = endpoint::request(method_enum, path);
         let code = u16::try_from(draft.status).unwrap_or(0);
         let BodyDoc { doc, is_json } = draft.doc(writes);
-        // Observers can't edit, so only a writer clears the mark, and an
-        // observer still reading doesn't hold up the next hook.
         if writes {
             lock(&doc).changed = false;
         }
@@ -1675,11 +1594,8 @@ pub fn intercept_response(
             continue;
         }
         let replaced = rx.recv_timeout(crate::discord::TIMEOUT);
-        // A handler that timed out may still run, and its edits stop here.
         lease.end();
         let Ok(replaced) = replaced else {
-            // It may still read the tree, or hold its lock, so the next writer
-            // gets one of its own without waiting on it.
             draft.doc = None;
             continue;
         };
@@ -1863,11 +1779,9 @@ impl<T: Send> native::HostWithStore<T> for HasSelf<Guest> {
     }
 }
 
-/// Which mounted node a platform id belongs to.
 struct Mount {
     session: Weak<Session>,
     tag: u32,
-    /// The plugin and slot of a button in a mount slot.
     placed: Option<(String, MountSlot)>,
 }
 
@@ -1875,7 +1789,6 @@ static MOUNTS: Mutex<BTreeMap<u64, Mount>> = Mutex::new(BTreeMap::new());
 
 pub struct Node(pub(crate) Arc<Mutex<NodeData>>);
 
-/// What a `floating-panel` record asks the platform for.
 const fn panel_look(panel: &ui::FloatingPanel) -> crate::platform::FloatingPanelLook {
     crate::platform::FloatingPanelLook {
         at: panel.at,
@@ -1898,8 +1811,6 @@ const fn panel_look(panel: &ui::FloatingPanel) -> crate::platform::FloatingPanel
     }
 }
 
-/// A mounted button, a held shortcut, an open page or a folder picture, which
-/// comes down when dropped.
 pub enum Mounted {
     Button(u64),
     Shortcut(u64),
@@ -1942,7 +1853,6 @@ impl Drop for Mounted {
     }
 }
 
-/// A `tweaks` switch or hidden view a plugin holds.
 pub struct Held(Holding);
 
 impl Drop for Held {
@@ -1987,7 +1897,6 @@ impl Guest {
         .map_err(refusal)
     }
 
-    /// Takes what each switch that is on holds, and lets go of the rest.
     pub(crate) fn sync_holds(&mut self) {
         let wanted = {
             let chosen = lock(&self.plugin.chosen);
@@ -2015,7 +1924,6 @@ impl Guest {
                 Ok(holding) => {
                     self.holds.insert(key, Held(holding));
                 }
-                // Desktop-only tweaks are switches with nothing to hold on phones.
                 Err(ui::UiError::NotOnThisPlatform) => {}
                 Err(err) => log::warn!("[{}] {key} holds nothing: {err:?}", self.plugin.name),
             }
@@ -2023,8 +1931,6 @@ impl Guest {
         self.sync_keys();
     }
 
-    /// Has the platform listen for each shortcut's current keys, moving the
-    /// ones the user changed.
     fn sync_keys(&mut self) {
         let wanted = {
             let chosen = lock(&self.plugin.chosen);
@@ -2115,14 +2021,11 @@ impl Guest {
     }
 }
 
-/// A wasm user panel, and the platform ids its buttons hold until it is drawn
-/// anew.
 pub struct UserPanel {
     id: u64,
     buttons: Vec<PanelButtonId>,
 }
 
-/// A user panel button's tag and the platform id its presses come back as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PanelButtonId {
     tag: u32,
@@ -2142,10 +2045,6 @@ impl Drop for UserPanel {
     }
 }
 
-/// The platform id for each button tag in `tags`. A button keeps the id a
-/// button with its tag held in `held`, so a press on the frame still on
-/// screen means the same thing after a redraw; a tag new to the panel gets
-/// `fresh()`.
 fn button_ids(
     tags: &[u32],
     held: &[PanelButtonId],
@@ -2167,9 +2066,6 @@ fn button_ids(
 }
 
 impl Guest {
-    /// `panel` as the platform draws it, its buttons with the ids in `ids`.
-    /// An image the plugin has no grant for is left out, and so is such an
-    /// icon, so its button shows its label.
     fn panel_spec(&self, panel: ui::Panel, ids: &[PanelButtonId]) -> PanelSpec {
         let buttons = panel
             .buttons
@@ -2200,9 +2096,6 @@ impl Guest {
         }
     }
 
-    /// Draws user panel `held` as `panel`, or hides it with `None`. Buttons
-    /// keep their ids across redraws by tag, and only ids no button holds any
-    /// more are let go.
     fn show_user_panel(&mut self, held: &Resource<UserPanel>, panel: Option<ui::Panel>) {
         let Ok(user_panel) = self.table.get(held) else {
             return;
@@ -2255,8 +2148,6 @@ impl ui::HostUserPanel for Guest {
 }
 
 impl Guest {
-    /// A node drawing `made`, a control only the platform's own component
-    /// draws, where the platform has it.
     fn create_control(
         &mut self,
         tag: u32,
@@ -2272,8 +2163,6 @@ impl Guest {
             .map_err(|_| ui::UiError::NotOnThisPlatform)
     }
 
-    /// Swaps what `node` draws for `made`, of the same kind of control. The
-    /// plugin's pick or state replaces the user's.
     fn update_made(&self, node: &Resource<Node>, made: Made) -> Result<(), ui::UiError> {
         let tree = self.tree(node)?;
         let mut data = lock(&tree);
@@ -2288,8 +2177,6 @@ impl Guest {
     }
 }
 
-/// Refuses a slider Discord's `SliderState::new` would panic on (a range
-/// running backwards) or that could never move.
 fn check_slider(slider: &ui::Slider) -> Result<(), ui::UiError> {
     let finite = [slider.min, slider.max, slider.step, slider.value]
         .into_iter()
@@ -2305,9 +2192,6 @@ fn check_slider(slider: &ui::Slider) -> Result<(), ui::UiError> {
     Ok(())
 }
 
-/// Refuses a panel corner or size that is not a finite number, a negative
-/// size, and a minimum width above the maximum, none of which a card can be
-/// laid out with.
 fn check_look(panel: &ui::FloatingPanel) -> Result<(), ui::UiError> {
     let size = |px: f32| px.is_finite() && px >= 0.0;
     let corner = panel.at.is_none_or(|(x, y)| x.is_finite() && y.is_finite());
@@ -2326,10 +2210,6 @@ fn check_look(panel: &ui::FloatingPanel) -> Result<(), ui::UiError> {
     }
 }
 
-/// Refuses a range that could never be drawn or dragged: ends a float cannot
-/// tell apart divide a fraction by zero, a low end above the high one would
-/// draw a backwards fill, and a step its span is not a whole number of would
-/// snap the top of the track below `max`.
 fn check_range(range: &ui::Range) -> Result<(), ui::UiError> {
     let finite = [range.min, range.max, range.step, range.low, range.high]
         .into_iter()
@@ -2374,7 +2254,6 @@ fn button_of(node: &NodeData) -> Option<ButtonSpec> {
     })
 }
 
-/// Redraws the mounted button at or above `tree`, whose dropdown rows come from its children.
 fn update_mounted(tree: &Arc<Mutex<NodeData>>) {
     let mut at = Some(Arc::clone(tree));
     while let Some(node) = at {
@@ -2844,7 +2723,6 @@ impl ui::Host for Guest {
             .ok_or(ui::UiError::NotOnThisPlatform)?
             .set_floating_panel(id, &look)
             .map_err(|refused| {
-                // A page or dialog is still open, where a closed panel is not.
                 match refused {
                     UiRefusal::NotFoundInThisBuild if pages::is_open(id) => ui::UiError::WrongKind,
                     refused => refusal(refused),
@@ -2996,7 +2874,6 @@ pub(crate) fn place_here() -> Place {
     }
 }
 
-/// Sends a press to the plugin that mounted the button with platform id `id`.
 pub fn pressed(id: u64) {
     let setting = lock(&SETTING_KEYS).get(&id).cloned();
     match setting {
@@ -3005,7 +2882,6 @@ pub fn pressed(id: u64) {
     }
 }
 
-/// The slots `plugin` has a button in.
 #[must_use]
 pub fn slots(plugin: &str) -> Vec<MountSlot> {
     lock(&MOUNTS)
@@ -3016,7 +2892,6 @@ pub fn slots(plugin: &str) -> Vec<MountSlot> {
         .collect()
 }
 
-/// Presses the button `plugin` has in `slot`, and whether it has one.
 #[must_use]
 pub fn press_slot(plugin: &str, slot: MountSlot) -> bool {
     let id = lock(&MOUNTS).iter().find_map(|(&id, mount)| {
@@ -3026,7 +2901,6 @@ pub fn press_slot(plugin: &str, slot: MountSlot) -> bool {
     id.inspect(|&id| pressed(id)).is_some()
 }
 
-/// A press on the dropdown row of button `id` sending `toggled` to `tag`.
 pub fn menu_toggled(id: u64, tag: u32, on: bool) {
     send_mounted(id, Some(tag), UiEvent::Toggled(on));
 }
@@ -3151,8 +3025,6 @@ mod tests {
         );
     }
 
-    /// A refused rewrite goes back to the accepted text by parsing it, which
-    /// gives the hooks after it the tree that text was written from.
     #[test]
     fn a_tree_parses_back_from_its_text() {
         let tree = serde_json::json!({
@@ -3206,14 +3078,11 @@ mod tests {
         };
         let held = button_ids(&[0, 1, 2, 3], &[], &mut fresh);
         assert_eq!(held, ids(&[(0, 101), (1, 102), (2, 103), (3, 104)]));
-        // Redrawn the same, every button keeps its id.
         assert_eq!(button_ids(&[0, 1, 2, 3], &held, &mut fresh), held);
-        // A button gone doesn't hand its id to the one after it.
         assert_eq!(
             button_ids(&[1, 2, 3], &held, &mut fresh),
             ids(&[(1, 102), (2, 103), (3, 104)])
         );
-        // A new tag gets a new id, and repeated tags each keep one.
         assert_eq!(
             button_ids(&[5, 0, 0], &ids(&[(0, 101), (0, 107)]), &mut fresh),
             ids(&[(5, 105), (0, 101), (0, 107)])

@@ -1,23 +1,3 @@
-//! Element rules ([`raven_themes::elements`]) applied to Discord's elements
-//! as each is laid out or painted.
-//!
-//! What the rules need is located in `install`, as Discord starts, and a
-//! function is hooked only while the rules in effect need it: the UI thread's
-//! theme flush puts each hook in or takes it out. A hook whose rules went out
-//! of effect before it did passes its call straight on.
-//!
-//! `mana_theme` publishes the active theme's rules here with its tokens, from
-//! whatever thread applied the theme, and the font files they bring are read
-//! off its lock. The UI thread's theme flush puts the newest in effect for
-//! Discord's mode and hands the fonts to GPUI. Layout and painting run on that
-//! thread too, so the hooks read the rules in effect without a lock. The
-//! fonts need no hook and are handed over on every platform.
-//!
-//! If anything of element rules fails, a locator, a hook or a panic inside
-//! one, they are off for the rest of the run: every hook passes its calls on,
-//! and the theme's tokens and the rest of Raven carry on.
-
-/// A [`Hook`] whose detour hands its [`Call`] to `$run`.
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 macro_rules! hook {
     ($what:literal, $run:expr) => {{
@@ -43,7 +23,6 @@ macro_rules! hook {
                 x: [x0, x1, x2, x3, x4, x5, x6, x7],
                 d: [d0, d1, d2, d3, d4, d5, d6, d7],
             };
-            // SAFETY: Discord's own call of the hooked function.
             unsafe { $run(call) }
         }
         $crate::elements::Hook {
@@ -55,13 +34,10 @@ macro_rules! hook {
     }};
 }
 
-/// A [`Hook`] whose detour hands its [`Call`] to `$run`, through
-/// [`win64::enter`].
 #[cfg(all(windows, target_arch = "x86_64"))]
 macro_rules! hook {
    ($what:literal, $run:expr) => {{
       unsafe extern "C-unwind" fn run(call: &$crate::elements::Call) -> usize {
-         // SAFETY: Discord's own call of the hooked function.
          unsafe { $run(*call) }
       }
       #[unsafe(naked)]
@@ -127,7 +103,6 @@ use raven_themes::{
 
 use crate::{gpui_font::Handed, mana_theme::color_to_hsla, notices};
 
-/// What the hooks need from the binary, found in `install`.
 struct Found {
     layout: ElementLayout,
     styles: ElementStyles,
@@ -139,13 +114,7 @@ struct Found {
 }
 
 impl Found {
-    /// The ID stack of `window`, unless it is null.
-    ///
-    /// # Safety
-    /// `window` is null or the live `Window` Discord is laying out or painting
-    /// in.
     unsafe fn stack(&self, window: usize) -> Option<path::Stack<'_>> {
-        // SAFETY: forwarded from the caller.
         (window != 0).then(|| unsafe {
             path::Stack::of(window as *const u8, &self.layout.id_stack, &self.names)
         })?
@@ -153,21 +122,12 @@ impl Found {
 }
 
 static FOUND: OnceLock<Found> = OnceLock::new();
-/// Why element rules are off for this run.
 static OFF: Mutex<Option<String>> = Mutex::new(None);
-/// Whether the debug shell is recording the IDs of the containers Discord
-/// lays out.
 static RECORDING: AtomicBool = AtomicBool::new(false);
-/// The ID paths recorded, root first, with how many times each was laid out.
 static SEEN: Mutex<BTreeMap<Vec<String>, u64>> = Mutex::new(BTreeMap::new());
-/// How many paths a recording keeps: some IDs carry a number, such as a
-/// message's.
 const MOST_SEEN: usize = 4096;
-/// The ID path the debug shell paints over, while one is set.
 static LIT: Mutex<Option<Vec<String>>> = Mutex::new(None);
-/// Whether `LIT` holds a path, so a layout checks it without the lock.
 static LIGHTING: AtomicBool = AtomicBool::new(false);
-/// A highlight changed since the last flush, which then redraws.
 static LIT_CHANGED: AtomicBool = AtomicBool::new(false);
 static PUBLISHED: Mutex<Published> = Mutex::new(Published {
     read: None,
@@ -176,50 +136,35 @@ static PUBLISHED: Mutex<Published> = Mutex::new(Published {
     new: false,
 });
 
-/// The newest rules `apply` was given, and the font files they bring.
 struct Published {
-    /// As read, problems and all, though it holds no rule.
     read: Option<Arc<Elements>>,
     elements: Option<Arc<Elements>>,
-    /// Empty until the files are read.
     fonts: Fonts,
-    /// Not yet taken by a flush.
     new: bool,
 }
 
-/// Each `url()` of the faces whose file was read, with the families in it.
 type Fonts = Vec<(String, Vec<String>)>;
 
 thread_local! {
-   /// The rules in effect, on the UI thread.
    static IN_EFFECT: RefCell<Option<Rc<InEffect>>> = const { RefCell::new(None) };
    static FLUSHED: RefCell<Flushed> = RefCell::default();
 }
 
-/// What a recording has seen, for the debug shell's `/themes/elements`.
 #[derive(serde::Serialize)]
 pub struct Recorded {
-    /// Whether this build's containers can be hooked, as element rules need.
     pub supported: bool,
     pub recording: bool,
-    /// The ID path painted over, if any.
     pub lit: Option<Vec<String>>,
-    /// The ID of each container laid out with one, most often first.
     pub elements: Vec<SeenId>,
 }
 
 #[derive(serde::Serialize)]
 pub struct SeenId {
     pub id: String,
-    /// The IDs from the window's root down to it, its own last.
     pub path: Vec<String>,
-    /// How many times it was laid out while recording.
     pub count: u64,
 }
 
-/// Starts or stops recording the IDs of the containers Discord lays out,
-/// forgetting what was recorded on `reset`. The hook goes in or out at the
-/// next flush.
 pub fn record(on: bool, reset: bool) -> Recorded {
     if reset {
         SEEN.lock().unwrap_or_else(PoisonError::into_inner).clear();
@@ -229,8 +174,6 @@ pub fn record(on: bool, reset: bool) -> Recorded {
     recorded()
 }
 
-/// Paints over each container laid out at the ID path `lit`, root first, or
-/// stops with none.
 pub fn light(lit: Option<Vec<String>>) -> Recorded {
     let lit = lit.filter(|path| !path.is_empty());
     LIGHTING.store(lit.is_some(), Ordering::Release);
@@ -240,7 +183,6 @@ pub fn light(lit: Option<Vec<String>>) -> Recorded {
     recorded()
 }
 
-/// What the recording has seen so far.
 pub fn recorded() -> Recorded {
     let mut elements = SEEN
         .lock()
@@ -262,15 +204,11 @@ pub fn recorded() -> Recorded {
     }
 }
 
-/// Whether the debug shell records or paints containers, which needs the
-/// layout hook.
 fn inspecting() -> bool {
     (RECORDING.load(Ordering::Acquire) || LIGHTING.load(Ordering::Acquire))
         && OFF.lock().unwrap_or_else(PoisonError::into_inner).is_none()
 }
 
-/// Counts one layout of a container at `path`, its own ID last, while
-/// recording. Whether `path` is the one painted over.
 fn seen(path: &[&[u8]]) -> bool {
     let lit = LIGHTING.load(Ordering::Acquire)
         && LIT
@@ -299,8 +237,6 @@ fn seen(path: &[&[u8]]) -> bool {
     lit
 }
 
-/// Locates what element rules hook where they run, and says nothing elsewhere
-/// until a theme brings them.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     if !elements_target(Isa::HOST, image.format) {
         *OFF.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -337,7 +273,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 }
 
 impl Found {
-    /// Where each of [`hooks`] goes.
     const fn targets(&self) -> [usize; 7] {
         [
             self.layout.div_layout,
@@ -351,14 +286,11 @@ impl Found {
     }
 }
 
-/// Every hook, in the order of [`Found::targets`], and whether `sheet` needs
-/// it.
 fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
     let ending = |target| sheet.is_some_and(|sheet| sheet.index.any_ending_in(target));
     let [glyph, picture, svg, quad] = &paint::HOOKS;
     [
         (&layout::DIV, sheet.is_some_and(lays_out) || inspecting()),
-        // The request also reads the rem size, which painted `px` follow.
         (
             &layout::NODE,
             ending(Target::Node) || sheet.is_some_and(paints_px),
@@ -371,9 +303,6 @@ fn hooks(sheet: Option<&Sheet>) -> [(&'static Hook, bool); 7] {
     ]
 }
 
-/// Puts in the hooks `sheet` needs and takes out the others. On the UI thread
-/// at the flush only. If one does not go in, element rules go off and every
-/// hook comes out.
 fn sync(sheet: Option<&Sheet>) {
     let Some(found) = FOUND.get() else {
         return;
@@ -398,8 +327,6 @@ fn sync(sheet: Option<&Sheet>) {
     }
 }
 
-/// Whether a part `sheet` paints has a `px` length, which follows the rem size
-/// only the layout request reads.
 fn paints_px(sheet: &Sheet) -> bool {
     sheet.rules.iter().any(|rule| {
         matches!(rule.target(), Target::Box | Target::Icon | Target::Image)
@@ -410,8 +337,6 @@ fn paints_px(sheet: &Sheet) -> bool {
     })
 }
 
-/// Switches element rules off for the rest of the run, at once on the UI
-/// thread and everywhere at the next flush.
 fn off(why: String) {
     let mut off = OFF.lock().unwrap_or_else(PoisonError::into_inner);
     if off.is_some() {
@@ -424,7 +349,6 @@ fn off(why: String) {
     crate::mana_theme::request_apply();
 }
 
-/// Tells the user once that the theme's element rules are not applied.
 fn tell(why: &str) {
     static TOLD: Once = Once::new();
     TOLD.call_once(|| {
@@ -436,17 +360,12 @@ fn tell(why: &str) {
     });
 }
 
-/// Runs a hook's own work, and switches element rules off if it panics.
 fn guard(what: &str, work: impl FnOnce()) {
     if panic::catch_unwind(AssertUnwindSafe(work)).is_err() {
         off(format!("a panic while {what}"));
     }
 }
 
-/// Publishes `elements`, the rules of the active theme `file`, for the next
-/// flush, and reports what reading them left out, rules or none. Their font
-/// files are read on a thread of their own, since `apply` runs under the
-/// theme's lock, and published when they are.
 pub fn apply(elements: Option<&Arc<Elements>>, file: &str, home: Option<&Path>) {
     let mut published = PUBLISHED.lock().unwrap_or_else(PoisonError::into_inner);
     if published.read.as_ref() == elements {
@@ -492,7 +411,6 @@ pub fn apply(elements: Option<&Arc<Elements>>, file: &str, home: Option<&Path>) 
             crate::mana_theme::request_apply();
         }
     };
-    // A test reads them at once, under no lock of the UI's.
     if cfg!(test) {
         read();
     } else if let Err(err) = std::thread::Builder::new()
@@ -503,9 +421,6 @@ pub fn apply(elements: Option<&Arc<Elements>>, file: &str, home: Option<&Path>) 
     }
 }
 
-/// Reads the font files of `faces`, those inside the themes folder. None is
-/// taken back: Discord keeps the fonts it looked up, and may look for their
-/// family again.
 fn fonts(faces: &[Face], file: &str, home: Option<&Path>) -> Fonts {
     let themes = home.map(|home| home.join("themes"));
     let contained = |url: &str| {
@@ -533,23 +448,18 @@ fn fonts(faces: &[Face], file: &str, home: Option<&Path>) -> Fonts {
         .collect()
 }
 
-/// Puts the newest published rules in effect for Discord's `mode`: whether
-/// Discord has to draw everything again. On the UI thread only.
 pub fn flush(mode: ThemeMode) -> bool {
     FLUSHED
         .try_with(|flushed| flushed.borrow_mut().flush(mode))
         .unwrap_or(false)
 }
 
-/// What the flush keeps from one to the next.
 #[derive(Default)]
 struct Flushed {
     elements: Option<Arc<Elements>>,
     fonts: Fonts,
-    /// What the last flush put in effect, which `off` may have taken since.
     showing: Option<(Arc<Elements>, ThemeMode)>,
     generation: u64,
-    /// Whether the hooks went in for the debug shell.
     recording: bool,
 }
 
@@ -606,19 +516,11 @@ impl Flushed {
                 generation,
             })
         }));
-        // Cloned, since a hook that does not go in takes it.
         let now = sheet(|_| true);
         sync(now.as_deref().map(Deref::deref));
         repaint
     }
 
-    /// Makes Discord's families stand for those the faces of `elements` name: a
-    /// `local()` family, or the one family in a `url()`'s file. A `url()` face
-    /// named for its file's own family only registers it. A `local()` face
-    /// naming a family the theme brings in files, none of which was read, is
-    /// left out unless that family is installed, as CSS leaves out a `local()`
-    /// font that is not there. Without `elements`, Discord's families are their
-    /// own. Whether that changed a family.
     fn fonts(&self, elements: Option<&Elements>) -> bool {
         let Some(elements) = elements else {
             return crate::gpui_font::set_theme([]).0;
@@ -681,8 +583,6 @@ impl Flushed {
     }
 }
 
-/// Every register an argument can be in: the integer ones, then the float
-/// ones whole.
 #[cfg(not(all(windows, target_arch = "x86_64")))]
 type PassFn = unsafe extern "C-unwind" fn(
     usize,
@@ -702,21 +602,15 @@ type PassFn = unsafe extern "C-unwind" fn(
     f64,
     f64,
 ) -> usize;
-/// Called through [`win64::forward`], which fills every place.
 #[cfg(all(windows, target_arch = "x86_64"))]
 type PassFn = unsafe extern "C" fn();
 
-/// Win64 has four float registers, each standing for an argument's place.
 const FLOATS: usize = if cfg!(all(windows, target_arch = "x86_64")) {
     4
 } else {
     8
 };
 
-/// The registers of one call, so that a hook passes on whatever the function
-/// takes, and not only what the hook reads: the first eight integer
-/// arguments, or on Win64 the first eight places ([`win64`]), and the float
-/// registers.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 struct Call {
@@ -725,8 +619,6 @@ struct Call {
 }
 
 impl Call {
-    /// Float argument `index`, which comes after `ints` integer ones, as an
-    /// `f32`: Win64 places it after them, as `Isa::int_arg` counts.
     fn float(&self, index: usize, ints: usize) -> f32 {
         let at = if cfg!(all(windows, target_arch = "x86_64")) {
             index + ints
@@ -740,8 +632,6 @@ impl Call {
         f32::from_bits(u32::try_from(bits & u64::from(u32::MAX)).unwrap_or(0))
     }
 
-    /// Integer argument `index`, which comes after `floats` float ones: Win64
-    /// places it after them too.
     fn int(&self, index: usize, floats: usize) -> usize {
         let at = if cfg!(all(windows, target_arch = "x86_64")) {
             index + floats
@@ -751,13 +641,8 @@ impl Call {
         self.x.get(at).copied().unwrap_or(0)
     }
 
-    /// Calls `target` with these registers.
-    ///
-    /// # Safety
-    /// `target` takes the arguments this call holds.
     unsafe fn invoke(&self, target: PassFn) -> usize {
         #[cfg(all(windows, target_arch = "x86_64"))]
-        // SAFETY: forwarded from the caller.
         return unsafe { win64::forward(target, self) };
         #[cfg(not(all(windows, target_arch = "x86_64")))]
         {
@@ -765,7 +650,6 @@ impl Call {
                 x: [x0, x1, x2, x3, x4, x5, x6, x7],
                 d: [d0, d1, d2, d3, d4, d5, d6, d7],
             } = *self;
-            // SAFETY: forwarded from the caller.
             unsafe {
                 target(
                     x0, x1, x2, x3, x4, x5, x6, x7, d0, d1, d2, d3, d4, d5, d6, d7,
@@ -775,34 +659,20 @@ impl Call {
     }
 }
 
-/// A function element rules run in front of while they need it.
 struct Hook {
     what: &'static str,
     detour: PassFn,
-    /// The entry that runs the original, which sunhook writes before the jump
-    /// to the detour, and which stays for a detour still running after the
-    /// hook comes out.
     original: AtomicPtr<c_void>,
-    /// The hook while it is in.
     inline: Mutex<Option<Inline>>,
 }
 
 impl Hook {
-    /// Runs the original function.
-    ///
-    /// # Safety
-    /// `call` is Discord's own call of it, or has the arguments it takes, and
-    /// the hook went in.
     unsafe fn pass(&self, call: &Call) -> usize {
         let original = self.original.load(Ordering::Acquire);
-        // SAFETY: an entry of the hooked function, which went in before its
-        // detour could run.
         let original = unsafe { std::mem::transmute::<*mut c_void, PassFn>(original) };
-        // SAFETY: forwarded from the caller.
         unsafe { call.invoke(original) }
     }
 
-    /// Puts the hook on `target` in or takes it out: whether that changed it.
     fn set(&'static self, target: usize, wanted: bool) -> Result<bool, String> {
         let mut inline = self.inline.lock().unwrap_or_else(PoisonError::into_inner);
         let was = inline.is_some();
@@ -812,22 +682,10 @@ impl Hook {
             (None, true) => {
                 let target = NonNull::new(target as *mut c_void).ok_or("no function")?;
                 let detour = NonNull::new(self.detour as *mut c_void).ok_or("no detour")?;
-                // SAFETY: `target` starts a function in Discord's code (`install`
-                // checked) whose arguments the detour passes on, as `passes_on`
-                // checked. Only Discord's UI thread runs the hooked functions,
-                // and the flush that runs this is on it, so no thread is in the
-                // first instructions sunhook rewrites. The UI thread can be
-                // further inside one: a flush runs from a view's render, inside
-                // the layout of the `Div`s around that view, which returns into
-                // code left as it was.
                 let hook = unsafe { Inline::attach_into(target, detour, &self.original) };
                 *inline = Some(hook.map_err(|err| err.to_string())?);
             }
             (Some(hook), false) => {
-                // SAFETY: as above, the UI thread is the only one in the hooked
-                // function, and runs this. A detour it is still inside returns
-                // through the trampoline it called, which sunhook frees 15 seconds
-                // after the hook comes out, and `original` stays for it.
                 unsafe { hook.detach() }.map_err(|err| err.to_string())?;
             }
         }
@@ -836,11 +694,9 @@ impl Hook {
     }
 }
 
-/// The rules of the mode in effect.
 struct InEffect {
     elements: Arc<Elements>,
     mode: ThemeMode,
-    /// Counts what the flush put in effect, for what is kept per sheet.
     generation: u64,
 }
 
@@ -852,9 +708,6 @@ impl Deref for InEffect {
     }
 }
 
-/// Whether `sheet` has rules applied as an element is laid out, which the
-/// layout hooks need to follow the path: `::before` and `::after` are
-/// elements added to a container as it is.
 fn lays_out(sheet: &Sheet) -> bool {
     let ending = |target| sheet.index.any_ending_in(target);
     sheet.index.has_containers()
@@ -863,14 +716,11 @@ fn lays_out(sheet: &Sheet) -> bool {
             .any(ending)
 }
 
-/// What `background-tint: by` makes of Discord's solid color `under`.
 fn tint(under: [f32; 4], by: Color) -> [f32; 4] {
     let [hue, saturation, lightness, alpha] = color_to_hsla(by, None);
     [hue, saturation, lightness, under[3] * alpha]
 }
 
-/// The rules in effect, if there are any and they are `wanted`. Asked for
-/// every glyph painted, so it clones nothing to say no.
 fn sheet(wanted: impl FnOnce(&Sheet) -> bool) -> Option<Rc<InEffect>> {
     IN_EFFECT
         .try_with(|now| now.borrow().as_ref().filter(|sheet| wanted(sheet)).cloned())
@@ -939,9 +789,6 @@ mod tests {
         flush(ThemeMode::Dark);
     }
 
-    /// Rules applied from another thread take effect only when the UI thread
-    /// flushes, in Discord's mode; a mode switch redraws only when the theme
-    /// has rules.
     #[test]
     fn rules_take_effect_at_the_flush_in_discords_mode() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
@@ -973,8 +820,6 @@ mod tests {
         reset();
     }
 
-    /// A panic in a hooked function unwinds through the hook to its caller,
-    /// as Discord's Rust expects of a call.
     #[test]
     fn a_panic_unwinds_through_a_hook() {
         unsafe fn panics(_: Call) -> usize {
@@ -985,13 +830,10 @@ mod tests {
             x: [0; 8],
             d: [0.0; super::FLOATS],
         };
-        // SAFETY: the detour reads nothing.
         let unwound = std::panic::catch_unwind(|| unsafe { call.invoke(hook.detour) });
         assert!(unwound.is_err());
     }
 
-    /// However element rules fail, they go off as a whole, stay off when the
-    /// theme is applied again, and the theme's tokens show as before.
     #[test]
     fn failing_element_rules_leave_the_tokens_alone() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1041,8 +883,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// A url face's name stands for the family in its file, so a theme can
-    /// make `gg sans` a font it brings.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_url_face_makes_its_name_the_family_in_its_file() {
@@ -1065,8 +905,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    /// A `local()` face naming a family the theme's files were to bring, none
-    /// of them there, leaves Discord's family its own.
     #[test]
     fn a_local_face_needs_its_family_there() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);

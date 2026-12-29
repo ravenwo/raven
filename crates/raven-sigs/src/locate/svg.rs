@@ -1,6 +1,3 @@
-//! GPUI's `Svg` builders and Discord's asset loader, both found from a bundled
-//! icon every build so far draws with `svg().path(..)`.
-
 use crate::{
     Found,
     index::{
@@ -18,26 +15,15 @@ use crate::{
 
 const BUNDLED_SVG: &[u8] = b"features_ui/platform-spotify.svg";
 
-/// GPUI's `Svg` element builders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SvgBuilders {
-    /// `svg()`: `(sret, &caller_location) -> Svg`.
     pub new: usize,
-    /// `Svg::path`: `(sret, svg, &'static str ptr, len) -> Svg`.
     pub path: usize,
-    /// `Svg::into_any_element`: `(sret, svg) -> AnyElement`.
     pub into_any: usize,
-    /// `Svg`'s size, which `into_any` moves.
     pub size: usize,
-    /// Where `Svg` keeps its boxed `StyleRefinement`.
     pub style_box: usize,
 }
 
-/// Locates [`SvgBuilders`] in the function drawing `BUNDLED_SVG`.
-///
-/// `svg()` is the call before the path is loaded, `path` the call after it,
-/// and `into_any` the last call writing the function's own return slot. A
-/// style setter on the way loads the style box from the `Svg` it takes.
 pub fn svg_builders(ix: &Index<'_>) -> Found<SvgBuilders> {
     let mut draws = ix
         .text(BUNDLED_SVG)
@@ -71,8 +57,6 @@ fn builders_in(ix: &Index<'_>, func: crate::index::Func<'_>, load: usize) -> Fou
     let (Some(first), Some(second), Some(size_arg)) = (isa.arg(0), isa.arg(1), isa.arg(2)) else {
         return Err("no argument registers".to_owned());
     };
-    // macOS arm64 sets up a call's return slot and arguments in outlined stubs,
-    // so a stub can be the first call after the path load.
     let steps = func.flat_steps();
     let at = steps
         .iter()
@@ -119,8 +103,6 @@ fn builders_in(ix: &Index<'_>, func: crate::index::Func<'_>, load: usize) -> Fou
                 })
         })
         .ok_or("Svg style box not found")?;
-    // ELF arm64 builds call it from an outlined stub, and ELF builds place
-    // their unwind landing pads after the `ret`.
     let flat = func.flat_steps();
     let body = flat
         .iter()
@@ -157,12 +139,6 @@ fn builders_in(ix: &Index<'_>, func: crate::index::Func<'_>, load: usize) -> Fou
     })
 }
 
-/// Discord's asset loader, `(sret, path ptr, path len) -> Option<Vec<u8>>`.
-///
-/// It ends at the bundle holding `BUNDLED_SVG`. The bundle sorts records
-/// `{path ptr, path len, index}`; its descriptor points at their start, and the
-/// loader loads the descriptor. ELF images also hold the descriptor's address
-/// as relocation addends, which no code loads.
 pub fn asset_load(ix: &Index<'_>) -> Found<usize> {
     asset_load_with(ix, b"/._-").or_else(|why| {
         asset_load_with(ix, b"/._-:").map_err(|colon| format!("{why}; with colons: {colon}"))
@@ -203,8 +179,6 @@ fn asset_load_with(ix: &Index<'_>, extra: &[u8]) -> Found<usize> {
         .filter(|&descriptor| !ix.loaders(descriptor..descriptor + 1).is_empty())
         .collect::<Vec<_>>();
     let descriptor = one("asset bundle", &descriptors)?;
-    // The bundle's iterator loads the descriptor too, but never branches; the
-    // loader searches the sorted records.
     let loaders = ix.loaders(descriptor..descriptor + 1).filter(|func| {
         func.steps()
             .iter()
@@ -213,28 +187,14 @@ fn asset_load_with(ix: &Index<'_>, extra: &[u8]) -> Found<usize> {
     Ok(loaders.one("asset loader")?.start)
 }
 
-/// What [`svg_layout`] finds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SvgLayout {
-    /// `Svg`'s layout: `(window, global_id, app, svg)`, run with the `Svg`'s
-    /// own ID on the window's stack and before its style is read.
     pub layout: usize,
-    /// [`SvgBuilders::style_box`].
     pub style_box: usize,
 }
 
-/// Locates [`SvgLayout`].
-///
-/// `Svg`'s `request_layout` clears the phase byte after the `Svg`
-/// (`SvgBuilders::size` in) and sets it to `RequestLayout`, 1, where
-/// `prepaint` sets 3. It calls, through a thunk that reorders the arguments,
-/// this `window.rs` function, which keeps the window and the `Svg`. Another
-/// element of the same size calls it too. The thunk is an outlined stub on
-/// arm64, which [`Func::calls`] sees through, and a function of its own on
-/// x86-64.
 pub fn svg_layout(ix: &Index<'_>, svg: &SvgBuilders) -> Found<SvgLayout> {
     const HEAD: usize = 24;
-    /// Bytes a thunk's moves and jump take.
     const THUNK: usize = 32;
     let this = ix.isa.arg(0).ok_or("no first argument register")?;
     let size = isize::try_from(svg.size).map_err(|err| err.to_string())?;
@@ -259,8 +219,6 @@ pub fn svg_layout(ix: &Index<'_>, svg: &SvgBuilders) -> Found<SvgLayout> {
             offset == size && set & 1 << base != 0 && value == Val::Imm(1)
          })
       });
-    // A Windows thunk is a leaf with no unwind entry and padding after its
-    // jump, so it is read from the call to its jump.
     let through = |call: usize| {
         let mut steps = op::decode(ix.image, ix.isa, call, call + THUNK);
         steps.truncate(

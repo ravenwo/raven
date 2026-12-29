@@ -1,9 +1,3 @@
-//! Voice channel join requests for `ui.hook-voice-join-requests`.
-//!
-//! Hooks the functions a sidebar voice channel click reaches before Discord
-//! connects. They return `()` and own nothing, so skipping one cancels the
-//! join, and they carry the channel id at `arg1` from 2.0 and at `arg4` before.
-
 use std::sync::{
     OnceLock,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -12,13 +6,9 @@ use std::sync::{
 use raven_hook::image::Image;
 use raven_sigs::locate::voice_join;
 
-/// Detour slots; builds have one join function from 2.0 and two before.
 const MAX_SLOTS: usize = 4;
-/// Argument words each detour forwards.
 const ARGS: usize = 6;
 
-/// A join function, five or six arguments with the channel id at
-/// [`CHANNEL_ARG`]. Forwarding six words to a five-argument join is safe.
 type JoinFn = unsafe extern "C" fn(usize, usize, usize, usize, usize, usize);
 
 static WASM_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -26,8 +16,6 @@ static READY: AtomicBool = AtomicBool::new(false);
 static CHANNEL_ARG: AtomicUsize = AtomicUsize::new(1);
 static ORIG_JOINS: [OnceLock<JoinFn>; MAX_SLOTS] = [const { OnceLock::new() }; MAX_SLOTS];
 
-/// Hooks the join functions from [`crate::prepare`], before Discord's threads
-/// run.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     let found = match crate::located::get("voice_join::voice_join", || voice_join::voice_join(ix)) {
         Ok(found) => found,
@@ -48,8 +36,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 
     let mut hooked = 0;
     for (slot, &addr) in found.joins.iter().enumerate() {
-        // SAFETY: runs before Discord's threads, and each detour forwards six
-        // argument words, at least as many as the join reads.
         if let Some(orig) =
             unsafe { crate::hook::<JoinFn>(image, addr, DETOURS[slot] as usize, "voice join") }
         {
@@ -90,7 +76,6 @@ fn run_join(slot: usize, args: [usize; ARGS]) {
         return;
     }
     let [a0, a1, a2, a3, a4, a5] = args;
-    // SAFETY: the trampoline runs the join with Phoenix's arguments.
     unsafe { original(a0, a1, a2, a3, a4, a5) }
 }
 

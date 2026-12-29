@@ -1,5 +1,3 @@
-//! The last lines phoenix logged, kept for the Console page.
-
 use std::{
     collections::{BTreeMap, VecDeque},
     sync::{
@@ -16,7 +14,6 @@ const CAPACITY: usize = 200;
 
 static LINES: Mutex<VecDeque<Line>> = Mutex::new(VecDeque::new());
 
-/// A kept log line: its level, local time as `HH:MM:SS`, and text.
 #[derive(Clone)]
 pub struct Line {
     pub level: log::Level,
@@ -24,19 +21,14 @@ pub struct Line {
     pub text: String,
 }
 
-/// Whose secret settings a [`redact`] call replaces.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Owner {
-    /// Every JS plugin, whose settings share one registry.
     Js,
-    /// One wasm plugin, by name.
     Wasm(String),
 }
 
 struct Secrets {
     by_owner: BTreeMap<Owner, Vec<String>>,
-    /// Every owner's values, longest first, so a secret that contains another
-    /// is replaced whole rather than leaving its ends around a shorter one.
     longest_first: Vec<String>,
 }
 
@@ -45,9 +37,6 @@ static SECRETS: Mutex<Secrets> = Mutex::new(Secrets {
     longest_first: Vec::new(),
 });
 
-/// Sets the values `owner` keeps in secret settings, which every later line
-/// is scrubbed of, each also in its URL-encoded form, since plugins put
-/// tokens in query strings.
 pub fn redact(owner: Owner, secrets: impl IntoIterator<Item = String>) {
     let mut all = Vec::new();
     for secret in secrets.into_iter().filter(|secret| !secret.is_empty()) {
@@ -74,7 +63,6 @@ pub fn redact(owner: Owner, secrets: impl IntoIterator<Item = String>) {
     secrets.longest_first = longest_first;
 }
 
-/// `text` as `encodeURIComponent` writes it.
 #[must_use]
 pub fn url_encoded(text: &str) -> String {
     text.bytes()
@@ -103,14 +91,11 @@ fn scrub(mut line: String) -> String {
 
 static PROBLEMS: AtomicU32 = AtomicU32::new(0);
 
-/// How many warnings and errors have been logged so far, so a caller during
-/// startup can tell whether a step it ran reported a problem.
 #[must_use]
 pub fn problems() -> u32 {
     PROBLEMS.load(Ordering::Relaxed)
 }
 
-/// Logs through `L` and keeps a copy of each line.
 pub struct Tee<L>(pub L);
 
 impl<L: Log> Log for Tee<L> {
@@ -158,12 +143,10 @@ impl<L: Log> Log for Tee<L> {
     }
 }
 
-/// The local time of day.
 #[cfg_attr(not(any(unix, windows)), allow(clippy::missing_const_for_fn))]
 fn clock() -> String {
     #[cfg(unix)]
     {
-        // SAFETY: `time` accepts null, and `localtime_r` only writes `tm`.
         let tm = unsafe {
             let now = libc::time(std::ptr::null_mut());
             let mut tm = std::mem::zeroed::<libc::tm>();
@@ -201,7 +184,6 @@ fn clock() -> String {
             second: 0,
             milliseconds: 0,
         };
-        // SAFETY: `GetLocalTime` fills the `SYSTEMTIME` struct.
         unsafe { GetLocalTime(&raw mut st) };
         format!("{:02}:{:02}:{:02}", st.hour, st.minute, st.second)
     }
@@ -209,7 +191,6 @@ fn clock() -> String {
     String::new()
 }
 
-/// Every kept line, newest first.
 pub fn lines() -> Vec<Line> {
     LINES
         .lock()
@@ -224,8 +205,6 @@ pub fn lines() -> Vec<Line> {
 mod tests {
     use super::*;
 
-    // One test with wasm owners only, since the secrets are process-wide and
-    // the JS settings tests clear `Owner::Js` in parallel.
     #[test]
     fn scrubs_every_owners_secrets() {
         redact(Owner::Wasm("first".to_owned()), ["js-key".to_owned()]);

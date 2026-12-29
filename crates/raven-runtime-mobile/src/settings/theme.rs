@@ -1,6 +1,3 @@
-//! Light and dark colors for the settings pages, in Discord's own palette once
-//! it sends one.
-
 use std::sync::{
    Mutex,
    PoisonError,
@@ -31,8 +28,6 @@ const DARK: u8 = 0;
 const LIGHT: u8 = 1;
 static THEME: AtomicU8 = AtomicU8::new(DARK);
 
-/// Discord's colors, sent in `AppState.setTheme` at start and on every change.
-/// A Nitro theme sends its base theme's.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Palette {
    dark:         bool,
@@ -51,14 +46,12 @@ fn palette() -> Option<Palette> {
    *PALETTE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Whether a guest call starting with `head` is `AppState.setTheme`.
 pub fn wants(head: &[u8]) -> bool {
    host::table()
       .and_then(|table| table.call(Method::AppStateSetTheme))
       .is_some_and(|target| HostCall::target(head) == Some(target))
 }
 
-/// Keeps the palette an `AppState.setTheme` call carries.
 pub fn set_theme(frame: &[u8]) {
    let Ok(call) = HostCall::decode(frame) else {
       return;
@@ -93,8 +86,6 @@ pub fn set_theme(frame: &[u8]) {
    }
 }
 
-/// Whether the settings pages need drawing again: the palette changed, or,
-/// without one, Phoenix's settings text flipped between light and dark.
 pub fn observe(ops: &[Op]) -> bool {
    if let Some(palette) = palette() {
       THEME.store(if palette.dark { DARK } else { LIGHT }, Ordering::Relaxed);
@@ -146,8 +137,6 @@ fn color_value(value: &Value) -> Option<i64> {
    }
 }
 
-/// ARGB colors are 32-bit bit patterns, even when the wire carries them as
-/// signed integers.
 #[expect(
    clippy::cast_possible_truncation,
    clippy::cast_sign_loss,
@@ -169,7 +158,6 @@ fn light() -> bool {
    THEME.load(Ordering::Relaxed) == LIGHT
 }
 
-/// The text colors Raven draws its pages with.
 #[derive(Clone, Copy)]
 pub enum Color {
    Text,
@@ -185,7 +173,6 @@ pub enum Color {
 }
 
 impl Color {
-   /// ARGB for the theme Phoenix shows now.
    pub fn argb(self) -> i64 {
       let from_palette = palette().and_then(|palette| {
          match self {
@@ -213,8 +200,6 @@ impl Color {
    }
 }
 
-/// Maps a captured layout color, taken in the Dark theme, onto the palette,
-/// or onto the light colors on a light screen without one.
 pub fn template_color(color: i64) -> i64 {
    let role = palette().and_then(|palette| {
       match argb_bits(color) {
@@ -246,7 +231,6 @@ pub fn template_color(color: i64) -> i64 {
    i64::from(mapped)
 }
 
-/// Applies [`template_color`] to every color-like prop in `props`.
 pub fn template_props(props: &mut Props) {
    for (key, value) in props {
       let colorish = *key == Prop::COLOR

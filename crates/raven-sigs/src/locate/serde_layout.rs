@@ -1,8 +1,3 @@
-//! Field offsets and enum discriminants from Discord's serde impls.
-//!
-//! A derived `Serialize` passes each field's exact name and address. Types
-//! Discord never serializes have no such metadata, so lookups fail closed.
-
 use crate::{
     Found,
     index::{
@@ -12,8 +7,6 @@ use crate::{
     locate,
 };
 
-/// Where serde's arguments arrive: `serialize` returns through a slot, then
-/// each call takes the serializer, a key as pointer and length, and a value.
 #[derive(Clone, Copy)]
 struct Abi {
     isa: Isa,
@@ -44,7 +37,6 @@ fn abi(ix: &Index<'_>) -> Found<Abi> {
     Abi::of(ix.isa).ok_or_else(|| format!("no serde ABI for {:?}", ix.isa))
 }
 
-/// Every serializer of type `name` naming each of `fields`.
 pub fn serializers<'a>(ix: &'a Index<'a>, name: &[u8], fields: &[&[u8]]) -> Found<Vec<Func<'a>>> {
     let abi = abi(ix)?;
     let mut funcs = ix
@@ -62,11 +54,6 @@ pub fn serializers<'a>(ix: &'a Index<'a>, name: &[u8], fields: &[&[u8]]) -> Foun
     Ok(funcs)
 }
 
-/// The one function that loads type `name` and serializes each of `fields`.
-///
-/// It reads through arm64's outlined stubs. Where serde's struct serializer
-/// is inlined (macOS), the name does not go where [`serializer`] looks for
-/// it, after the return slot.
 pub fn struct_serializer<'a>(ix: &'a Index<'a>, name: &[u8], fields: &[&[u8]]) -> Found<Func<'a>> {
     let mut funcs = ix
         .text(name)
@@ -89,7 +76,6 @@ pub fn struct_serializer<'a>(ix: &'a Index<'a>, name: &[u8], fields: &[&[u8]]) -
     }
 }
 
-/// The one function that serializes type `name` with each of `fields`.
 pub fn serializer<'a>(ix: &'a Index<'a>, name: &[u8], fields: &[&[u8]]) -> Found<Func<'a>> {
     match serializers(ix, name, fields)?[..] {
         [one] => Ok(one),
@@ -101,7 +87,6 @@ pub fn serializer<'a>(ix: &'a Index<'a>, name: &[u8], fields: &[&[u8]]) -> Found
     }
 }
 
-/// Field `name`'s offset in what `steps` serialize.
 pub fn offset(ix: &Index<'_>, steps: &[Step], name: &[u8]) -> Found<usize> {
     let abi = abi(ix)?;
     offset_in(ix, steps, abi, |at, len| {
@@ -110,7 +95,6 @@ pub fn offset(ix: &Index<'_>, steps: &[Step], name: &[u8]) -> Found<usize> {
     .ok_or_else(|| format!("field {} was not serialized", String::from_utf8_lossy(name)))
 }
 
-/// The function serializing field `name`'s value.
 pub fn field_serializer(ix: &Index<'_>, steps: &[Step], name: &[u8]) -> Found<usize> {
     let abi = abi(ix)?;
     keyed_calls(steps, abi, |at, len| ix.image.read(at, len) == Some(name))
@@ -119,7 +103,6 @@ pub fn field_serializer(ix: &Index<'_>, steps: &[Step], name: &[u8]) -> Found<us
         .ok_or_else(|| format!("no serializer call for {}", String::from_utf8_lossy(name)))
 }
 
-/// The discriminant a unit-variant serializer passes for variant `name`.
 pub fn variant(ix: &Index<'_>, func: Func<'_>, name: &[u8]) -> Found<u64> {
     let abi = abi(ix)?;
     if ix.isa == (Isa::X86_64 { win64: false }) {
@@ -136,9 +119,6 @@ pub fn variant(ix: &Index<'_>, func: Func<'_>, name: &[u8]) -> Found<u64> {
     })
 }
 
-/// System V serializers jump from each arm's `lea r8, name` into tails the
-/// arms share, loading the length and discriminant with `push imm; pop reg`
-/// on either side of the jump, so each arm is followed to its call.
 fn sysv_variant(ix: &Index<'_>, func: Func<'_>, name: &[u8]) -> Found<u64> {
     use iced_x86::{Decoder, DecoderOptions, FlowControl, Mnemonic, OpKind, Register};
 
@@ -226,7 +206,6 @@ fn sysv_variant(ix: &Index<'_>, func: Func<'_>, name: &[u8]) -> Found<u64> {
     )
 }
 
-/// Whether `func` serializes a `String { cap, ptr, len }`.
 pub fn serializes_string(ix: &Index<'_>, func: usize) -> Found<bool> {
     let abi = abi(ix)?;
     let steps = ix
@@ -241,8 +220,6 @@ pub fn serializes_string(ix: &Index<'_>, func: usize) -> Found<bool> {
     }))
 }
 
-/// The steps up to each call that names a key through `is_name(at, len)`,
-/// with exactly that length, as `(callee, steps before the call)`.
 fn keyed_calls<'s>(
     steps: &'s [Step],
     abi: Abi,
@@ -259,8 +236,6 @@ fn keyed_calls<'s>(
     })
 }
 
-/// Whether `window`, the steps since the last call, loads a key whose length
-/// it also passes and whose text `is_name` accepts.
 fn named(window: &[Step], abi: Abi, is_name: impl Fn(usize, usize) -> bool) -> bool {
     let target = window.iter().rev().find_map(|s| match s.op {
         Op::Addr { reg, target } if reg == abi.key => Some(target),
@@ -283,8 +258,6 @@ fn names(steps: &[Step], abi: Abi, is_name: impl Fn(usize, usize) -> bool) -> bo
     keyed_calls(steps, abi, is_name).next().is_some()
 }
 
-/// The offset of the named field: the value argument's distance from the
-/// serialized struct's pointer at the named `serialize_field` call.
 fn offset_in(
     ix: &Index<'_>,
     steps: &[Step],
@@ -304,9 +277,6 @@ fn offset_in(
     usize::try_from(locate::arg_offset(value)?).ok()
 }
 
-/// What the last store into the frame slot `slot` (entry `sp` plus it) put
-/// there, for a field address the serializer spilled and reloaded (macOS
-/// keeps a few of `CommandOption`'s across its calls).
 fn spilled(steps: &[Step], regs: &[Regs], slot: isize) -> Option<Val> {
     let mut found = None;
     for (step, before) in steps.iter().zip(regs) {
@@ -342,16 +312,9 @@ fn spilled(steps: &[Step], regs: &[Regs], slot: isize) -> Option<Val> {
     found
 }
 
-/// A unit-variant serializer passes the type name as the key, the variant's
-/// index as the value argument and the variant's name after it, in the next
-/// two argument registers or on the stack. The named variant's index is the
-/// one passed with its exact name and length. Arms that jump to one shared
-/// call (build 2498's `MediaKind`) each end at their jump, or every arm would
-/// share the last arm's index.
 fn variant_in(steps: &[Step], abi: Abi, is_name: impl Fn(usize, usize) -> bool) -> Option<u64> {
     let (ptr, len) = (abi.isa.arg(4), abi.isa.arg(5));
     let sp = abi.isa.sp();
-    // Where the current arm and the current call's span start.
     let (mut from, mut call_from) = (0, 0);
     for (at, step) in steps.iter().enumerate() {
         let jump = matches!(step.op, Op::Jump(_));
@@ -386,7 +349,6 @@ fn variant_in(steps: &[Step], abi: Abi, is_name: impl Fn(usize, usize) -> bool) 
             })
         };
         match (exact, jump) {
-            // The arm sets its index after the jump, so the window runs on.
             (true, true) if value(window).is_none() => {}
             (true, _) => return value(window).or_else(|| value(&steps[call_from..at])),
             (false, true) => from = at + 1,

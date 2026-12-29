@@ -1,16 +1,3 @@
-//! Plugin requests through Discord's own API transport.
-//!
-//! A plugin's request is laid out as Discord's API client lays out its own, in Discord's
-//! allocator, with the extras that client sets copied from one of its requests, and handed to the
-//! transport's original `send`. Discord adds `accept-encoding`, `host` and `content-length` as for
-//! its own.
-//!
-//! The future registers its socket and timers with the Tokio runtime of the thread polling it, so
-//! one Raven thread enters Discord's runtime as `Handle::enter` does and polls every plugin
-//! request. Everything Discord hands back is dropped as Discord drops it (a response through its
-//! located drop glue, the transport and redirect policy through their `Arc`s), and a build where
-//! any of that isn't located refuses plugin requests rather than leak.
-
 use std::{
     ffi::c_void,
     mem::{self, MaybeUninit},
@@ -39,23 +26,17 @@ use super::{
     StreamedResult, body_stream, buckets, header_name, host_alloc, make_owned_bytes, read_headers,
 };
 
-/// One strong reference to an `Arc<dyn _>`, dropped as `Arc::drop` does with Discord's allocator.
 struct ArcRef {
     inner: usize,
     vtable: usize,
 }
 
 impl ArcRef {
-    /// # Safety
-    ///
-    /// `inner` is a live `ArcInner` holding a value `vtable` describes.
     unsafe fn retain(inner: usize, vtable: usize) -> Option<Self> {
         if inner == 0 || !inner.is_multiple_of(8) || vtable == 0 || !vtable.is_multiple_of(8) {
             return None;
         }
-        // SAFETY: an `ArcInner` opens with its strong count.
         let strong = unsafe { &*ptr::with_exposed_provenance::<AtomicUsize>(inner) };
-        // A count this high is a misread, never real references.
         if strong.fetch_add(1, Ordering::Relaxed) > isize::MAX as usize / 2 {
             strong.fetch_sub(1, Ordering::Relaxed);
             return None;
@@ -64,22 +45,17 @@ impl ArcRef {
     }
 
     fn share(&self) -> Option<Self> {
-        // SAFETY: `self` keeps the `ArcInner` alive.
         unsafe { Self::retain(self.inner, self.vtable) }
     }
 
-    /// The value's drop, size and alignment.
     const fn vtable(&self) -> [usize; 3] {
-        // SAFETY: a `dyn` vtable opens with these three words.
         unsafe { ptr::with_exposed_provenance::<[usize; 3]>(self.vtable).read() }
     }
 
-    /// The value, past the counts at its alignment.
     fn data(&self) -> usize {
         self.inner + 16usize.next_multiple_of(self.vtable()[2].max(1))
     }
 
-    /// Hands this reference to Discord, which drops it with what holds it.
     const fn into_raw(self) {
         mem::forget(self);
     }
@@ -88,7 +64,6 @@ impl ArcRef {
 impl Drop for ArcRef {
     fn drop(&mut self) {
         let count = |at: usize| {
-            // SAFETY: this reference keeps the `ArcInner` alive until its counts reach zero.
             unsafe { &*ptr::with_exposed_provenance::<AtomicUsize>(self.inner + at) }
         };
         if count(0).fetch_sub(1, Ordering::Release) != 1 {
@@ -97,20 +72,17 @@ impl Drop for ArcRef {
         atomic::fence(Ordering::Acquire);
         let [drop_fn, size, align] = self.vtable();
         if drop_fn != 0 {
-            // SAFETY: the value's own drop, run once by its last strong reference.
             unsafe {
                 mem::transmute::<usize, unsafe fn(*mut c_void)>(drop_fn)(
                     ptr::with_exposed_provenance_mut(self.data()),
                 );
             }
         }
-        // The weak reference all strong ones hold together.
         if count(8).fetch_sub(1, Ordering::Release) != 1 {
             return;
         }
         atomic::fence(Ordering::Acquire);
         if let (Some(bytes), Some(dealloc)) = (arc_inner_size(size, align), host_dealloc()) {
-            // SAFETY: the last reference frees the `ArcInner` as Discord allocated it.
             unsafe {
                 dealloc(
                     ptr::with_exposed_provenance_mut(self.inner),
@@ -122,7 +94,6 @@ impl Drop for ArcRef {
     }
 }
 
-/// What Discord's API client sets on a request beside the fields a plugin gives.
 #[derive(Clone, Copy)]
 struct Copied {
     redirect: [usize; 3],
@@ -131,38 +102,25 @@ struct Copied {
     flags: usize,
 }
 
-/// How one session's requests leave.
 struct Template {
-    /// The exact `authorization` value, only ever compared.
     credential: String,
-    /// `Arc<ReqwestTransport>`, swapped when Discord builds a fresh connection pool.
     transport: ArcRef,
-    /// The redirect policy's `Arc`, when it is one.
     policy: Option<ArcRef>,
     copied: Copied,
-    /// Header names Discord marks sensitive, which HTTP/2 never indexes.
     sensitive: Vec<String>,
 }
 
-/// One per credential, like the runtime's sessions.
 const MOST_TEMPLATES: usize = 16;
-/// Far above any sequence number Discord's client reaches, so none is shared with its own.
 const FIRST_SEQUENCE: usize = 1 << 48;
-/// How long a request sent while Discord starts waits for one of Discord's own to copy.
 const STARTUP_WAIT: Duration = Duration::from_secs(15);
 const MOST_IN_FLIGHT: usize = 64;
 
 static TEMPLATES: Mutex<Vec<Template>> = Mutex::new(Vec::new());
-/// Signalled when a template arrives.
 static OBSERVED: Condvar = Condvar::new();
 static SEQUENCE: AtomicUsize = AtomicUsize::new(FIRST_SEQUENCE);
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
-/// Set once something Discord handed back doesn't read as known, refusing plugin requests rather
-/// than leak or guess.
 static BROKEN: OnceLock<String> = OnceLock::new();
 
-/// `Handle::try_current` and `context::try_set_current` return 16 and 24 bytes through the result
-/// slot, which every Rust ABI also uses for this 24-byte return.
 type TryCurrentFn = unsafe fn() -> Slot;
 type ContextFn = unsafe fn() -> *const usize;
 type TrySetCurrentFn = unsafe fn(*const [usize; 2]) -> Slot;
@@ -173,16 +131,11 @@ struct Slot {
     words: [MaybeUninit<usize>; 3],
 }
 
-/// `Result<scheduler::Handle, TryCurrentError>`'s error tag.
 const NO_RUNTIME: usize = 2;
-/// `Option<SetCurrentGuard>`'s none.
 const NOT_ENTERED: usize = usize::MAX;
 
-/// How [`current_handle`] reads the calling thread's handle.
 enum Current {
     Func(TryCurrentFn),
-    /// [`tokio::Current::Accessor`]: the context thread-local, read as the inlined
-    /// `try_current` does.
     Accessor {
         context: ContextFn,
         borrow_at: usize,
@@ -196,7 +149,6 @@ struct Runtime {
     extras: RequestExtras,
     send: super::SendFn,
     poll: StreamedPollFn,
-    /// Where `poll` stores the `u16` status.
     status: usize,
     response_drop: ResponseDropFn,
     transport_vtable: usize,
@@ -205,7 +157,6 @@ struct Runtime {
 }
 
 static RUNTIME: OnceLock<Result<Runtime, String>> = OnceLock::new();
-/// Discord's `scheduler::Handle`, its variant and `Arc`, taken on one of its workers.
 static HANDLE: OnceLock<[usize; 2]> = OnceLock::new();
 
 fn runtime() -> Result<&'static Runtime, DiscordError> {
@@ -224,7 +175,6 @@ fn host_dealloc() -> Option<HostDeallocFn> {
     RUNTIME.get()?.as_ref().ok().map(|runtime| runtime.dealloc)
 }
 
-/// Locates what plugin requests need beside the hooked transport `found`.
 pub fn install(ix: &crate::located::LazyIndex<'_>, found: &http::HttpTransport) {
     let located = (|| {
         let installed = INSTALLED
@@ -239,8 +189,6 @@ pub fn install(ix: &crate::located::LazyIndex<'_>, found: &http::HttpTransport) 
         let dealloc = dealloc.ok_or("Discord's allocator is not located")?;
         let plugin =
             crate::located::get("http::plugin_requests", || http::plugin_requests(ix, found))?;
-        // SAFETY: the located functions take and return what the types say, in Rust's ABI on every
-        // desktop target.
         let (try_current, try_set_current, response_drop) = unsafe {
             (
                 match plugin.context.try_current {
@@ -280,23 +228,10 @@ pub fn install(ix: &crate::located::LazyIndex<'_>, found: &http::HttpTransport) 
     let _ = RUNTIME.set(located);
 }
 
-/// `N` words of `req` from byte `at`.
-///
-/// # Safety
-///
-/// `req` holds `at + N * 8` bytes.
 const unsafe fn words<const N: usize>(req: *const c_void, at: usize) -> [usize; N] {
-    // SAFETY: forwarded from the caller.
     unsafe { req.byte_add(at).cast::<[usize; N]>().read_unaligned() }
 }
 
-/// Keeps how one of Discord's own API requests leaves, keyed by its credential, and Discord's
-/// runtime handle the first time.
-///
-/// # Safety
-///
-/// `req` is the live request `send` was handed, laid out as located, and `transport` the
-/// transport it was handed to.
 pub unsafe fn observe(transport: *const c_void, req: *mut c_void, fields: &super::Fields<'_>) {
     let Ok(runtime) = runtime() else {
         return;
@@ -307,14 +242,11 @@ pub unsafe fn observe(transport: *const c_void, req: *mut c_void, fields: &super
     let Some(credential) = credential(&fields.headers) else {
         return;
     };
-    // Telemetry leaves through the same transport with its own flags.
     if path.split('?').next() == Some("/science") {
         return;
     }
     let extras = runtime.extras;
-    // SAFETY: every extra lies inside the request, as `RequestExtras::of` checked.
     let word = |at: usize| unsafe { words::<1>(req, at)[0] };
-    // Requests Discord's API client builds carry a route and no label.
     if word(extras.route) == 0 || word(extras.label) != 0 {
         return;
     }
@@ -326,7 +258,6 @@ pub unsafe fn observe(transport: *const c_void, req: *mut c_void, fields: &super
             release_handle(handle);
         }
     }
-    // SAFETY: as above.
     let copied = unsafe {
         Copied {
             redirect: words(req, extras.redirect),
@@ -335,10 +266,8 @@ pub unsafe fn observe(transport: *const c_void, req: *mut c_void, fields: &super
             flags: word(extras.flags),
         }
     };
-    // SAFETY: the located vtable, in Discord's image.
     let [_, _, align] =
         unsafe { ptr::with_exposed_provenance::<[usize; 3]>(runtime.transport_vtable).read() };
-    // `send` borrows the transport out of its `Arc`, its counts before it at its alignment.
     let inner = transport
         .addr()
         .wrapping_sub(16usize.next_multiple_of(align.max(1)));
@@ -348,13 +277,11 @@ pub unsafe fn observe(transport: *const c_void, req: *mut c_void, fields: &super
         .iter_mut()
         .find(|kept| kept.credential == credential)
     {
-        // SAFETY: `transport` is live for this call, in an `Arc` of the located vtable's type.
         if kept.transport.inner != inner
             && let Some(fresh) = unsafe { ArcRef::retain(inner, runtime.transport_vtable) }
         {
             kept.transport = fresh;
         }
-        // A GET's timeouts and flags are the ones a plugin request takes.
         if get {
             kept.copied = Copied {
                 redirect: kept.copied.redirect,
@@ -369,7 +296,6 @@ pub unsafe fn observe(transport: *const c_void, req: *mut c_void, fields: &super
     let [tag, policy_inner, policy_vtable] = copied.redirect;
     let policy = match tag & 0xFFFF_FFFF {
         2 => {
-            // SAFETY: an `Arc` policy, alive while the request holds it.
             let Some(policy) = (unsafe { ArcRef::retain(policy_inner, policy_vtable) }) else {
                 return;
             };
@@ -378,7 +304,6 @@ pub unsafe fn observe(transport: *const c_void, req: *mut c_void, fields: &super
         0 | 1 | 0xFFFF_FFFF => None,
         _ => return,
     };
-    // SAFETY: as above for the transport.
     let Some(transport) = (unsafe { ArcRef::retain(inner, runtime.transport_vtable) }) else {
         return;
     };
@@ -390,7 +315,6 @@ pub unsafe fn observe(transport: *const c_void, req: *mut c_void, fields: &super
         transport,
         policy,
         copied,
-        // SAFETY: the request opens with its live `http::HeaderMap`.
         sensitive: unsafe { sensitive_names(&*req.cast::<RawHeaderMap>()) },
     });
     drop(templates);
@@ -404,21 +328,13 @@ fn credential(headers: &[(String, String)]) -> Option<&str> {
         .map(|(_, value)| value.as_str())
 }
 
-/// The names of the headers in `map` marked sensitive.
-///
-/// # Safety
-///
-/// `map` is a live `http::HeaderMap`.
 unsafe fn sensitive_names(map: &RawHeaderMap) -> Vec<String> {
-    // SAFETY: forwarded from the caller.
     unsafe { buckets(map) }
         .filter(|bucket| bucket.sensitive & 0xFF == 1)
-        // SAFETY: a live map's bucket.
         .filter_map(|bucket| unsafe { header_name(bucket) })
         .collect()
 }
 
-/// The handle of the runtime the calling thread is in, its `Arc` cloned.
 fn current_handle(runtime: &Runtime) -> Option<[usize; 2]> {
     let try_current = match runtime.try_current {
         Current::Func(func) => func,
@@ -427,13 +343,10 @@ fn current_handle(runtime: &Runtime) -> Option<[usize; 2]> {
             borrow_at,
             handle_at,
         } => {
-            // SAFETY: the accessor takes nothing and returns this thread's context or null.
             let context = unsafe { context() };
             if context.is_null() {
                 return None;
             }
-            // SAFETY: the live context's `RefCell`, whose layout `set_current` was read for. Only
-            // this thread touches it, and a negative count is a mutable borrow left for Discord.
             let [borrow, tag, arc] = unsafe {
                 [
                     context.byte_add(borrow_at).read(),
@@ -444,32 +357,23 @@ fn current_handle(runtime: &Runtime) -> Option<[usize; 2]> {
             if borrow.cast_signed() < 0 || tag == NO_RUNTIME {
                 return None;
             }
-            // SAFETY: the handle's live `Arc`, whose strong count leads it, cloned as `try_current`
-            // clones it.
             let strong = unsafe { &*ptr::with_exposed_provenance::<AtomicUsize>(arc) };
             strong.fetch_add(1, Ordering::Relaxed);
             return Some([tag, arc]);
         }
     };
-    // SAFETY: `try_current` takes nothing and writes a `Result` through the slot.
     let slot = unsafe { try_current() };
-    // SAFETY: the tag is always written, and `Ok` writes the handle's `Arc` after it.
     unsafe {
         let tag = slot.words[0].assume_init();
         (tag != NO_RUNTIME).then(|| [tag, slot.words[1].assume_init()])
     }
 }
 
-/// Drops the clone of a handle's `Arc` that [`current_handle`] made.
 fn release_handle([_, arc]: [usize; 2]) {
-    // SAFETY: the clone `try_current` made; the thread's context keeps another, so the count never
-    // reaches zero here.
     let strong = unsafe { &*ptr::with_exposed_provenance::<AtomicUsize>(arc) };
     strong.fetch_sub(1, Ordering::Release);
 }
 
-/// Sends `method url` with `headers` and `body` through Discord's API transport, as the session
-/// whose credential `headers` carries.
 pub fn send(
     method: &str,
     url: &str,
@@ -482,7 +386,6 @@ pub fn send(
         message: message.to_owned(),
     };
     let runtime = runtime()?;
-    // Waiting there would hold up Discord itself.
     if current_handle(runtime).map(release_handle).is_some() {
         return Err(failed(
             "sent from one of Discord's own threads, which must never wait on it",
@@ -490,7 +393,6 @@ pub fn send(
     }
     let credential = credential(&headers).ok_or(DiscordError::NoSession)?;
     let request = {
-        // Discord's first requests after launch show how they leave.
         let (templates, _) = OBSERVED
             .wait_timeout_while(
                 TEMPLATES.lock().unwrap_or_else(PoisonError::into_inner),
@@ -533,7 +435,6 @@ pub fn send(
     }
 }
 
-/// One of the [`MOST_IN_FLIGHT`] plugin requests, held until its caller has its answer.
 struct InFlight;
 
 impl Drop for InFlight {
@@ -542,15 +443,12 @@ impl Drop for InFlight {
     }
 }
 
-/// A checked request. Nothing in it is Discord's but the references it holds, so dropping it
-/// unsent frees all.
 struct Outgoing {
     transport: ArcRef,
     policy: Option<ArcRef>,
     copied: Copied,
     method: u8,
     url: String,
-    /// Under the API base, with the query.
     path: String,
     entries: Vec<Entry>,
     headers: Vec<(String, String)>,
@@ -603,8 +501,6 @@ impl Outgoing {
         })
     }
 
-    /// Lays the request out for `send` in Discord's allocator, freeing what it allocated if any
-    /// allocation fails.
     fn lay_out(&mut self, runtime: &Runtime) -> Result<Vec<usize>, String> {
         let (layout, extras) = (runtime.layout, runtime.extras);
         let mut held = Allocations {
@@ -616,14 +512,11 @@ impl Outgoing {
         let route = held.arc_str(&route_text)?;
         let map = header_map(&self.entries, &mut held)?;
         held.made.clear();
-        // The request's own reference, which Discord drops with it.
         if let Some(policy) = self.policy.take() {
             policy.into_raw();
         }
         let mut raw = vec![0_usize; layout.size.div_ceil(8)];
         let base = raw.as_mut_ptr().cast::<c_void>();
-        // SAFETY: `raw` holds the request's `size` bytes and every field lies inside it, as
-        // `RequestExtras::of` checked.
         unsafe {
             let words = |at: usize, values: &[usize]| {
                 ptr::copy_nonoverlapping(values.as_ptr(), base.byte_add(at).cast(), values.len());
@@ -635,7 +528,6 @@ impl Outgoing {
                 (*body).tag = layout.empty_tag;
             } else {
                 (*body).tag = layout.bytes_tag();
-                // A copy, since the network log shows the body.
                 ptr::addr_of_mut!((*body).bytes).write(make_owned_bytes(self.body.clone()));
             }
             base.byte_add(layout.url).cast::<RawVec>().write(RawVec {
@@ -657,7 +549,6 @@ impl Outgoing {
     }
 }
 
-/// Allocations from Discord's allocator a request is laid out in, freed unless cleared.
 struct Allocations {
     dealloc: HostDeallocFn,
     made: Vec<(*mut u8, usize, usize)>,
@@ -670,21 +561,17 @@ impl Allocations {
         Ok(made)
     }
 
-    /// `bytes` in a buffer of their length, dangling for none, as a `Vec` keeps them.
     fn copy(&mut self, bytes: &[u8]) -> Result<*mut u8, String> {
         if bytes.is_empty() {
             return Ok(ptr::without_provenance_mut(1));
         }
         let made = self.alloc(bytes.len(), 1)?;
-        // SAFETY: `made` is `bytes.len()` fresh bytes.
         unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), made, bytes.len()) };
         Ok(made)
     }
 
-    /// An `Arc<str>`'s `ArcInner`: counts of one, then `text`.
     fn arc_str(&mut self, text: &str) -> Result<*mut u8, String> {
         let inner = self.alloc((16 + text.len()).next_multiple_of(8), 8)?;
-        // SAFETY: `inner` is that many fresh bytes aligned to 8.
         unsafe {
             inner.cast::<c_void>().cast::<[usize; 2]>().write([1, 1]);
             ptr::copy_nonoverlapping(text.as_ptr(), inner.add(16), text.len());
@@ -696,14 +583,11 @@ impl Allocations {
 impl Drop for Allocations {
     fn drop(&mut self) {
         for &(made, size, align) in &self.made {
-            // SAFETY: allocated here at this size and alignment, never handed on.
             unsafe { (self.dealloc)(made, size, align) };
         }
     }
 }
 
-/// An `http::HeaderMap` holding `entries` in order, its buffers allocated through `held` and its
-/// names and values on Raven's `Bytes`.
 fn header_map(entries: &[Entry], held: &mut Allocations) -> Result<RawHeaderMap, String> {
     let slots = positions(&entries.iter().map(|entry| entry.hash).collect::<Vec<_>>());
     let (indices_ptr, entries_ptr) = if entries.is_empty() {
@@ -714,9 +598,7 @@ fn header_map(entries: &[Entry], held: &mut Allocations) -> Result<RawHeaderMap,
             .alloc(entries.len() * size_of::<RawHeaderBucket>(), 8)?
             .cast::<c_void>()
             .cast::<RawHeaderBucket>();
-        // SAFETY: both buffers were just allocated at these sizes.
         unsafe {
-            // `Pos` is two `u16`s, so the buffer is only 2-aligned.
             ptr::copy_nonoverlapping(slots.as_ptr().cast::<u8>(), indices, slots.len() * 4);
             for (at, entry) in entries.iter().enumerate() {
                 let name = match &entry.name {
@@ -757,8 +639,6 @@ fn header_map(entries: &[Entry], held: &mut Allocations) -> Result<RawHeaderMap,
     })
 }
 
-/// `headers` in the order Discord's API client sends them, `content-type` and `cookie` last, each
-/// name once with its last value, since a map built here has no extra values.
 fn discord_order(headers: Vec<(String, String)>) -> Vec<(String, String)> {
     let mut ordered = Vec::<(String, String)>::with_capacity(headers.len());
     for (name, value) in headers {
@@ -775,7 +655,6 @@ fn discord_order(headers: Vec<(String, String)>) -> Vec<(String, String)> {
     ordered
 }
 
-/// `path`'s route as Discord's client names it, ids standing as `:id`.
 fn route(path: &str) -> String {
     path.split(['?', '#'])
         .next()
@@ -792,7 +671,6 @@ fn route(path: &str) -> String {
         .join("/")
 }
 
-/// One header as `http` keeps it.
 struct Entry {
     name: Name,
     value: Vec<u8>,
@@ -831,15 +709,11 @@ impl Entry {
     }
 }
 
-/// A lowercase HTTP token byte, as `http` accepts in a header name.
 const fn token_byte(byte: u8) -> bool {
     matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*'
       | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~')
 }
 
-/// `http`'s hash of a header name while the map is green: FNV-1a over the derived `Hash` of
-/// `Repr` (its variant as an `isize`, then the standard header's as an `isize` or the custom
-/// name's bytes), masked to 15 bits.
 fn hash(name: &Name) -> u16 {
     let mut hash = 0xCBF2_9CE4_8422_2325_u64;
     let mut write = |bytes: &[u8]| {
@@ -861,11 +735,8 @@ fn hash(name: &Name) -> u16 {
     (hash & 0x7FFF) as u16
 }
 
-/// `Pos::none()`.
 const EMPTY_POS: u32 = 0xFFFF;
 
-/// The `Pos` slots of `hashes`, inserted Robin Hood style in order as `http` inserts them: an
-/// index in the low half, its hash in the high half.
 fn positions(hashes: &[u16]) -> Vec<u32> {
     if hashes.is_empty() {
         return Vec::new();
@@ -896,7 +767,6 @@ fn positions(hashes: &[u16]) -> Vec<u32> {
     slots
 }
 
-/// A boxed `dyn Future` of Discord's, dropped as `Box` drops one.
 struct Boxed(RawPinnedFuture);
 
 impl Drop for Boxed {
@@ -905,8 +775,6 @@ impl Drop for Boxed {
         if boxed.data.is_null() || boxed.vtable.is_null() {
             return;
         }
-        // SAFETY: every `dyn` vtable opens with drop, size and align, and the box is owned here,
-        // dropped once.
         unsafe {
             let [drop_fn, size, align] = boxed.vtable.cast::<[usize; 3]>().read();
             if drop_fn != 0 {
@@ -921,7 +789,6 @@ impl Drop for Boxed {
     }
 }
 
-/// A response `poll` handed back, dropped through Discord's own drop glue, body stream included.
 struct Held {
     result: Box<MaybeUninit<StreamedResult>>,
     drop: ResponseDropFn,
@@ -929,24 +796,14 @@ struct Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        // SAFETY: Discord's glue for this ready `Ok` response, run once on the request thread.
         unsafe { (self.drop)(self.result.as_mut_ptr()) };
     }
 }
 
-/// Error messages far longer than any Discord builds.
 const MOST_MESSAGE: usize = 1 << 20;
-/// Error kinds Discord's transport tells apart, well under this.
 const MOST_KIND: u8 = 64;
 
-/// The message of the transport error at `error`, its buffer freed with `dealloc`. An error that
-/// doesn't read as one is left alone.
-///
-/// # Safety
-///
-/// `error` is a live error laid out at [`ERROR_AT`], owned by the caller and never read again.
 unsafe fn take_error(error: *const u8, dealloc: HostDeallocFn) -> Result<String, String> {
-    // SAFETY: forwarded from the caller; the message opens the error and the kind byte follows.
     let ([cap, data, len], kind) = unsafe {
         (
             error.cast::<[usize; 3]>().read_unaligned(),
@@ -962,14 +819,12 @@ unsafe fn take_error(error: *const u8, dealloc: HostDeallocFn) -> Result<String,
     let message = if len == 0 {
         String::new()
     } else {
-        // SAFETY: a `String` holds `len` initialised bytes at `data`.
         let bytes = unsafe { slice::from_raw_parts(ptr::with_exposed_provenance::<u8>(data), len) };
         str::from_utf8(bytes)
             .map_err(|_| "an error of its transport holds a message that isn't UTF-8".to_owned())?
             .to_owned()
     };
     if cap > 0 {
-        // SAFETY: the `String`'s buffer, from Discord's allocator at `cap`.
         unsafe { dealloc(ptr::with_exposed_provenance_mut(data), cap, 1) };
     }
     Ok(message)
@@ -977,13 +832,7 @@ unsafe fn take_error(error: *const u8, dealloc: HostDeallocFn) -> Result<String,
 
 const FAILED: &str = "Discord's transport failed the request";
 
-/// A failure's text from the error at `error`, which is freed, or else plugin requests stop.
-///
-/// # Safety
-///
-/// As [`take_error`].
 unsafe fn failure(error: *const u8, runtime: &Runtime) -> Failure {
-    // SAFETY: forwarded from the caller.
     match unsafe { take_error(error, runtime.dealloc) } {
         Ok(message) if message.is_empty() => Failure::Other(FAILED.to_owned()),
         Ok(message) => Failure::Other(format!("{FAILED}: {message}")),
@@ -1026,7 +875,6 @@ fn worker() -> Result<&'static Sender<Message>, String> {
         .map_err(Clone::clone)
 }
 
-/// Wakes the request thread, which polls every request.
 struct Wakes(Sender<Message>);
 
 impl Wake for Wakes {
@@ -1050,27 +898,21 @@ enum Stage {
     },
 }
 
-/// A request in flight. Everything Discord's in it drops with it, on the request thread.
 struct Flight {
     stage: Stage,
-    /// Keeps the transport alive while its future runs.
     _transport: ArcRef,
     reply: mpsc::SyncSender<Result<Response, Failure>>,
     started: Instant,
     logged: Option<u64>,
 }
 
-/// Enters Discord's runtime and polls every request until it answers or times out. Runs for good.
 fn serve(receiver: &Receiver<Message>, sender: Sender<Message>) {
     let entered = (|| {
         let runtime = runtime().map_err(|err| err.to_string())?;
         let handle = HANDLE
             .get()
             .ok_or("no request of Discord's has run on its runtime yet")?;
-        // SAFETY: `try_set_current` takes the handle by reference and clones it. Its guard is never
-        // dropped, so this thread stays in Discord's runtime.
         let guard = unsafe { (runtime.try_set_current)(handle) };
-        // SAFETY: the guard's first word is always written.
         (unsafe { guard.words[0].assume_init() } != NOT_ENTERED)
             .then_some(runtime)
             .ok_or_else(|| "Discord's runtime context is gone on this thread".to_owned())
@@ -1098,7 +940,6 @@ fn serve(receiver: &Receiver<Message>, sender: Sender<Message>) {
         let Ok(runtime) = &entered else {
             continue;
         };
-        // Polling a future that wasn't woken is allowed, and there are at most `MOST_IN_FLIGHT`.
         flights.retain_mut(|flight| {
             let answer = if flight.started.elapsed() >= TIMEOUT {
                 Some(Err(Failure::Timeout))
@@ -1114,7 +955,6 @@ fn serve(receiver: &Receiver<Message>, sender: Sender<Message>) {
     }
 }
 
-/// Lays `job`'s request out and hands it to Discord's `send`.
 fn start(runtime: &Runtime, job: Job) -> Option<Flight> {
     let Job { mut request, reply } = job;
     let mut raw = match request.lay_out(runtime) {
@@ -1133,8 +973,6 @@ fn start(runtime: &Runtime, job: Job) -> Option<Flight> {
     if let Some(logged) = logged {
         traffic::sent_for_plugin(logged);
     }
-    // SAFETY: the original `send`, on a thread in Discord's runtime, with the transport kept alive
-    // and a request in its layout that it moves out of; `raw` is never read again.
     let future = unsafe {
         (runtime.send)(
             ptr::with_exposed_provenance(request.transport.data()),
@@ -1150,7 +988,6 @@ fn start(runtime: &Runtime, job: Job) -> Option<Flight> {
     })
 }
 
-/// Polls `flight` as far as it goes: its answer once there is one.
 fn advance(
     runtime: &Runtime,
     flight: &mut Flight,
@@ -1162,14 +999,11 @@ fn advance(
         match &mut flight.stage {
             Stage::Sending(future) => {
                 let mut result = Box::<StreamedResult>::new_uninit();
-                // SAFETY: Discord's future, polled with our context on a thread in its runtime.
                 let ready = result.write(unsafe { (runtime.poll)(future.0.data, cx_ptr) });
                 match ready.tag {
                     u64::MAX => return None,
                     2 => {
-                        // SAFETY: an `Err` keeps the error, owned here, at its place in the result.
                         let error = unsafe { ptr::from_ref(ready).cast::<u8>().add(ERROR_AT) };
-                        // SAFETY: as above.
                         return Some(Err(unsafe { failure(error, runtime) }));
                     }
                     _ => {}
@@ -1179,10 +1013,8 @@ fn advance(
                     && !ready.body.data.is_null()
                     && !ready.body.vtable.is_null())
                 .then_some(ready.body);
-                // SAFETY: `locate` saw `poll` store the `u16` status there.
                 let status =
                     unsafe { base.byte_add(runtime.status).cast::<u16>().read_unaligned() };
-                // SAFETY: a live map the response's located drop glue drops, only read.
                 let headers =
                     unsafe { read_headers(&*base.byte_add(http::STREAMED_HEADERS).cast()) };
                 let response = Held {
@@ -1212,8 +1044,6 @@ fn advance(
                 body,
                 ..
             } => {
-                // SAFETY: the response's own body stream, polled in place on a thread in Discord's
-                // runtime.
                 match unsafe { body_stream::poll_inner(*stream, cx_ptr, body) } {
                     body_stream::Next::Pending => return None,
                     body_stream::Next::Chunk if body.len() > LIMIT => {
@@ -1228,7 +1058,6 @@ fn advance(
                         }));
                     }
                     body_stream::Next::Failed(words) => {
-                        // SAFETY: the stream's error, owned here.
                         return Some(Err(unsafe { failure(words.as_ptr().cast(), runtime) }));
                     }
                 }
@@ -1237,7 +1066,6 @@ fn advance(
     }
 }
 
-/// Answers `flight`'s caller.
 fn finish(flight: &Flight, answer: Result<Response, Failure>) {
     if let Some(logged) = flight.logged {
         let (status, body) = answer.as_ref().map_or((0, &[][..]), |response| {
@@ -1254,7 +1082,6 @@ mod tests {
 
     #[test]
     fn hashes_match_discords_own_maps() {
-        // Read from 2.0.100825's request maps.
         for (text, expected) in [
             ("authorization", 0x675),
             ("x-installation-id", 0x353F),
@@ -1269,11 +1096,9 @@ mod tests {
 
     #[test]
     fn every_entry_is_found_where_http_looks() {
-        // Colliding hashes force the Robin Hood displacement.
         let hashes = [5, 5, 6, 5, 7, 0x7FFF, 0x3F, 0x1F, 4, 4, 13, 21, 29];
         let slots = positions(&hashes);
         let mask = slots.len() - 1;
-        // `http`'s lookup.
         let find = |hash: u16| {
             let mut probe = usize::from(hash) & mask;
             for distance in 0.. {
@@ -1310,7 +1135,6 @@ mod tests {
     }
 
     unsafe extern "C" fn test_dealloc(ptr: *mut u8, size: usize, align: usize) {
-        // SAFETY: the tests allocate every message buffer as a `Vec<u8>`.
         unsafe {
             std::alloc::dealloc(
                 ptr,
@@ -1328,7 +1152,6 @@ mod tests {
             text.len(),
             3,
         ];
-        // SAFETY: a live error laid out as Discord's, its buffer freed here.
         let message = unsafe { take_error(error.as_ptr().cast(), test_dealloc) };
         assert_eq!(message.as_deref(), Ok("connection reset"));
         for words in [
@@ -1338,14 +1161,11 @@ mod tests {
             [4, 0, 1, 0],
             [4, 8, 1, usize::from(MOST_KIND)],
         ] {
-            // SAFETY: an empty message owns nothing, and the rest are refused before anything is
-            // followed.
             let taken = unsafe { take_error(words.as_ptr().cast(), test_dealloc) };
             assert_eq!(taken.is_ok(), words[0] == 0);
         }
         let mut bytes = mem::ManuallyDrop::new(vec![0xFF_u8, 0xFE]);
         let words = [2, bytes.as_mut_ptr().expose_provenance(), 2, 0];
-        // SAFETY: a live buffer that isn't UTF-8, left alone and freed below.
         assert!(unsafe { take_error(words.as_ptr().cast(), test_dealloc) }.is_err());
         drop(mem::ManuallyDrop::into_inner(bytes));
     }
@@ -1366,7 +1186,6 @@ mod tests {
         ]);
         let at = ptr::from_ref(&*inner).expose_provenance();
         let table = vtable.as_ptr().expose_provenance();
-        // SAFETY: a live `ArcInner` holding a value the vtable describes.
         let first = unsafe { ArcRef::retain(at, table) }.unwrap();
         let second = first.share().unwrap();
         assert_eq!(inner[0].load(Ordering::SeqCst), 3);
@@ -1374,8 +1193,6 @@ mod tests {
         drop((first, second));
         assert_eq!(inner[0].load(Ordering::SeqCst), 1);
         assert_eq!(DROPPED.load(Ordering::SeqCst), 0);
-        // The last reference drops the value and the weak count; freeing waits on Discord's
-        // allocator, absent here.
         drop(ArcRef {
             inner: at,
             vtable: table,

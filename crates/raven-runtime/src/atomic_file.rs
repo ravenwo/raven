@@ -1,5 +1,3 @@
-//! Same-directory replacement for runtime JSON files.
-
 use std::{
     fs::{self, OpenOptions},
     io::{self, ErrorKind, Write as _},
@@ -9,7 +7,6 @@ use std::{
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
-/// Keep the old file until a complete replacement has been written and synced.
 pub fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
     match fs::read(path) {
         Ok(old) if old == bytes => return Ok(()),

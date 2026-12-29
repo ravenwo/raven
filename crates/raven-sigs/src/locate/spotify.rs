@@ -1,6 +1,3 @@
-//! Spotify behaviors `raven.spotify` turns off, each a one-instruction
-//! rewrite of `libdiscord/crates/ops-spotify` and the presence builder.
-
 use crate::{
     Found,
     index::{Func, Index, Isa, Op, Reg, Step},
@@ -9,17 +6,8 @@ use crate::{
 
 const NO_THUMB: &str = "Desktop Phoenix has no Thumb-2 build";
 
-/// The entry of the function that pauses Spotify after 30 s of talking in
-/// voice, which logs `spotify: playback auto paused`, made to return at once.
-///
-/// Every caller is its timer's poll, which passes the address of its own
-/// `Arc` and reaches that slot again after the call to drop it, so the callee
-/// only borrows and returning early leaves nothing behind. The check requires
-/// that shape at every call site.
 pub fn auto_pause(ix: &Index<'_>) -> Found<CodePatch> {
     const ARM64_RET: [u8; 4] = 0xD65F_03C0_u32.to_le_bytes();
-    // Room for a `nop` after a call that may unwind, and for an inlined drop's
-    // first load.
     const REACH: usize = 3;
 
     let func = ix
@@ -78,14 +66,11 @@ const fn takes_slot(op: Op, base: Reg, offset: isize) -> bool {
     }
 }
 
-/// Whether `op` calls an arm64 outlined stub (a few frameless instructions
-/// ending in `b` or `ret`) that takes the slot, as both callers' drops do.
 fn outlined_takes(ix: &Index<'_>, op: Op, base: Reg, offset: isize) -> bool {
     const MOST: usize = 6;
     let Op::Call(target) = op else {
         return false;
     };
-    // Through a linker veneer too, on ELF builds.
     if ix
         .outlined(target, MOST)
         .is_some_and(|stub| stub.iter().any(|step| takes_slot(step.op, base, offset)))
@@ -102,20 +87,6 @@ fn outlined_takes(ix: &Index<'_>, op: Op, base: Reg, offset: isize) -> bool {
         })
 }
 
-/// The idle test that hides the Spotify activity while you are idle.
-///
-/// The presence builder returns its activity through a hidden slot and takes
-/// the user's state first (`idle: bool` at +0, `idle_since: u64` at +8) and
-/// whether Spotify is shown fifth. It keeps Spotify activities only when
-/// `idle_since == 0 && shown`:
-///
-/// - x86-64 computes `test since, since; sete r8; and r8, shown`, with `shown`
-///   in `r9b` on System V or the second stack argument on Win64. Turning the
-///   `test` (`85`) into `cmp` (`39`) on the same register sets ZF.
-/// - arm64 computes `cmp since, #0; csel wD, wzr, w4, ne; strb wD, [sp, #n]`.
-///   `mov wD, w4` in place of the `csel` sets no flags either.
-///
-/// Either way the flag becomes `shown` alone and presence keeps its `since`.
 pub fn idle_activity(ix: &Index<'_>) -> Found<CodePatch> {
     let state = ix.isa.slot_arg(0).ok_or("no state argument register")?;
     let shown = ix.isa.slot_arg(4);
@@ -157,8 +128,6 @@ fn presence_builders(ix: &Index<'_>) -> Vec<usize> {
     parents.sort_unstable();
     parents.dedup();
 
-    // On x86 the presence ops reach the builder's caller through short argument
-    // shuffles.
     #[cfg(desktop_locators)]
     if matches!(ix.isa, Isa::X86_64 { .. }) {
         parents = parents
@@ -179,8 +148,6 @@ fn presence_builders(ix: &Index<'_>) -> Vec<usize> {
     builders
 }
 
-/// Whether the builder reads the state's `idle` tag (a byte on x86-64, a word
-/// on arm64) and loads its `idle_since` before the test.
 fn reads_idle_state(before: &[Step], state: Reg) -> bool {
     const IDLE: isize = 0;
     const SINCE: isize = 8;
@@ -209,7 +176,6 @@ mod arm64 {
         {
             return None;
         }
-        // ELF builds schedule other instructions between the three.
         let scheduled = ix.image.function_starts.is_none();
         let gap = scheduled
             && matches!(
@@ -273,7 +239,6 @@ mod x86 {
         op::{Cond, LogicOp},
     };
 
-    // Above the return address, the 32-byte shadow space and the fifth argument.
     const WIN64_SIXTH: u64 = 0x30;
 
     fn decode<const N: usize>(ix: &Index<'_>, at: usize) -> Option<[Instruction; N]> {

@@ -1,5 +1,3 @@
-//! `phoenix.ui.hide`: keeps `hidden: true` on the nodes plugins hide.
-
 use std::{
    collections::HashSet,
    sync::atomic::{
@@ -29,9 +27,6 @@ use crate::patches::{
    },
 };
 
-/// Hides every Phoenix node with accessibility id `aid` by setting
-/// `hidden: true` (`View.GONE`) on it (or its unnamed single-child wrapper).
-/// Returns a handle for [`unhide`].
 pub fn hide(plugin: String, aid: String) -> u64 {
    static NEXT: AtomicU64 = AtomicU64::new(1);
    let handle = NEXT.fetch_add(1, Ordering::Relaxed);
@@ -44,7 +39,6 @@ pub fn hide(plugin: String, aid: String) -> u64 {
    handle
 }
 
-/// Undoes a [`hide`] call and restores the node if no other plugin hides it.
 pub fn unhide(handle: u64) {
    let mut state = patches();
    let Some(pos) = state
@@ -66,8 +60,6 @@ pub fn unhide(handle: u64) {
 }
 
 impl Patches {
-   /// Walks up through unnamed single-child wrapper views so hiding a button
-   /// collapses its fixed-size slot wrapper too (no empty gap).
    fn hide_root(&self, mut id: i32) -> i32 {
       for _ in 0..4 {
          let Some(parent) = self.mirror.parent(id) else {
@@ -81,8 +73,6 @@ impl Patches {
       id
    }
 
-   /// Whether the expression sheet shows its GIFs tab. Every tab shares one
-   /// search row, so the GIF picker's buttons hide on the others.
    pub fn gif_tab_selected(&self) -> bool {
       self
          .mirror
@@ -97,10 +87,6 @@ impl Patches {
          })
    }
 
-   /// Reconciles `hidden: true` (`View.GONE`) across all live wrappers matching
-   /// `self.hidden`, restoring `hidden: false` whenever a node stops matching
-   /// (e.g. `"Record Voice Message"` swapping to `"send"` inside the same
-   /// slot).
    pub fn reconcile_hidden(&mut self) -> Vec<Op> {
       let gif_slots = self
          .slots
@@ -130,8 +116,6 @@ impl Patches {
          }
       }
       for &id in &self.hidden_nodes {
-         // Plugin nodes never enter the mirror, so a live slot vouches for
-         // them.
          if !desired.contains(&id) && (self.mirror.exists(id) || gif_slots.contains(&id)) {
             ops.push(Op::Update {
                id,

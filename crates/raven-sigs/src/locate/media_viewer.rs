@@ -1,16 +1,3 @@
-//! What opens an avatar in the media viewer, for
-//! `raven.ui.unlockAvatarViewer`.
-//!
-//! libdiscord's `avatar_viewer` op, in `ops/media_viewer.rs`, builds a
-//! `ViewerStart` holding one `ViewerItem` named `avatar`, with
-//! `can_copy_image` and `can_save` off and `hide_media_options` on, where an
-//! attachment has them the other way. The runtime hooks the function building
-//! it and turns them around once it returns. Where the three flags and the
-//! items sit is read from the builder's own stores: the start's flags go in as
-//! one 2-byte `0x100`, and the item's run as a 4-byte `1` whose next two bytes
-//! are the copy and save flags. Builds that still serialize the two types
-//! (before 2.0.101321) name each field with its address, which must agree.
-
 use crate::{
     Found,
     index::{
@@ -19,29 +6,19 @@ use crate::{
     },
 };
 
-/// The libdiscord file the `avatar_viewer` op panics in.
 const OPS: &str = "ops/media_viewer.rs";
-/// The avatar item's file name. Windows writes it as a 4-byte and a 2-byte
-/// immediate, Linux and macOS copy it from a string literal.
 const AVATAR: &[u8] = b"avatar";
 const AVAT: u64 = 0x7461_7661;
 const AR: u64 = 0x7261;
-/// A field only `ViewerItem` names, and one only `ViewerStart` does.
 const ITEM_FIELD: &[u8] = b"can_copy_image";
 const START_FIELD: &[u8] = b"has_gallery";
 
-/// The function building the avatar's `ViewerStart` and where its flags sit.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct AvatarViewer {
-    /// `fn(out: &mut ViewerStart, url, len, animated, options) -> out`.
     pub build: usize,
-    /// Where `ViewerStart` keeps the pointer to its items.
     pub items: isize,
-    /// `ViewerStart::hide_media_options`.
     pub hide_options: isize,
-    /// `ViewerItem::can_copy_image`.
     pub copy: isize,
-    /// `ViewerItem::can_save`.
     pub save: isize,
 }
 
@@ -50,8 +27,6 @@ pub fn avatar_viewer(ix: &Index<'_>) -> Found<AvatarViewer> {
     let steps = build.flat_steps();
     let (hide_options, copy) = flags(ix, &steps)?;
     let save = copy + 1;
-    // Builds that serialize the types name the fields, which the stores must
-    // match.
     if let Ok([named_copy, named_save]) = fields(ix, ITEM_FIELD, [ITEM_FIELD, b"can_save"]) {
         let [named_hide] = fields(ix, START_FIELD, [b"hide_media_options"])?;
         if [named_copy, named_save, named_hide] != [copy, save, hide_options] {
@@ -75,12 +50,6 @@ pub fn avatar_viewer(ix: &Index<'_>) -> Found<AvatarViewer> {
 
 const RSI: Reg = 6;
 
-/// `ViewerStart::hide_media_options` and `ViewerItem::can_copy_image` from the
-/// builder's stores. The start's flags are one 2-byte store of `0x100`, the
-/// option flag its second byte. The item is built on the stack and copied to
-/// the heap by a call taking its address second or by `rep movs`, and its flags
-/// are one 4-byte store of `1` there, copying and saving its second and third
-/// bytes.
 fn flags(ix: &Index<'_>, steps: &[Step]) -> Found<(isize, isize)> {
     let Some(source) = ix.isa.arg(1) else {
         return Err("no argument registers".to_owned());
@@ -89,7 +58,6 @@ fn flags(ix: &Index<'_>, steps: &[Step]) -> Found<(isize, isize)> {
     let mut runs = Vec::new();
     let mut copies = Vec::new();
     flow::walk(ix.isa, steps, |_, step, regs| {
-        // x86 copies it inline with `rep movsb`, from `rsi`.
         let from = match step.native {
             Native::X86(iced_x86::Mnemonic::Movsb | iced_x86::Mnemonic::Movsq) => Some(RSI),
             _ if flow::calls(step) => Some(source),
@@ -128,15 +96,12 @@ fn flags(ix: &Index<'_>, steps: &[Step]) -> Found<(isize, isize)> {
     let [run] = runs[..] else {
         return Err(format!("{} stores of the item's flags, not 1", runs.len()));
     };
-    // The item is the closest copy below its flags.
     let Some(item) = copies.into_iter().filter(|&at| at <= run).max() else {
         return Err("no call copies the item".to_owned());
     };
     Ok((hide_options, run - item + 1))
 }
 
-/// The one function the `avatar_viewer` op calls that names its item
-/// `avatar`, which only that op calls.
 fn build<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     let ops = ix.source(OPS);
     let mut found = Vec::<Func<'ix>>::new();
@@ -162,7 +127,6 @@ fn build<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
             ));
         }
     };
-    // Another caller would get its items unlocked too.
     let callers = build.callers();
     if callers.len() != 1
         || !callers
@@ -177,9 +141,6 @@ fn build<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     Ok(build)
 }
 
-/// Whether `steps` write `avatar` as `avat` and `ar` side by side, from
-/// immediates or, on arm64, registers holding them, or load the literal to
-/// copy it.
 fn names_avatar(ix: &Index<'_>, steps: &[Step]) -> bool {
     let copied = steps.iter().any(|step| {
         matches!(step.op, Op::Addr { target, .. }
@@ -198,7 +159,6 @@ fn names_avatar(ix: &Index<'_>, steps: &[Step]) -> bool {
             stored.push((base, offset, size, imm));
         }
     });
-    // From 101557 the tail is stored first.
     copied
         || stored.windows(2).any(|pair| {
             let ([head @ (.., 4, AVAT), tail @ (.., 2, AR)]
@@ -210,10 +170,6 @@ fn names_avatar(ix: &Index<'_>, steps: &[Step]) -> bool {
         })
 }
 
-/// Where the built `ViewerStart` keeps its items: the field the allocation
-/// holding them is stored in, on the register that also gets the flags around
-/// `hide_media_options` as an immediate and keeps its value between the two
-/// stores.
 fn items(ix: &Index<'_>, steps: &[Step], hide_options: isize) -> Found<isize> {
     let covers =
         |offset: isize, size: u8| (offset..offset + isize::from(size)).contains(&hide_options);
@@ -229,7 +185,6 @@ fn items(ix: &Index<'_>, steps: &[Step], hide_options: isize) -> Found<isize> {
         };
         let immediate = match value {
             Value::Imm(_) => true,
-            // arm64 has no store of an immediate, so it goes through a register.
             Value::Reg(reg) => steps[..at]
                 .iter()
                 .rfind(|step| step.writes & 1 << reg != 0)
@@ -282,9 +237,6 @@ fn items(ix: &Index<'_>, steps: &[Step], hide_options: isize) -> Found<isize> {
     }
 }
 
-/// Whether `reg` holds what a call in `before` returned in `ret`, directly or
-/// through moves. A register other than `ret` that a call leaves alone is one
-/// the callee saves.
 fn returned(before: &[Step], mut reg: Reg, ret: Reg) -> bool {
     for step in before.iter().rev() {
         if matches!(step.op, Op::Call(_)) && reg == ret {
@@ -304,9 +256,6 @@ fn returned(before: &[Step], mut reg: Reg, ret: Reg) -> bool {
     false
 }
 
-/// The offsets the `Serialize` loading `anchor` passes with each of `names`:
-/// the field's address is set up as the fourth argument between the calls
-/// around the load of its name as the second, and kept until the call.
 fn fields<const N: usize>(ix: &Index<'_>, anchor: &[u8], names: [&[u8]; N]) -> Found<[isize; N]> {
     let what = String::from_utf8_lossy(anchor);
     let mut sites = Vec::new();

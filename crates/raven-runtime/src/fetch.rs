@@ -1,7 +1,3 @@
-//! HTTP through the platform's own stack, so requests follow the system's
-//! certificates, proxy and VPN, and phoenix ships no TLS code.
-
-/// Loaders run 11 to 25 MB, so anything far larger is a wrong URL.
 pub const LIMIT: usize = 64 << 20;
 pub const TIMEOUT_MS: i32 = 15_000;
 
@@ -28,23 +24,19 @@ pub struct Request {
     pub method: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
-    /// When false, a 3xx comes back as the response with its `Location` header.
     pub follow_redirects: bool,
 }
 
 pub struct Response {
     pub status: i32,
-    /// In wire order, with repeated names kept.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
 }
 
-/// The body of a 2xx answer to a GET.
 pub fn get(url: &str) -> Result<Vec<u8>, FetchError> {
     get_with(url, Vec::new())
 }
 
-/// [`get`] with request headers.
 pub fn get_with(url: &str, headers: Vec<(String, String)>) -> Result<Vec<u8>, FetchError> {
     let response = send(&Request {
         url: url.to_owned(),
@@ -62,7 +54,6 @@ pub fn get_with(url: &str, headers: Vec<(String, String)>) -> Result<Vec<u8>, Fe
     Ok(response.body)
 }
 
-/// Sends `request` through the platform's native HTTP stack.
 pub fn send(request: &Request) -> Result<Response, FetchError> {
     let platform = crate::platform().ok_or_else(|| FetchError::NotStarted {
         url: request.url.clone(),
@@ -70,11 +61,8 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
     platform.send(request)
 }
 
-/// Redirects [`send_within`] follows before it gives up.
 const REDIRECTS: usize = 10;
 
-/// [`send`] for a plugin, following redirects itself so each hop has to pass
-/// `allowed` as the first URL did.
 pub fn send_within(
     mut request: Request,
     allowed: impl Fn(&str) -> bool,
@@ -128,7 +116,6 @@ fn origin(url: &str) -> String {
     format!("{scheme}://{authority}").to_ascii_lowercase()
 }
 
-/// `location` read against `base`, per RFC 3986's reference forms.
 pub(crate) fn resolve(base: &str, location: &str) -> String {
     if location.starts_with("http://") || location.starts_with("https://") {
         return location.to_owned();

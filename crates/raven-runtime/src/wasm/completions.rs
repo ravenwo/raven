@@ -1,5 +1,3 @@
-//! `ui.add-completions`: plugins' rows in the message box's `:` autocomplete.
-
 use wasmtime::component::Resource;
 
 use crate::{
@@ -11,7 +9,6 @@ use crate::{
     },
 };
 
-/// A plugin's autocomplete rows, which it takes down when dropped.
 pub struct Completions(u64);
 
 impl Drop for Completions {

@@ -70,7 +70,6 @@ fn main() {
         }
         source.push_str("];\n");
 
-        // Themes the installer puts in Raven's themes folder (Liquid Glass).
         let theme_dir = payload.join("themes");
         println!("cargo:rerun-if-changed={}", theme_dir.display());
         let mut themes = fs::read_dir(&theme_dir)
@@ -106,7 +105,6 @@ fn main() {
     fs::write(output, source).expect("write embedded installer payload declarations");
 }
 
-/// Emits one `("file name", include_bytes!(...))` entry of an embedded file list.
 fn emit_blob(source: &mut String, path: &std::path::Path) {
     let name = path
         .file_name()

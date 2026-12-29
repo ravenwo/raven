@@ -1,23 +1,13 @@
-//! Discord's own user settings update,
-//! [`raven_sigs::locate::settings::user_settings_set`], used to turn the
-//! account's switches on and off locally instead of sending a raw
-//! settings-proto request.
-
 use std::{ffi::c_void, sync::OnceLock};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use raven_runtime::discord::DiscordError;
 use serde::Deserialize;
 
-/// `status.show_current_game`'s dotted key in Discord's settings handler.
 pub const GAME_ACTIVITY: &str = "status.show_current_game";
 
-/// The tagged value Discord's settings handler takes for a bool setting.
 const BOOL_TAG: u64 = 0x8000_0000_0000_0001;
 
-/// The handler's return buffer, a `Result` Discord writes in its first word.
-/// Its error enum uses discriminants 0..=0x20, so `Ok(())` is the niche value
-/// `0xFFFFFFFF`.
 const RESULT_SIZE: usize = 0x80;
 
 const PROTO_PATH: &str = "/users/@me/settings-proto/1";
@@ -41,14 +31,12 @@ struct Field<'a> {
     data: &'a [u8],
 }
 
-/// A bool setting value as Discord's `ops/settings.rs` handler reads it.
 #[repr(C)]
 struct BoolValue {
     tag: u64,
     value: u64,
 }
 
-/// The located setter, callable x86-style through an arm64 `sret` thunk.
 static SETTER: OnceLock<usize> = OnceLock::new();
 
 type SetFn = unsafe extern "C" fn(
@@ -71,9 +59,6 @@ pub fn install(ix: &crate::located::LazyIndex<'_>) {
     }
 }
 
-/// Turns switch `key` on or off for the account in front through Discord's
-/// own settings update, which validates the setting, updates local state and
-/// schedules Discord's settings save. A key that names no switch is refused.
 pub fn set_switch(key: &str, on: bool) -> Result<(), DiscordError> {
     let Some(&setter) = SETTER.get() else {
         return if key == GAME_ACTIVITY {
@@ -91,10 +76,6 @@ pub fn set_switch(key: &str, on: bool) -> Result<(), DiscordError> {
         value: u64::from(on),
     };
     let mut out = [0u8; RESULT_SIZE];
-    // SAFETY: `setter` is the located `ops/settings.rs` handler, wrapped as
-    // x86-style sret on arm64; `handle` is one of the client `Arc`s kept alive
-    // by `clients`, passed as the one-word `&Client` handle Discord's callers
-    // use; and `key` and `value` outlive the call.
     let _ = unsafe {
         std::mem::transmute::<usize, SetFn>(setter)(
             out.as_mut_ptr(),

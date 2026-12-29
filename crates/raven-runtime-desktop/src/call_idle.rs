@@ -1,8 +1,3 @@
-//! The call idle timers `raven.ui.disableCallIdle` turns off. Each timer's
-//! `Future::poll` goes through a shim that answers `Poll::Ready(())` while the
-//! timer is off, so its future ends without acting, and otherwise jumps to the
-//! poll with every register as Discord passed it.
-
 use std::{
     str::FromStr,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -35,22 +30,16 @@ impl FromStr for Timer {
     }
 }
 
-/// Hooks the solo DM call timer from [`crate::prepare`], before Discord's
-/// threads run.
 pub fn install_dm(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     match crate::located::get("call_idle::dm_idle", || call_idle::dm_idle(ix)) {
-        // SAFETY: runs before Discord's threads, and the shim keeps the poll's
-        // ABI.
         Ok(poll) => unsafe { hook(image, poll, dm_shim as *const () as usize, &DM_POLL) },
         Err(err) => log::warn!("DM call idle: {err}, the timer stays"),
     }
 }
 
-/// Hooks the guild AFK move and disconnect timers from [`crate::prepare`].
 pub fn install_guild_afk(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     match crate::located::GUILD_AFK.get(ix) {
         Ok(found) => {
-            // SAFETY: as in `install_dm`.
             unsafe {
                 hook(
                     image,
@@ -70,7 +59,6 @@ pub fn install_guild_afk(image: &Image<'static>, ix: &crate::located::LazyIndex<
     }
 }
 
-/// Turns off each timer in `off` and turns the others back on.
 pub fn turn_off(off: impl IntoIterator<Item = Timer>) {
     let (mut dm, mut afk) = (false, false);
     for timer in off {
@@ -83,11 +71,7 @@ pub fn turn_off(off: impl IntoIterator<Item = Timer>) {
     AFK_OFF.store(afk, Ordering::Release);
 }
 
-/// # Safety
-///
-/// As for [`crate::hook`].
 unsafe fn hook(image: &Image<'static>, poll: usize, shim: usize, original: &AtomicUsize) {
-    // SAFETY: forwarded from the caller.
     if let Some(trampoline) = unsafe { crate::hook::<usize>(image, poll, shim, "call idle") } {
         original.store(trampoline, Ordering::Release);
         log::info!("call idle: hooked @ {poll:#x}");
@@ -135,7 +119,6 @@ macro_rules! shim {
    };
 }
 
-// ELF and COFF spell the page and low-12 relocations differently from Mach-O.
 #[cfg(all(any(target_os = "linux", windows), target_arch = "aarch64"))]
 macro_rules! shim {
    ($name:ident, $off:ident, $original:ident) => {

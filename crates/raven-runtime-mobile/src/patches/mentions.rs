@@ -1,9 +1,3 @@
-//! Presses on mentions of users Phoenix has not loaded, which it answers with
-//! "You don't have access to this link". While a plugin holds
-//! `Tweak::OpenUnloadedUsers`, the press fetches that user's profile instead
-//! and hands it to the `onResponse` hooks, so the plugin teaches Phoenix the
-//! user and the mention redraws with a name that opens the profile.
-
 use std::sync::{
    Mutex,
    PoisonError,
@@ -42,8 +36,6 @@ use crate::{
 static ON: AtomicBool = AtomicBool::new(false);
 static HOLDS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
-/// What Phoenix draws for a mention of a user it has not loaded, untranslated
-/// like Discord's other clients.
 const UNLOADED: &str = "@unknown-user";
 
 pub const LINK_PRESS: Key = prop!("linkPress").key();
@@ -58,7 +50,6 @@ pub fn take() -> u64 {
    handle
 }
 
-/// Releases `handle`, false when it is not a hold of this tweak.
 pub fn release(handle: u64) -> bool {
    let mut holds = HOLDS.lock().unwrap_or_else(PoisonError::into_inner);
    let Some(at) = holds.iter().position(|held| *held == handle) else {
@@ -73,15 +64,12 @@ pub fn on() -> bool {
    ON.load(Ordering::Acquire)
 }
 
-/// A press on the `nth` unloaded user's pill in a message row.
 pub struct Press {
    pub place: Place,
    pub nth:   usize,
 }
 
 impl Patches {
-   /// The pill a `linkPress` on text `node` hit, when it is an unloaded
-   /// user's mention in a message row.
    pub fn mention_press(&self, node: i32, payload: &Value) -> Option<Press> {
       let link = payload.field(prop!("url").key())?.as_str()?;
       let spans = self.spans(node)?;
@@ -91,9 +79,6 @@ impl Patches {
       if !unloaded_pill(&spans[pressed]) {
          return None;
       }
-      // iOS draws a message's author in a sibling of its content, and rows
-      // grouped under one author hold no id, so they are placed by the rows
-      // around them.
       let mut row = node;
       let place = loop {
          if let Some(hit) = self
@@ -122,8 +107,6 @@ impl Patches {
       }
    }
 
-   /// How many unloaded users' pills come before span `pressed` of `node`,
-   /// walking `row` in drawing order.
    fn pills_before(&self, row: i32, node: i32, pressed: usize) -> Option<usize> {
       let mut count = 0;
       let mut stack = vec![row];
@@ -142,7 +125,6 @@ impl Patches {
    }
 }
 
-/// Phoenix wraps the pill's text in Unicode isolates (U+2068, U+2069).
 fn unloaded_pill(span: &Value) -> bool {
    span.field(prop!("link").key()).is_some()
       && span.field(prop!("bg").key()).is_some()
@@ -199,8 +181,6 @@ struct Footer {
 }
 
 impl Message {
-   /// Every user mention in drawing order, repeats kept, as Phoenix draws a
-   /// pill for each.
    fn drawn_mentions(&self) -> Vec<String> {
       let mut texts = vec![self.content.as_str()];
       for embed in &self.embeds {
@@ -227,7 +207,6 @@ impl Message {
    }
 }
 
-/// Phoenix stores only some messages, so the rest are fetched.
 fn message(channel: &str, place: &Place) -> Option<Message> {
    let path = match place {
       Place::Message(id) => {
@@ -252,8 +231,6 @@ fn message(channel: &str, place: &Place) -> Option<Message> {
    match place {
       Place::Message(id) => page.into_iter().find(|message| message.id == *id),
       Place::MessageNear { offset, .. } if page.len() != offset.unsigned_abs() as usize => None,
-      // Discord answers newest first, so the row furthest from the anchor is
-      // first after it and last before it.
       Place::MessageNear { offset, .. } if *offset > 0 => page.into_iter().next(),
       _ => page.pop(),
    }
@@ -295,9 +272,6 @@ fn stored_users(ids: &[String]) -> Vec<String> {
       .collect()
 }
 
-/// Fetches the profile of the user `press` hit and runs the response hooks on
-/// it. Phoenix gets the press back when that user cannot be told apart or has
-/// no profile, and shows its own dialog.
 pub fn open(press: &Press, frame: &[u8]) {
    let Some(user) = unloaded_user(press) else {
       give_back(frame);
@@ -322,7 +296,6 @@ pub fn open(press: &Press, frame: &[u8]) {
    }
 }
 
-/// The user drawn as the `nth` unloaded pill.
 fn unloaded_user(press: &Press) -> Option<String> {
    let channel = here().channel?;
    let message = message(&channel, &press.place)?;

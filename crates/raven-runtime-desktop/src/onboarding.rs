@@ -1,8 +1,3 @@
-//! The first-launch modal: how the launcher starts Raven, saved to
-//! `launcher.conf` however it is closed. A modal hook that installed but never
-//! draws is a silent failure only this notices, so a modal that stays undrawn
-//! hands over to [`crate::recovery`].
-
 use std::{
     sync::{
         Arc,
@@ -19,15 +14,12 @@ use crate::{
     modal::{self, ModalButton, ModalSection, PageModalSpec},
 };
 
-/// How long Discord's window may take to draw its first frame after sign-in.
 const WINDOW_WAIT: Duration = Duration::from_secs(30);
-/// How long an opened modal may take to reach a frame.
 const RENDER_WAIT: Duration = Duration::from_secs(10);
 
 static PAGE: AtomicU64 = AtomicU64::new(0);
 static ANSWERED: AtomicBool = AtomicBool::new(false);
 
-/// Shows the modal once Discord draws, on a thread of its own.
 pub fn start() {
     let _ = thread::Builder::new()
         .name("raven-onboarding".to_owned())
@@ -35,9 +27,6 @@ pub fn start() {
 }
 
 fn run() {
-    // Without the overlay hook the macOS panel fallback draws it, and nothing
-    // would ever mark the window seen. The sign-in screen draws no workspace,
-    // so the window wait starts once Discord has a session.
     if modal::hooked() {
         while !discord::signed_in() {
             thread::sleep(Duration::from_millis(250));
@@ -122,14 +111,11 @@ fn spec() -> PageModalSpec {
 fn toggle(change: impl FnOnce(&mut LauncherConfig)) {
     config::update(change);
     if !modal::replace_page(PAGE.load(Ordering::Acquire), spec()) {
-        // An `AppKit` panel can't be rebuilt in place, so it is reopened with
-        // the new state; closing the old one saves it, which is harmless.
         modal::close_page(PAGE.load(Ordering::Acquire));
         open();
     }
 }
 
-/// Saves the toggles with `onboarded` set, so the modal never returns.
 fn finish() {
     ANSWERED.store(true, Ordering::Release);
     config::update(|config| config.onboarded = true);

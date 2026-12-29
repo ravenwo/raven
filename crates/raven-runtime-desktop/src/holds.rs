@@ -1,6 +1,3 @@
-//! The switches plugins of either engine hold on. Each stays on while any
-//! plugin holds it.
-
 use std::sync::{
     Mutex, PoisonError,
     atomic::{AtomicU64, Ordering},
@@ -51,7 +48,6 @@ struct Held {
 }
 
 impl Hold {
-    /// What the hold patches, for a plugin whose hold this build lacks.
     const fn what(self) -> &'static str {
         match self {
             Self::HiddenCount(_) => "request counts",
@@ -82,11 +78,8 @@ impl Hold {
 
 static HELD: Mutex<Vec<Held>> = Mutex::new(Vec::new());
 static NEXT: AtomicU64 = AtomicU64::new(1);
-/// Each plugin and what it tried to hold that this build lacks. One entry
-/// per plugin and label, so it stays as small as the plugin list.
 static MISSING: Mutex<Vec<(String, &'static str)>> = Mutex::new(Vec::new());
 
-/// What plugin `owner` tried to hold on this Discord build and could not.
 pub fn missing(owner: &str) -> Vec<&'static str> {
     MISSING
         .lock()
@@ -111,7 +104,6 @@ fn note(owner: &str, hold: Hold, taken: bool) {
     }
 }
 
-/// Takes `hold` for plugin `owner`, or `None` where this build lacks it.
 pub fn take(owner: &str, hold: Hold) -> Option<u64> {
     let taken = match hold {
         Hold::CollapsedChannels => sidebar::collapse(true),
@@ -159,7 +151,6 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
     }
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let mut holds = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-    // The newest hold wins, so its count is the one to show.
     if let Hold::QuickReactions(count) = hold
         && !reactions::set(Some(count))
     {
@@ -175,12 +166,10 @@ pub fn take(owner: &str, hold: Hold) -> Option<u64> {
     Some(id)
 }
 
-/// Drops the hold [`take`] returned `id` for.
 pub fn release(id: u64) {
     drop_where(|held| held.id == id);
 }
 
-/// Drops every hold plugin `owner` took.
 pub fn forget(owner: &str) {
     drop_where(|held| held.owner == owner);
 }
@@ -242,7 +231,6 @@ fn quick_reactions(held: &[Held]) -> Option<u8> {
     })
 }
 
-/// Sets the switches that take the whole set of holds at once.
 fn apply(held: &[Held]) {
     counts::hide(held.iter().filter_map(|entry| {
         if let Hold::HiddenCount(count) = entry.hold {

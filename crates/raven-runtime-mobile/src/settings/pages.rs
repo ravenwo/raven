@@ -1,5 +1,3 @@
-//! The main page, with its update and debug sections, and the install page.
-
 use raven_runtime::{
    PluginInfo,
    update::Catalog,
@@ -106,7 +104,6 @@ pub fn main_sections(plugins: &[PluginInfo]) -> Vec<Tree> {
             value_row("Version", raven_runtime::update::VERSION),
             value_row("Runtime", "rquickjs"),
             value_row("Gateway hooks", "registry pointer swap"),
-            // iOS hooks nothing inline: it swaps the bridge's vtable slots.
             value_row(
                "Hook library",
                if cfg!(target_os = "ios") {
@@ -121,8 +118,6 @@ pub fn main_sections(plugins: &[PluginInfo]) -> Vec<Tree> {
       .collect()
 }
 
-/// One card for what can update: Raven and its plugins, and on Android
-/// Discord itself.
 fn updates_section() -> Option<Tree> {
    let mut items = raven_item().into_iter().collect::<Vec<_>>();
    if let Some(discord) = discord_item() {
@@ -144,8 +139,6 @@ fn raven_item() -> Option<Tree> {
    let status = raven_runtime::update::status();
    let busy = raven_runtime::update::busy();
    let Some(update) = found else {
-      // The line can be a success or a failure, so it gets the old warning
-      // color under a neutral heading.
       let status = status?;
       return Some(column(12.0, vec![
          heading(
@@ -161,7 +154,6 @@ fn raven_item() -> Option<Tree> {
       || "Plugin updates".to_owned(),
       |version| format!("Raven {version}"),
    );
-   // The IPA is signed, so iOS takes a new loader only from a reinstall.
    let reinstall = cfg!(target_os = "ios") && update.loader.is_some();
    let subtitle = if busy {
       status.unwrap_or_else(|| "Updating...".to_owned())
@@ -188,8 +180,6 @@ fn raven_item() -> Option<Tree> {
       &subtitle,
       Some(trailing),
    )];
-   // Plugins update in place, so the site's full download is only for a
-   // loader.
    if update.loader.is_some() && !busy && !reinstall {
       kids.push(row(8.0, vec![
          grow(label(
@@ -207,9 +197,6 @@ fn raven_item() -> Option<Tree> {
    Some(column(12.0, kids))
 }
 
-/// The Stable/Prerelease switch. Android installs the other channel's loader
-/// in-app; an iOS loader comes only with a new IPA from the site, which
-/// patches stable, so iOS stays there.
 fn channel_section() -> Option<Tree> {
    use raven_runtime::update::{
       self,
@@ -242,7 +229,6 @@ fn channel_section() -> Option<Tree> {
    )]))
 }
 
-/// "a, b and 3 more have updates".
 fn summary(plugins: &[String]) -> Option<String> {
    match plugins {
       [] => None,
@@ -257,7 +243,6 @@ fn summary(plugins: &[String]) -> Option<String> {
    }
 }
 
-/// Discord's own update, with its progress while it runs.
 fn discord_item() -> Option<Tree> {
    #[cfg(target_os = "android")]
    {
@@ -317,9 +302,6 @@ fn discord_item() -> Option<Tree> {
    None
 }
 
-/// The site's plugins, each with an Install button, or Uninstall once
-/// downloaded, under a switch that leaves out the ones already installed when
-/// `hide_installed`. One bundled in the APK cannot go.
 fn listed_rows(plugins: &[PluginInfo], installing: &[String], hide_installed: bool) -> Vec<Tree> {
    let listed = match raven_runtime::update::catalog() {
       Catalog::Unfetched | Catalog::Loading => {
@@ -348,7 +330,6 @@ fn listed_rows(plugins: &[PluginInfo], installing: &[String], hide_installed: bo
       Press::ToggleHideInstalled,
       Press::ToggleHideInstalled,
    )];
-   // A row keeps its index in the catalog, which its press names it by.
    rows.extend(listed.iter().enumerate().filter_map(|(index, plugin)| {
       let present = plugins.iter().find(|other| other.name == plugin.name);
       if !plugin.platform.supported() || present.is_some_and(|other| !other.state.supported()) {
@@ -387,7 +368,6 @@ fn listed_rows(plugins: &[PluginInfo], installing: &[String], hide_installed: bo
    rows
 }
 
-/// A switch row's layout with `trailing` in the switch's place.
 fn listed_row(title: &str, subtitle: &str, trailing: Tree) -> Tree {
    let mut root = switch_row(
       Some(ICON_PLUGIN),
@@ -424,8 +404,6 @@ fn debug_section() -> Tree {
    section("Debug", debug_rows)
 }
 
-/// The URL field and the outcome of the last install come first: under the
-/// plugin list the keyboard covers the field, and the outcome is off screen.
 pub fn install_sections(
    status: Option<&(String, i64)>,
    plugins: &[PluginInfo],

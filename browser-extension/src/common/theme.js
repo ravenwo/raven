@@ -1,18 +1,8 @@
-// Theme parsing and Discord Web mapping for Raven Web.
-//
-// Pure functions with no extension APIs, so Node tests and the popup use the
-// same code. The parser reads the global blocks of a Raven `.theme.css`
-// (`:root`, `.theme-dark`, `.theme-light`, `@media (prefers-color-scheme)`),
-// resolves `var()` references, expands Raven's palette aliases into Discord
-// tokens like the Rust `raven-themes` crate does, and writes them as CSS
-// custom properties that Discord's web client reads.
-
 export const THEME_CATALOG_URL =
   "https://raw.githubusercontent.com/ravenwo/themes/main/index.json";
 export const LIQUID_GLASS_URL =
   "https://raw.githubusercontent.com/ravenwo/raven/main/themes/liquid-glass.theme.css";
 
-/** Where a theme's element rules go: Phoenix element IDs, not Discord Web's DOM. */
 const GLOBAL_TOKENS = new Set([
   ":root",
   "html",
@@ -64,8 +54,6 @@ const NAMED_COLORS = new Map([
   ["silver", [192, 192, 192, 1]],
 ]);
 
-// ---------------------------------------------------------------------------
-// Colors: [r, g, b, a] with r/g/b in 0..255 and a in 0..1.
 
 function hslToRgb(h, s, l) {
   const hue = ((h % 360) + 360) % 360;
@@ -120,7 +108,6 @@ function parseAlpha(text) {
   return Math.min(1, Math.max(0, alpha));
 }
 
-/** Parses a CSS color into `[r, g, b, a]`, or null when it is not one. */
 export function parseColor(text) {
   if (typeof text !== "string") return null;
   const value = text.trim().toLowerCase();
@@ -180,7 +167,6 @@ function hex2(value) {
     .padStart(2, "0");
 }
 
-/** Writes `[r, g, b, a]` as `#rrggbb`, or `rgba(...)` when translucent. */
 export function formatColor(color) {
   if (color[3] >= 0.999) return `#${hex2(color[0])}${hex2(color[1])}${hex2(color[2])}`;
   const round = (v) => Math.round(Math.min(1, Math.max(0, v)) * 100) / 100;
@@ -210,7 +196,6 @@ function withAlpha(color, alpha) {
   return [color[0], color[1], color[2], Math.min(1, Math.max(0, alpha))];
 }
 
-/** Black or white, whichever reads better on `color`. */
 function readableForeground(color) {
   const channel = (v) => {
     const n = v / 255;
@@ -220,8 +205,6 @@ function readableForeground(color) {
   return luminance > 0.45 ? [0, 0, 0, 1] : [255, 255, 255, 1];
 }
 
-// ---------------------------------------------------------------------------
-// Reading a Raven `.theme.css`.
 
 function readMeta(comment, meta) {
   for (const rawLine of comment.split(/\r?\n/)) {
@@ -255,7 +238,6 @@ function readQuoted(text, at) {
   return text.length;
 }
 
-/** Reads a CSS string into top-level `{ prelude, body }` blocks. */
 function scanBlocks(text) {
   const blocks = [];
   let i = 0;
@@ -343,7 +325,6 @@ function readDeclarations(body) {
   return found;
 }
 
-/** Which variables a global selector writes: "root", "dark", "light", or null. */
 function selectorScope(selector) {
   const trimmed = selector.trim().toLowerCase();
   if (!trimmed) return null;
@@ -382,7 +363,6 @@ function mediaScheme(prelude) {
   return null;
 }
 
-/** Parses the header tags and global variable blocks of a Raven theme. */
 export function parseThemeCss(css) {
   if (typeof css !== "string") throw new Error("the theme is not text");
   const meta = { name: "", description: "", author: "", version: "", source: "", mode: null };
@@ -420,8 +400,6 @@ export function parseThemeCss(css) {
   return { meta, ...scopes };
 }
 
-// ---------------------------------------------------------------------------
-// Resolving variables and expanding Raven's palette aliases.
 
 function substituteVars(text, lookup) {
   let out = "";
@@ -475,7 +453,6 @@ function substituteVars(text, lookup) {
   return out;
 }
 
-/** Resolves every `var()` reference in `vars` (a Map of name -> value). */
 export function resolveVars(vars) {
   const cache = new Map();
   const resolve = (name, seen) => {
@@ -510,7 +487,6 @@ function buildTokenMap(vars, mode) {
   const put = (name, color) => tokens.set(name, color);
   const step = mode === "dark" ? 1 : -1;
 
-  // Surfaces.
   const tertiary = pickColor(vars, ["--bg-tertiary", "--background-tertiary", "--bg-base-tertiary", "--bg-1"]);
   const secondary = pickColor(vars, ["--bg-secondary", "--background-secondary", "--bg-base-secondary", "--bg-2"]);
   const primary = pickColor(vars, ["--bg-primary", "--background-primary", "--bg-base-primary", "--bg-3"]);
@@ -564,7 +540,6 @@ function buildTokenMap(vars, mode) {
     put("channeltextarea-background", chatInput);
   }
 
-  // Accent.
   const accent = pickColor(vars, ["--accent-color", "--accent", "--brand-experiment", "--brand-500", "--accent-1", "--accent-2"]);
   if (accent) {
     const dir = lightness(accent) > 0.55 ? -1 : 1;
@@ -595,7 +570,6 @@ function buildTokenMap(vars, mode) {
     }
   }
 
-  // Text and borders.
   const normal = pickColor(vars, ["--text-normal", "--text-primary", "--text-1", "--text-2"]);
   if (normal) {
     const strong = shiftLightness(normal, mode === "dark" ? 0.06 : -0.06);
@@ -662,7 +636,6 @@ function buildTokenMap(vars, mode) {
     }
   }
 
-  // Explicit color tokens win over the aliases, as in raven-themes.
   for (const [name, value] of vars) {
     if (name === "--radius-scale" || ALIAS_ONLY.has(name)) continue;
     const color = parseColor(value);
@@ -671,7 +644,6 @@ function buildTokenMap(vars, mode) {
   return tokens;
 }
 
-/** Resolves a parsed theme for Discord's `dark` or `light` base mode. */
 export function resolvePalette(theme, baseMode) {
   const mode = theme.meta.mode ?? baseMode;
   const vars = new Map(theme.root);
@@ -680,7 +652,6 @@ export function resolvePalette(theme, baseMode) {
   return { mode, tokens: buildTokenMap(resolved, mode), vars: resolved };
 }
 
-/** Discord Web variables that predate or differ from Raven's token names. */
 function webExtras(tokens) {
   const pick = (...names) => {
     for (const name of names) if (tokens.has(name)) return tokens.get(name);
@@ -712,10 +683,6 @@ function block(selector, tokens) {
   return lines.join("\n");
 }
 
-/**
- * Turns a Raven `.theme.css` into CSS for Discord Web. Throws when the
- * stylesheet sets no color variables.
- */
 export function buildDiscordCss(css) {
   const theme = parseThemeCss(css);
   const dark = resolvePalette(theme, "dark");
@@ -732,5 +699,4 @@ export function buildDiscordCss(css) {
   ].join("\n");
 }
 
-/** The built-in Liquid Glass swatches, for the popup list. */
 export const LIQUID_GLASS_SWATCHES = ["#081222", "#0c1a30", "#16294a", "#0a84ff", "#f2f7ff", "#9db2d2"];

@@ -1,8 +1,3 @@
-//! Forces Phoenix to launch. The launcher method, which picks Phoenix only
-//! when the saved launch client is `"phoenix"`, is found by that string and
-//! its shape, since names are obfuscated per build, and made to return true.
-//! Phoenix's host name table is found by its strings too.
-
 use std::collections::HashMap;
 
 use pokedex::{
@@ -21,24 +16,18 @@ use pokedex::{
 use crate::Error;
 
 const ANCHOR: &str = "phoenix";
-/// 360201 renamed `ContextWrapper` to `Context` and dropped the crash-loop log
-/// line that used to find it.
 const LAUNCHER_PROTOTYPES: [&str; 2] = [
    "(Landroid/content/Context;)Z",
    "(Landroid/content/ContextWrapper;)Z",
 ];
-/// One entry of the host name table, which no other code holds.
 const TABLE_ANCHOR: &str = "Networking.request ";
-/// The same entry in the table 357204 and later keep as lines.
 const JOINED_ANCHOR: &str = "\nNetworking.request\n";
-/// `const/4 v0, #1` then `return v0`.
 const RETURN_TRUE: [u8; 4] = [0x12, 0x10, 0x0F, 0x00];
 const CONST_STRING: u8 = 0x1A;
 const CONST_STRING_JUMBO: u8 = 0x1B;
 const FILLED_NEW_ARRAY: u8 = 0x24;
 const FILLED_NEW_ARRAY_RANGE: u8 = 0x25;
 
-/// The host's text face lookup and the caches it fills, by name.
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct FontResolver {
    pub class:       String,
@@ -95,7 +84,6 @@ pub fn font_resolver(dex: &Dex) -> Result<Option<FontResolver>, Error> {
          }
       }))
    };
-   // The resolver reads the Typeface cache before the cache of per-font locks.
    let Some(cache) = field(TYPEFACE, |ty| ty == CACHE)? else {
       return Ok(None);
    };
@@ -113,7 +101,6 @@ pub fn font_resolver(dex: &Dex) -> Result<Option<FontResolver>, Error> {
    }))
 }
 
-/// The methods whose code loads a string `wanted` accepts.
 fn loading(dex: &Dex, wanted: impl Fn(&str) -> bool) -> Result<Vec<Method<'_>>, Error> {
    let strings = dex.strings();
    let anchors = (0..strings.len())
@@ -135,12 +122,6 @@ fn loading(dex: &Dex, wanted: impl Fn(&str) -> bool) -> Result<Vec<Method<'_>>, 
    Ok(found)
 }
 
-/// Fills `numbers` from Phoenix's host name table, and fails when the table
-/// gives one name two numbers.
-///
-/// Up to 357200 the method that builds the table loads one `"<name> <number>"`
-/// string per entry. From 357204 it joins string constants, cut every 8000
-/// bytes, in the order of a `filled-new-array`, and numbers the lines.
 pub fn host_numbers(
    data: Vec<u8>,
    names: &[&str],
@@ -172,10 +153,6 @@ pub fn host_numbers(
    Ok(())
 }
 
-/// The table `method` joins: the strings of the first `filled-new-array` whose
-/// registers all hold one and that holds the anchor, or the anchor string alone
-/// when the method builds no array. An array that misses fails, since the
-/// anchor string alone would number every later chunk wrong.
 fn joined_table(dex: &Dex, method: &Method<'_>) -> Result<Option<String>, Error> {
    let strings = dex.strings();
    let Some(instructions) = method.instructions().map_err(Error::Parse)? else {
@@ -223,13 +200,11 @@ fn joined_table(dex: &Dex, method: &Method<'_>) -> Result<Option<String>, Error>
    Ok(alone.map(str::to_owned))
 }
 
-/// The name and number of a `"<name> <number>"` entry.
 fn numbered(entry: &str) -> Option<(&str, u16)> {
    let (name, number) = entry.rsplit_once(' ')?;
    Some((name, number.parse().ok()?))
 }
 
-/// The names of a joined table with their numbers, which are their lines.
 fn joined(table: &str) -> Result<Vec<(&str, u16)>, Error> {
    let lines = table.split('\n').collect::<Vec<_>>();
    if lines.len() > usize::from(u16::MAX) + 1 {
@@ -267,8 +242,6 @@ fn assign(
    Ok(())
 }
 
-/// Makes the launcher method return true, or `None` when this dex does not
-/// hold it.
 pub fn patch(dex: Dex) -> Result<Option<Vec<u8>>, Error> {
    let methods = loading(&dex, |text| text == ANCHOR)?
       .into_iter()

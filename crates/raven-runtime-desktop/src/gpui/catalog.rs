@@ -1,6 +1,3 @@
-//! The Plugin Catalog tab: the site's plugins and those of the repositories
-//! the user added, with their install buttons.
-
 use std::collections::HashSet;
 
 use raven_runtime::{
@@ -13,8 +10,6 @@ use super::{
     SWITCH_FN_VTBL, UiState, matches_query, register_action,
 };
 
-/// The filters, the user's repositories, then the site's plugins and theirs
-/// as a grid of cards, each with its install button.
 pub(super) fn render_tab(
     b: &Builder,
     root: RawDiv,
@@ -89,9 +84,6 @@ pub(super) fn render_tab(
         return b.push_div(root, message);
     }
 
-    // A plugin counts as this entry's only when it came from the same
-    // catalog, so the official card of a plugin installed from a repository
-    // still offers the official one.
     let sources = repos::sources();
     let cards = items
         .filter(|item| {
@@ -116,8 +108,6 @@ pub(super) fn render_tab(
     )
 }
 
-/// Adds the Hide Installed tick box to `row`, or on a build without
-/// Discord's `Checkbox` a button that does the same.
 fn hide_installed(b: &Builder, row: RawDiv, installed: Installed) -> RawDiv {
     const ID: &str = "raven-catalog-hide-installed";
     let (hidden, press) = match installed {
@@ -152,8 +142,6 @@ fn hide_installed(b: &Builder, row: RawDiv, installed: Installed) -> RawDiv {
     )
 }
 
-/// The site's plugins, or under `root` a card saying why there are none yet.
-/// One unreachable catalog leaves the others listed.
 fn official_items(b: &Builder, root: RawDiv) -> (RawDiv, Vec<Listed>) {
     let catalog = update::catalog();
     if matches!(catalog, Catalog::Unfetched) {
@@ -191,8 +179,6 @@ fn official_items(b: &Builder, root: RawDiv) -> (RawDiv, Vec<Listed>) {
     }
 }
 
-/// The repositories the user added, each with what its last fetch found and
-/// a button that removes it.
 fn repositories(b: &Builder, added: &[Repo]) -> RawDiv {
     let mut card = b.card(10.0, 14.0, 8.0, 0.22);
     card = b.push_div(
@@ -246,9 +232,6 @@ fn repositories(b: &Builder, added: &[Repo]) -> RawDiv {
     card
 }
 
-/// A listed plugin's card: its name, description and note, and its install
-/// button over its desktop support and, for a repository's, a warning that
-/// it is not official.
 fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
     let mut desc = if item.description.trim().is_empty() {
         "Community plugin for Discord Phoenix.".to_owned()
@@ -264,7 +247,6 @@ fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
     let unofficial = item.repo.as_deref().map(|repo| {
         let label = format!("Unofficial repository: {}", repos::label(repo));
         let chip = b.chip(&label, b.theme.danger, 0.16);
-        // Without the styled line, the description carries the warning.
         if chip.is_none() {
             desc = format!("{label} · {desc}");
         }
@@ -285,7 +267,6 @@ fn item_card(b: &Builder, item: &Listed, installed: bool) -> RawDiv {
     } else {
         BtnVariant::Primary
     };
-    // Nothing this platform cannot run offers an install.
     let mut controls = b.h_row(8.0, false);
     if item.platform.supported() {
         controls = b.push_button(

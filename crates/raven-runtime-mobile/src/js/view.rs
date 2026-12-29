@@ -1,6 +1,3 @@
-//! Raw view tree access: `phoenix.ui.onEvent`, `dispatch`, `onNode`,
-//! `patchProps`, `hide`, `update` and the node queries.
-
 use std::str::FromStr;
 
 use raven_runtime::js::{
@@ -49,9 +46,6 @@ pub struct EventHook<'js> {
    pub function:  Function<'js>,
 }
 
-/// Runs `phoenix.ui.onEvent` handlers matching `event`. When `intercepted`
-/// is true, returns whether any intercepting handler consumed the event
-/// (true) or all returned `false` (false, re-injecting to Phoenix).
 pub fn view_event(
    engine: &Engine,
    node: i32,
@@ -116,7 +110,6 @@ pub fn view_event(
    })
 }
 
-/// Runs `phoenix.ui.onNode` watchers for a newly created node.
 pub fn node_created(engine: &Engine, watcher_ids: &[u64], info: &NodeInfo) {
    engine.with(|ctx| {
       let Some(registry) = ctx.userdata::<Mobile<'_>>() else {

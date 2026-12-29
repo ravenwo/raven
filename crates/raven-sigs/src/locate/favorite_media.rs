@@ -1,6 +1,3 @@
-//! Native media construction and serialized layouts used by the GIF star
-//! overlay.
-
 use iced_x86::{Instruction, Mnemonic, OpKind, Register};
 
 mod flow;
@@ -17,25 +14,17 @@ use crate::{
     only,
 };
 
-/// What the builder's animated format calls take.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum AnimatedTest {
-    /// `(url, len, proxy, proxy_len, flagged) -> bool`, testing the first
-    /// non-empty URL.
     Pick,
-    /// `(url, len, ext, ext_len) -> bool` with `gif`, after the caller picks
-    /// the URL, and the caller ORs in the animated flag (101557).
     Extension,
 }
 
-/// How the click wrapper `clickable` takes the renderer's `!playing` flag.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
 )]
 pub enum ClickFlag {
-    /// `(builder, clickable, captures)`, the captures holding the item second.
     Byte,
-    /// `(builder, &(&clickable, captures...))`, the item third (101557).
     Pointer,
 }
 
@@ -46,13 +35,9 @@ pub struct FavoriteMedia {
     pub accessory: usize,
     pub gif_format: u8,
     pub animated_call: usize,
-    /// The embed media helper's call to the same animated format test, which
-    /// decides for linked images.
     pub embed_animated_call: usize,
     pub animated_test: AnimatedTest,
     pub render: usize,
-    /// Whether the renderer takes an extra byte between the sixteenth argument
-    /// and the context, as 2.0.101989 does.
     pub render_extra: bool,
     pub clickable: usize,
     pub click_flag: ClickFlag,
@@ -65,18 +50,10 @@ pub struct FavoriteMedia {
     pub kind: usize,
     pub image_kind: u8,
     pub gif: GifLayout,
-    /// `None` where the video render takes a shape the locator does not know
-    /// (from build 101321 it reaches the accessory through a trait object),
-    /// leaving the inline player without a star.
     pub video: Option<VideoStar>,
-    /// `None` where the poster's video builder takes a shape the locator does
-    /// not know, leaving the other stars on.
     pub poster: Option<PosterStar>,
 }
 
-/// `GifFavorite { url: String, src: String, width: u32, height: u32, video:
-/// bool }`'s field offsets and size. From build 101321 it also carries the
-/// picker's `gif_src: String`.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GifLayout {
     pub url: usize,
@@ -88,11 +65,8 @@ pub struct GifLayout {
     pub size: usize,
 }
 
-/// Room the runtime reserves for a `GifFavorite` it builds.
 pub const GIF_CAP: usize = 0x80;
 
-/// `GifFavorite`'s layout from its `Debug` impl, its Strings checked against
-/// the String `Debug` shape.
 pub fn gif_favorite(ix: &Index<'_>) -> Found<GifLayout> {
     let names: [&[u8]; 5] = [b"url", b"src", b"width", b"height", b"video"];
     let [url, src, width, height, video] =
@@ -126,8 +100,6 @@ pub fn gif_favorite(ix: &Index<'_>) -> Found<GifLayout> {
     })
 }
 
-/// The size of a `GifFavorite` with `fields`, as `(offset, len)`, rounded to
-/// its 8-byte alignment.
 fn gif_size(fields: &mut [(usize, usize)]) -> Found<usize> {
     let size = fields
         .iter()
@@ -142,8 +114,6 @@ fn gif_size(fields: &mut [(usize, usize)]) -> Found<usize> {
     Ok(size)
 }
 
-/// Whether `field`'s `Debug` vtable formats a `String { cap, ptr, len }`: it
-/// passes the words at 8 and 16 of one pointer on to `str`'s.
 fn debugs_string(ix: &Index<'_>, field: Field) -> bool {
     let steps = field.fmt_head(ix);
     steps.iter().any(|ptr| {
@@ -154,8 +124,6 @@ fn debugs_string(ix: &Index<'_>, field: Field) -> bool {
     })
 }
 
-/// Whether `field`'s `Debug` vtable formats an `Option` whose `None` is a
-/// first word of `u64::MAX`, the niche the runtime tests and fills.
 fn debugs_max_niche(ix: &Index<'_>, field: Field) -> bool {
     field.fmt_head(ix).iter().any(|step| {
         matches!(
@@ -170,7 +138,6 @@ fn debugs_max_niche(ix: &Index<'_>, field: Field) -> bool {
     })
 }
 
-/// `MediaItem`'s field offsets, `MediaKind::Image` and `GifFavorite`'s layout.
 struct MediaLayout {
     url: usize,
     favorite: usize,
@@ -182,8 +149,6 @@ struct MediaLayout {
     gif: GifLayout,
 }
 
-/// The layout from the `Debug` impls, else from the serde impls that builds
-/// before 101321 keep and whose `Debug` impls do not decode.
 fn media_layout(ix: &Index<'_>) -> Found<MediaLayout> {
     debug_media_layout(ix).or_else(|debug| {
         serde_media_layout(ix).map_err(|serde| format!("{debug}, and from serde: {serde}"))
@@ -276,8 +241,6 @@ fn serde_media_layout(ix: &Index<'_>) -> Found<MediaLayout> {
     })
 }
 
-/// `MediaKind`'s discriminant for `name`, from its one serializer that also
-/// names `embed_thumbnail`.
 fn media_kind(ix: &Index<'_>, name: &[u8]) -> Found<u8> {
     let kinds = serde_layout::serializers(ix, b"MediaKind", &[])?
         .into_iter()
@@ -362,24 +325,14 @@ pub fn favorite_media(ix: &Index<'_>) -> Found<FavoriteMedia> {
     })
 }
 
-/// Room the runtime reserves for the video player's root `Div` while it adds
-/// the star to it.
 pub const VIDEO_DIV_CAP: usize = 0x200;
 
-/// Discord's video component and the parts of its render that add the GIF
-/// star to the inline player, whose own branch never draws one.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct VideoStar {
-    /// `render(out, component, window, cx)`.
     pub render: usize,
-    /// The player branch's `into_any(out, root)` call.
     pub finish: usize,
-    /// `children(out, root, Option<AnyElement>)`, moving `root` into `out`.
     pub children: usize,
     pub div_size: usize,
-    /// The accessory context, whose `no_accessory` tag means Discord draws
-    /// none. Component offsets: the optional `GifFavorite`, the media id, the
-    /// source `String` and the `f32` width then height.
     pub context: VideoContext,
     pub no_accessory: u32,
     pub favorite: usize,
@@ -388,24 +341,15 @@ pub struct VideoStar {
     pub size: usize,
 }
 
-/// Where the video component keeps the star selector's context.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VideoContext {
-    /// Inline at this component offset.
     Field(usize),
-    /// At the start of the value of the `Rc<dyn _>` at this component offset,
-    /// whose vtable method checks the tag and calls the selector (101321).
     Shared(usize),
 }
 
-/// The render's return slot and component, after the hidden return pointer.
 const SRET: usize = 0;
 const COMPONENT: usize = 1;
 
-/// The other caller of the star selector besides the animated media render,
-/// which passes it `(out, context, component.favorite, component.id, ...)`:
-/// the render itself with `&component.context`, or a method of the
-/// component's `Rc<dyn _>` that the render calls.
 fn video_star(ix: &Index<'_>, abi: Abi, accessory: usize, animated: usize) -> Found<VideoStar> {
     let sites = ix
         .call_sites(accessory)
@@ -444,8 +388,6 @@ fn video_star(ix: &Index<'_>, abi: Abi, accessory: usize, animated: usize) -> Fo
     )
 }
 
-/// The tag a small method compares its context, its second argument, with
-/// before handing it to the selector.
 fn context_tag(ix: &Index<'_>, method: usize) -> Option<u32> {
     let context = ix.isa.arg(1)?;
     let func = ix.function(method).filter(|func| func.size() <= 128)?;
@@ -460,9 +402,6 @@ fn context_tag(ix: &Index<'_>, method: usize) -> Option<u32> {
     })
 }
 
-/// The render that names its element `media-{}-{}-autoplay` and calls
-/// `method` through the vtable of the component's `Rc<dyn _>`, the field
-/// after its value pointer.
 fn shared_video_star(ix: &Index<'_>, abi: Abi, method: usize, tag: u32) -> Found<VideoStar> {
     const TEMPLATE: &[u8] = b"\x06media-\xc0\x01-\xc0\t-autoplay";
     let template = crate::one("video element id template", &ix.text(TEMPLATE))?;
@@ -507,8 +446,6 @@ fn shared_video_star(ix: &Index<'_>, abi: Abi, method: usize, tag: u32) -> Found
     )
 }
 
-/// The player props the render fills in its frame: the source as a `&str`
-/// borrowing the component's `String`, then the `f32` width and height.
 fn props_args(flow: &Flow) -> Found<(usize, usize)> {
     let field = |slot: i64, size: usize| {
         flow.fills.iter().find_map(|fill| match fill.value {
@@ -537,8 +474,6 @@ fn props_args(flow: &Flow) -> Found<(usize, usize)> {
     Ok((at_offset(src)?, at_offset(size)?))
 }
 
-/// A `dyn` vtable's header: a drop function or none, then the value's size
-/// and its power-of-two alignment.
 fn is_vtable(ix: &Index<'_>, table: usize) -> bool {
     let word = |at| ix.image.read_usize(table + at);
     matches!(
@@ -548,7 +483,6 @@ fn is_vtable(ix: &Index<'_>, table: usize) -> bool {
     )
 }
 
-/// The parts both renders share, from their accessory `call`.
 fn video_parts(
     ix: &Index<'_>,
     render: usize,
@@ -691,13 +625,6 @@ fn at_offset(value: i64) -> Found<usize> {
     usize::try_from(value).map_err(|_| format!("{value:#x} is not a field offset"))
 }
 
-/// The source `String` and the `f32` width, height and radius one of the
-/// render's calls takes: the String's pointer and length as consecutive
-/// integer arguments, the floats as consecutive float arguments. The media
-/// id travels next to a pointer the same way, so no String holds it. Only the
-/// calls taking the size are searched for the String, since the stack
-/// arguments read past a call's own can hold stale field copies (Linux
-/// 2.0.100825).
 fn media_args(flow: &Flow, id: i64) -> Found<(usize, usize)> {
     let field = |v: Option<Val>| match v {
         Some(Val::Field(COMPONENT, at)) => Some(at),
@@ -728,9 +655,6 @@ fn media_args(flow: &Flow, id: i64) -> Found<(usize, usize)> {
     Ok((at_offset(only(src, "video sources")?)?, at_offset(size)?))
 }
 
-/// The render's `into_any(out, root)` calls on its return slot each follow
-/// a `children` call. The animated branch's pushes the accessory from the
-/// selector's `out` slot; the player branch's never reads it.
 fn player_finish(body: &Body, flow: &Flow, out: i64) -> Found<(usize, usize)> {
     let mut player = Vec::new();
     let mut animated = 0;
@@ -763,8 +687,6 @@ fn player_finish(body: &Body, flow: &Flow, out: i64) -> Found<(usize, usize)> {
     ))
 }
 
-/// `children` moves the root with one fixed-size copy, its length in the
-/// third integer argument register.
 fn div_size(ix: &Index<'_>, children: usize) -> Found<usize> {
     let len = ix.isa.arg(2).ok_or("no third argument register")?;
     let sizes = ix
@@ -803,12 +725,6 @@ fn validate_ranges(size: usize, ranges: &mut [(usize, usize)]) -> Found<()> {
     Ok(())
 }
 
-/// The GIF accessory selector, its GIF format and the animated media renderer
-/// that calls it.
-///
-/// From build 101321 the renderer calls it through its item's trait object,
-/// so where no callee has its shape, every small function with a byte compare
-/// in its head is tried.
 fn accessory_selector(ix: &Index<'_>, abi: Abi) -> Found<(usize, u8, usize)> {
     const HEAD: usize = 12;
     let render = ix.literal(b"media-anim-").one("animated media renderer")?;
@@ -840,10 +756,6 @@ fn accessory_selector(ix: &Index<'_>, abi: Abi) -> Found<(usize, u8, usize)> {
     Ok((target, format, render.start))
 }
 
-/// Discord's attachment media renderer. Its thirteenth argument asks for
-/// animated playback, the only route to the animated component that draws the
-/// GIF star; without it every item becomes a plain image. The flag marks the
-/// layout with an extra byte before the context.
 fn attachment_renderer(ix: &Index<'_>, animation: usize) -> Found<(usize, bool)> {
     let found = ix
         .literal(b"media-{}")
@@ -853,13 +765,6 @@ fn attachment_renderer(ix: &Index<'_>, animation: usize) -> Found<(usize, bool)>
     crate::one("attachment media renderer", &found)
 }
 
-/// The renderer's media wrapper takes `!playing` as its first byte argument:
-/// media playing inline get no click to open the viewer. Found in the
-/// renderer's wrapper closure as the call after loading the playback flag's
-/// byte into that argument's register and inverting it with `xor reg, 1`.
-/// 101557 inlines the wrapper into the closure, which stores the inverted
-/// byte and calls the wrapper's callee with a pointer to it first in the
-/// captures it passes.
 fn clickable_wrapper(ix: &Index<'_>, abi: Abi, render: usize) -> Found<(usize, ClickFlag)> {
     let flag = abi.reg(1);
     let writes = |insn: &Instruction, reg: Register| {
@@ -897,8 +802,6 @@ fn clickable_wrapper(ix: &Index<'_>, abi: Abi, render: usize) -> Found<(usize, C
                 if !inverts {
                     return None;
                 }
-                // The flag must still be in its register at the next call, or
-                // stored as a byte before it.
                 let stores = |i: &Instruction| {
                     i.mnemonic() == Mnemonic::Mov
                         && i.op0_kind() == OpKind::Memory
@@ -924,10 +827,6 @@ fn clickable_wrapper(ix: &Index<'_>, abi: Abi, render: usize) -> Found<(usize, C
     only(found, "attachment media click wrappers")
 }
 
-/// The renderer takes seventeen arguments, three of them floats, and on builds
-/// that add one, an extra byte before the context. The last integer argument
-/// is read from the stack, the thirteenth is the playback flag and it tests
-/// the `MediaItem`'s optional animation. The flag marks the extra-byte layout.
 fn renderer_abi(ix: &Index<'_>, func: Func<'_>, animation: usize) -> Option<bool> {
     let (ints, play) = match ix.isa {
         Isa::X86_64 { win64: true } => (17, 0x68),
@@ -957,10 +856,6 @@ fn renderer_abi(ix: &Index<'_>, func: Func<'_>, animation: usize) -> Option<bool
         .then_some(arity == ints + 1)
 }
 
-/// The selector `(out, window, metadata, id, format, allowed, selected,
-/// context)` draws nothing unless `format` is the GIF one it compares with,
-/// returns an empty accessory for null metadata, and otherwise hands its
-/// arguments but the format and visibility on to the accessory's builder.
 fn accessory_format(ix: &Index<'_>, abi: Abi, func: Func<'_>) -> Option<u8> {
     const OUT: usize = 0;
     const METADATA: usize = 2;
@@ -1010,14 +905,6 @@ fn loads_prefix(ix: &Index<'_>, func: &Func<'_>, prefix: &[u8]) -> bool {
         .any(|at| ix.image.read(at, prefix.len()) == Some(prefix))
 }
 
-/// The media list builder, its callee building an attachment's favorite and
-/// its animated format test. The last two check the URL's extension: up to
-/// build 2383 each loads `gif`, `webp` and `avif` itself (Windows merges them
-/// into one literal, Linux keeps them apart), while 2498 checks only `gif`, in
-/// one `(url, animated)` helper the favorite builder calls and the test jumps
-/// to after picking the URL. The favorite builder clears its `video` flag. The
-/// builder calls both and names `.gif`. 101557 inlines the test into the
-/// builder, which passes `gif` to an extension helper instead (`Err(())`).
 fn media_builder<'a>(
     ix: &'a Index<'a>,
     gif: &GifLayout,
@@ -1039,7 +926,6 @@ fn media_builder<'a>(
         .copied()
         .collect::<Vec<_>>();
     let attachment = crate::one("attachment favorite builder", &attachment)?;
-    // Callers of a check that merely call it go on to do more than test.
     let tests = formats
         .iter()
         .filter(|func| {
@@ -1076,8 +962,6 @@ fn media_builder<'a>(
     Ok((build, attachment, Ok(only(test, "animated format check")?)))
 }
 
-/// The sites in `func` that call a helper with `("gif", 3)` as its third
-/// and fourth arguments, the extension a URL is tested for.
 fn extension_calls(ix: &Index<'_>, abi: Abi, func: usize) -> Vec<usize> {
     let Some(body) = Body::at(ix, abi, func) else {
         return Vec::new();
@@ -1099,9 +983,6 @@ fn extension_calls(ix: &Index<'_>, abi: Abi, func: usize) -> Vec<usize> {
         .collect()
 }
 
-/// The builder's one `gif` extension test for an attachment, and the one in
-/// the embed media helper, which only the builder calls. The item push and
-/// attachment favorite helpers test too and have other callers.
 fn extension_checks(ix: &Index<'_>, abi: Abi, build: Func<'_>) -> Found<(usize, usize)> {
     let site = only(
         extension_calls(ix, abi, build.start),
@@ -1124,9 +1005,6 @@ fn extension_checks(ix: &Index<'_>, abi: Abi, build: Func<'_>) -> Found<(usize, 
     Ok((site, only(embed, "embed gif extension tests")?))
 }
 
-/// Whether `func` stores a cleared `video` flag beside a `GifFavorite`'s width
-/// and height through one base register. Other bytes at the flag's offset,
-/// such as a stack argument, come without those.
 fn fills_favorite(ix: &Index<'_>, func: &Func<'_>, gif: &GifLayout) -> bool {
     let steps = func.steps();
     let stores = |at: usize, len: u8, on: Reg| {
@@ -1145,9 +1023,6 @@ fn fills_favorite(ix: &Index<'_>, func: &Func<'_>, gif: &GifLayout) -> bool {
     })
 }
 
-/// The builder's one call to its animated format test for an attachment
-/// (both URLs and the attachment's animated flag), which decides whether it
-/// builds an animation. Embed paths call the test elsewhere.
 fn animated_check(build: Func<'_>, test: usize) -> Found<usize> {
     let sites = build
         .steps()
@@ -1158,8 +1033,6 @@ fn animated_check(build: Func<'_>, test: usize) -> Found<usize> {
     crate::one("builder call to the animated format check", &sites)
 }
 
-/// The one helper of the builder that runs the animated format test, for
-/// embed media such as linked images, and its call to it.
 fn embed_animated_check(ix: &Index<'_>, build: Func<'_>, test: usize) -> Found<usize> {
     let sites = build
         .calls()
@@ -1173,43 +1046,23 @@ fn embed_animated_check(ix: &Index<'_>, build: Func<'_>, test: usize) -> Found<u
     only(sites, "embed calls to the animated format check")
 }
 
-/// Room the runtime reserves for a keyed component element.
 pub const POSTER_ELEMENT_CAP: usize = 0x200;
-/// Room the runtime reserves for a cloned accessory context.
 pub const POSTER_CONTEXT_CAP: usize = 0x400;
 
-/// What the runtime needs to put a keyed component, an `Rc<dyn Fn(&mut
-/// Window, &mut App) -> AnyElement>`, into an unplayed video's play cover.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PosterStar {
-    /// Where the runtime adds the star to the node the renderer names
-    /// `attachment-play-cover`, a call returning that node: the last
-    /// `child(cover, node)` where the renderer adds the poster image and play
-    /// overlay to the cover after naming it (a star added before them paints
-    /// under the image), else the naming call `(node, id, len)` itself.
     pub cover: usize,
-    /// `() -> node`, a fresh node.
     pub node_new: usize,
     pub component: PosterComponent,
-    /// `(node, &component) -> node`, moving the component into `node`.
     pub push: usize,
     pub element_size: usize,
     pub context: PosterContext,
 }
 
-/// How the runtime makes a keyed component around the closure in `rc`,
-/// holding `node` as its fallback.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PosterComponent {
-    /// `(out, key, len, rc, vtable, node) -> out`.
     Str(usize),
-    /// `key(&mut id, key, len)`, then `component(out, &id, rc, vtable, node)
-    /// -> out`, which moves the id. 101557 inlines the `&str` constructor on
-    /// Windows and macOS.
     Id { key: usize, component: usize },
-    /// `(out, key, len, rc, vtable, &fallback) -> out`, the fallback an enum
-    /// of up to `size` bytes whose variant `tag` holds the node boxed at +8
-    /// (101557 on macOS).
     Fallback {
         component: usize,
         tag: u64,
@@ -1217,19 +1070,13 @@ pub enum PosterComponent {
     },
 }
 
-/// How a poster's star keeps the accessory context the renderer was given.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum PosterContext {
-    /// The context itself, `size` bytes copied with `clone(out, &context)`
-    /// and released with `drop(&mut context)`.
     Copied {
         clone: usize,
         drop: usize,
         size: usize,
     },
-    /// A `&dyn _` at `data`, its vtable in the next word, whose method at
-    /// `method` returns the accessory context as a new `Rc<dyn _>` that
-    /// `drop(&mut rc)` releases (101321).
     Shared {
         data: usize,
         method: usize,
@@ -1239,13 +1086,11 @@ pub enum PosterContext {
 
 pub const NO_VIDEO_STAR: &str = "no inline video GIF star on this build";
 
-/// [`FavoriteMedia::poster`] with why it is `None`, for `sigscan check`.
 pub fn poster(ix: &Index<'_>, found: &FavoriteMedia) -> Found<PosterStar> {
     let video = video(ix, found)?;
     poster_star(ix, Abi::of(ix.isa)?, found.render, &video)
 }
 
-/// [`FavoriteMedia::video`] with why it is `None`, for `sigscan check`.
 pub fn video(ix: &Index<'_>, found: &FavoriteMedia) -> Found<VideoStar> {
     let abi = Abi::of(ix.isa)?;
     let (_, _, animated) = accessory_selector(ix, abi)?;
@@ -1259,7 +1104,6 @@ fn poster_star(ix: &Index<'_>, abi: Abi, render: usize, video: &VideoStar) -> Fo
     let Some(Val::Frame(out)) = flow.calls[at].int(0) else {
         return Err("video builder has no return slot".to_owned());
     };
-    // The node takes the component from the builder's slot next.
     let push = flow
         .calls
         .get(at + 1)
@@ -1269,8 +1113,6 @@ fn poster_star(ix: &Index<'_>, abi: Abi, render: usize, video: &VideoStar) -> Fo
     let builder_at = flow.calls[at].target.ok_or("video builder is unreadable")?;
     let builder = Body::at(ix, abi, builder_at).ok_or("video builder is unreadable")?;
     let builder_flow = builder.flow(ix);
-    // Its last call before returning wraps the closure in a component; the
-    // calls after the return unwind.
     let ret = builder
         .code
         .iter()
@@ -1320,10 +1162,6 @@ fn poster_star(ix: &Index<'_>, abi: Abi, render: usize, video: &VideoStar) -> Fo
     })
 }
 
-/// The builder's one call through a vtable read from an argument, passing
-/// the data pointer before that vtable: `context.provider.method(data)`,
-/// which returns the accessory context as an `Rc<dyn _>`. Returns `(data,
-/// method)` offsets.
 fn context_method(flow: &Flow) -> Found<(usize, usize)> {
     let found = flow
         .calls
@@ -1342,11 +1180,6 @@ fn context_method(flow: &Flow) -> Found<(usize, usize)> {
     only(found, "accessory context provider calls")
 }
 
-/// `cmp kind, 4; sete al; or al, playing; je cover`: the renderer builds the
-/// video component for a clip or a playing video and otherwise draws the
-/// poster under a play cover. The fall-through calls the component's builder,
-/// the one helper that names it `media-{}-{}`. Returns that call's index in
-/// `flow.calls`.
 fn video_builder_call(ix: &Index<'_>, body: &Body, flow: &Flow) -> Found<usize> {
     let creators = ix
         .literal(b"media-{}-{}")
@@ -1391,8 +1224,6 @@ fn video_builder_call(ix: &Index<'_>, body: &Body, flow: &Flow) -> Found<usize> 
     only(found, "video builder calls")
 }
 
-/// Where the renderer's cover gets its last child, see [`cover`]. 2.0.100825
-/// builds the cover in a helper the renderer calls, which loads the id.
 fn play_cover(ix: &Index<'_>, abi: Abi, body: &Body, flow: &Flow, shared: usize) -> Found<usize> {
     let inline = cover_id(ix, abi, flow, shared).and_then(|id| cover(body, flow, id));
     if inline.is_ok() {
@@ -1435,11 +1266,6 @@ fn play_cover(ix: &Index<'_>, abi: Abi, body: &Body, flow: &Flow, shared: usize)
 
 const PLAY_COVER: &[u8] = b"attachment-play-cover";
 
-/// The renderer's call naming its cover: `(node, "attachment-play-cover",
-/// len)`, through a helper that first makes the id a `SharedString` with
-/// `shared`. The cover's children name it too, as the group whose hover they
-/// follow, through helpers that take more arguments. Returns the call's index
-/// in `flow.calls`.
 fn cover_id(ix: &Index<'_>, abi: Abi, flow: &Flow, shared: usize) -> Found<usize> {
     const ID: &[u8] = PLAY_COVER;
     let more = abi.reg(3);
@@ -1465,8 +1291,6 @@ fn cover_id(ix: &Index<'_>, abi: Abi, flow: &Flow, shared: usize) -> Found<usize
             three.then_some((at, makes_id?))
         })
         .collect::<Vec<_>>();
-    // 2.0.100825 looks the node up before making the id, and 101557 on macOS
-    // makes one more call first, where the group's helpers make it first.
     let made = |calls: usize| {
         sites
             .iter()
@@ -1481,10 +1305,6 @@ fn cover_id(ix: &Index<'_>, abi: Abi, flow: &Flow, shared: usize) -> Found<usize
     })
 }
 
-/// The cover's last `child(cover, node)`: of the calls on the cover's handle
-/// after its id that take another node, those to the callee made more than
-/// once, the image's and the overlay's, else the last of them. Without such
-/// calls, the id's.
 fn cover(body: &Body, flow: &Flow, id: usize) -> Found<usize> {
     let Some(cover @ Val::Ret(_)) = flow.calls[id].int(0) else {
         return Err("play cover is not a node handle".to_owned());
@@ -1503,8 +1323,6 @@ fn cover(body: &Body, flow: &Flow, id: usize) -> Found<usize> {
         .collect::<Vec<_>>();
     let child = match (&repeated[..], &adds[..]) {
         ([], []) => return at_usize(body.code[flow.calls[id].index].ip()),
-        // 2.0.100825 adds the image from its source through another call, and
-        // only the overlay as a node.
         ([], [.., last]) => return at_usize(body.code[last.index].ip()),
         (&[child], _) => child,
         (..) => return Err(format!("{} play cover child adders", repeated.len())),
@@ -1517,8 +1335,6 @@ fn cover(body: &Body, flow: &Flow, id: usize) -> Found<usize> {
     at_usize(body.code[last.index].ip())
 }
 
-/// Discord's node constructor, which the renderer calls at least twice with
-/// no arguments.
 fn node_new(ix: &Index<'_>, render: usize) -> Found<usize> {
     let this = ix.isa.arg(0).ok_or("no first argument register")?;
     let steps = ix
@@ -1533,8 +1349,6 @@ fn node_new(ix: &Index<'_>, render: usize) -> Found<usize> {
             _ => None,
         })
         .collect::<Vec<_>>();
-    // Pointer helpers share the shape but take their pointer first. A call or
-    // jump between ends the setup.
     let sets_first = |at: usize| {
         steps[at.saturating_sub(3)..at]
             .iter()
@@ -1562,9 +1376,6 @@ fn node_new(ix: &Index<'_>, render: usize) -> Found<usize> {
     crate::one("node constructor", &found)
 }
 
-/// Whether `func`, past leading jumps (build 2383 chains two thunks), takes
-/// nothing and first tries its pool, `call; test rax, rax`. macOS keeps frame
-/// pointers, so its thunks push and pop `rbp` around the jump.
 fn pooled(ix: &Index<'_>, mut func: usize) -> bool {
     const THUNKS: usize = 4;
     for _ in 0..THUNKS {
@@ -1597,12 +1408,6 @@ fn pooled(ix: &Index<'_>, mut func: usize) -> bool {
             .is_some_and(|s| matches!(s.native, Native::X86(Mnemonic::Test)))
 }
 
-/// The builder's first call cloning one of its arguments into a frame slot,
-/// `clone(&mut slot, arg)`, whose slot it later copies whole with `rep
-/// movsb`. Build 2383 passes the context on the stack, takes it as an
-/// `Option<&Context>` (null for the no-accessory tag) and clones that, so its
-/// clone writes the tag for null and otherwise clones the context the same
-/// way.
 fn context_clone(flow: &Flow) -> Found<(usize, usize)> {
     flow.calls
         .iter()
@@ -1628,9 +1433,6 @@ fn context_clone(flow: &Flow) -> Found<(usize, usize)> {
         .ok_or_else(|| "video builder does not clone its accessory context".to_owned())
 }
 
-/// The video's component wrapper calls the keyed component constructor with
-/// its closure vtable as the fifth argument. Returns `(constructor,
-/// vtable)`.
 fn keyed_component(ix: &Index<'_>, abi: Abi, wrapper: usize) -> Found<(usize, usize)> {
     const VTABLE: usize = 4;
     let body = Body::at(ix, abi, wrapper).ok_or("video component wrapper is unreadable")?;
@@ -1644,8 +1446,6 @@ fn keyed_component(ix: &Index<'_>, abi: Abi, wrapper: usize) -> Found<(usize, us
         .ok_or_else(|| "video component wrapper passes no closure vtable".to_owned())
 }
 
-/// The functions `func` calls before its last return. Linux builds put
-/// unwind cleanup after it, Windows builds in separate funclets.
 fn returning_calls(func: Func<'_>) -> Vec<usize> {
     let end = func
         .steps()
@@ -1660,12 +1460,6 @@ fn returning_calls(func: Func<'_>) -> Vec<usize> {
         .collect()
 }
 
-/// The keyed constructor's sibling that takes its key as a `&str` like it but
-/// boxes a node as its fallback: it calls the same key and element helpers
-/// and one more, which allocates the node's 8 bytes. Linux builds keep
-/// several byte-for-byte equivalent copies of it where Windows folds them,
-/// so the copy nearest the keyed constructor, from the same codegen unit,
-/// stands for them all.
 fn node_component(ix: &Index<'_>, abi: Abi, keyed: usize) -> Found<PosterComponent> {
     let calls = returning_calls(
         ix.function(keyed)
@@ -1711,9 +1505,6 @@ fn node_component(ix: &Index<'_>, abi: Abi, keyed: usize) -> Found<PosterCompone
         .or_else(|err| fallback_component(ix, abi, (keyed, key, element)).map_err(|_| err))
 }
 
-/// The keyed constructor's sibling that makes the key from its second and
-/// third arguments like it, copies its sixth, the fallback, whole, and calls
-/// the same element helper.
 fn fallback_component(
     ix: &Index<'_>,
     abi: Abi,
@@ -1754,8 +1545,6 @@ fn fallback_component(
     })
 }
 
-/// The variant that boxes a node, as callers of `component`'s wrappers fill
-/// it: the tag they write at the start of the fallback they pass.
 fn fallback_tag(ix: &Index<'_>, abi: Abi, component: usize) -> Found<u64> {
     const FALLBACK: usize = 5;
     let starts = |callee: usize| {
@@ -1792,8 +1581,6 @@ fn fallback_tag(ix: &Index<'_>, abi: Abi, component: usize) -> Found<u64> {
     only(tags, "boxed node fallback tags")
 }
 
-/// The sibling taking the key already made, `(out, &id, rc, vtable, node)`:
-/// it hands its fifth argument, the node, straight to the element helper.
 fn id_component(ix: &Index<'_>, abi: Abi, keyed: usize, element: usize) -> Found<usize> {
     const NODE: usize = 4;
     let mut found = ix
@@ -1816,8 +1603,6 @@ fn id_component(ix: &Index<'_>, abi: Abi, keyed: usize, element: usize) -> Found
     only(found, "node component constructors")
 }
 
-/// The closure's drop releases the component's accessory context with
-/// `drop(&mut self.context)`.
 fn context_drop(ix: &Index<'_>, vtable: usize, context: usize) -> Found<usize> {
     const RBP: Reg = 5;
     let this = ix.isa.arg(0).ok_or("no first argument register")?;
@@ -1844,9 +1629,6 @@ fn context_drop(ix: &Index<'_>, vtable: usize, context: usize) -> Found<usize> {
     only(found, "accessory context drops")
 }
 
-/// The push boxes the component by copying it whole with `rep movsb` in its
-/// first callee. 101557 on Windows copies it in the push itself with
-/// `memcpy(slot, component, size)`.
 fn element_size(ix: &Index<'_>, abi: Abi, push: usize) -> Found<usize> {
     let fits = |size: usize| (0x20..=POSTER_ELEMENT_CAP).contains(&size);
     let steps = ix
@@ -1873,13 +1655,6 @@ fn element_size(ix: &Index<'_>, abi: Abi, push: usize) -> Found<usize> {
         .ok_or_else(|| "component element size is unknown".to_owned())
 }
 
-/// The constructor building the favorite's two Strings: both from
-/// `attachment` up to build 2383, the source through a media proxy helper
-/// that falls back to the constructor on 2498. Linux and macOS builds put
-/// unwind cleanup after the return, so only calls before it count. 101557
-/// and 2.0.101989 inline the constructor, so the two twice-called callees
-/// are its allocation and copy, and a standalone constructor using them is
-/// the fallback.
 fn string_constructor(ix: &Index<'_>, attachment: Func<'_>) -> Found<usize> {
     let direct = returning_calls(attachment);
     let calls = direct
@@ -1917,7 +1692,6 @@ fn string_constructor(ix: &Index<'_>, attachment: Func<'_>) -> Found<usize> {
         })
 }
 
-/// Whether `func`, taking `(out, ptr, len)`, copies `len` bytes from `ptr`.
 fn copies_slice(ix: &Index<'_>, abi: Abi, func: usize) -> bool {
     Body::at(ix, abi, func).is_some_and(|body| {
         body.flow(ix)
@@ -1927,15 +1701,6 @@ fn copies_slice(ix: &Index<'_>, abi: Abi, func: usize) -> bool {
     })
 }
 
-/// The lowest of the small `(out, ptr, len) -> out` functions that allocate
-/// `len` bytes with `alloc` and copy `ptr` into them, the constructor most
-/// callers inline.
-///
-/// 2.0.101989 also has functions that allocate `len` bytes and copy `ptr`
-/// into a larger record or a repeated byte, so the strict pass requires a
-/// function to touch only its three arguments, to leave its output argument
-/// unread and constant-free (an `Option<String>` writes `-1` for `None`),
-/// and to copy through `copy`, the helper the inlined constructor calls.
 fn inlined_string_constructor(
     ix: &Index<'_>,
     abi: Abi,
@@ -1975,17 +1740,11 @@ fn inlined_string_constructor(
         .or_else(|| found.iter().copied().find(|&start| passes(start, false)))
 }
 
-/// Whether `flow` names only the three `(out, ptr, len)` arguments, as a
-/// `String::from(&str)` constructor does. 2.0.101989's `0x122b50` also
-/// allocates `len` bytes and copies `ptr`, but reads its own struct
-/// argument and a stack output.
 fn takes_three_args(abi: Abi, flow: &Flow) -> bool {
     let named = |value: &Val| match *value {
         Val::Arg(n) | Val::Field(n, _) | Val::FieldAddr(n, _) | Val::Inner(n, _, _) => n < 3,
         Val::Frame(_) | Val::Addr(_) | Val::Imm(_) | Val::Ret(_) => true,
     };
-    // Only the register arguments: the flow also names stack slots the call
-    // did not pass, which alias the function's own stack arguments.
     let registers = abi.regs().len();
     let calls = flow.calls.iter().all(|call| {
         call.ints().iter().take(registers).flatten().all(named)
@@ -2008,11 +1767,6 @@ fn takes_three_args(abi: Abi, flow: &Flow) -> bool {
     calls && fills && stores && compares && copies
 }
 
-/// Whether `flow` writes only a `String`'s three words into its output
-/// argument, without reading it or storing a constant into it. Builders that
-/// fill a larger record (such as 2.0.101989's `0x149208`), an
-/// `Option<String>` (which writes `-1` for `None`, as `0x2f2971`), or return
-/// another field of the object holding the output (as `0x338de63` does) fail.
 fn writes_out_only(flow: &Flow) -> bool {
     let reads = |value: &Val| {
         matches!(
@@ -2048,10 +1802,6 @@ fn writes_out_only(flow: &Flow) -> bool {
     calls && fills && compares && !constant && string && contained
 }
 
-/// The media `Vec`'s stride: an `imul reg, reg, size` in a small callee of the
-/// builder that also loads `size` as an argument. 101557 grows and frees the
-/// `Vec` through generic helpers, so its small callees pass `size` beside the
-/// alignment 8 to them instead.
 fn item_stride(ix: &Index<'_>, abi: Abi, build: Func<'_>) -> Found<usize> {
     let args = abi
         .regs()

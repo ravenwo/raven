@@ -29,8 +29,6 @@ impl MenuTarget {
 }
 
 impl PageControl {
-    /// Phoenix's settings rows stand in for a radio group and a checkbox, and
-    /// it has nothing like the others.
     pub const fn on_mobile(self) -> Result<(), UiRefusal> {
         match self {
             Self::Radio | Self::Checkbox => Ok(()),
@@ -82,8 +80,6 @@ impl TryFrom<Tweak> for MobileTweak {
 }
 
 impl Tweak {
-    /// The highest count a plugin may set. libdiscord keeps 42 frecent emojis
-    /// before the take.
     pub const MAX_QUICK_REACTIONS: u8 = 20;
 
     pub fn check_desktop(self, (os, arch): (&str, &str)) -> Result<(), UiRefusal> {

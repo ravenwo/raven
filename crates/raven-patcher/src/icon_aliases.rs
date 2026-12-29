@@ -1,4 +1,3 @@
-//! Older Raven icon names that Discord's redesigned drawable set dropped.
 use std::{
    collections::{
       HashMap,
@@ -9,9 +8,7 @@ use std::{
 };
 
 pub const PATH: &str = "assets/phoenix_fat_client_aliases.txt";
-/// iOS's alias table, by the suffix of its archive path.
 pub const IOS_PATH: &str = "PhoenixFatClient.framework/Res/image_aliases.txt";
-/// iOS's table of images it has, beside [`IOS_PATH`]'s directory.
 pub const IOS_SHARED: &str = "PhoenixFatClient.framework/rn_shared_images.txt";
 
 const FALLBACKS: &[(&str, &str)] = &[
@@ -30,10 +27,7 @@ const FALLBACKS: &[(&str, &str)] = &[
 
 #[derive(Clone, Copy)]
 pub enum Format<'a> {
-   /// `drawable ic_mana_<name> <resource>`, resolved to the resource directly.
    Android,
-   /// `ic_mana_<name>\t<image>`, where the image may be any shared image name.
-   /// `shared` is [`IOS_SHARED`], whose images an alias must not shadow.
    Ios { shared: &'a str },
 }
 
@@ -72,7 +66,6 @@ pub fn restore(data: &[u8], format: Format) -> Option<Vec<u8>> {
       }
       let output = match (format, aliases.get(fallback)) {
          (Format::Android, None) => continue,
-         // Android looks up the backing resource directly and does not follow alias chains.
          (Format::Android, Some(target)) => format!("drawable ic_mana_{name} {target}"),
          (Format::Ios { .. }, Some(target)) => format!("ic_mana_{name}\t{target}"),
          (Format::Ios { .. }, None) => format!("ic_mana_{name}\tic_mana_{fallback}"),

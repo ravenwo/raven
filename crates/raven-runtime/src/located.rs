@@ -1,13 +1,9 @@
-//! Helpers for keeping locator results across starts, shared by the desktop
-//! and mobile caches.
-
 use std::{fs, io, ops::Range, path::Path, time::UNIX_EPOCH};
 
 use raven_hook::image::Image;
 use serde::Serialize;
 use serde_json::Value;
 
-/// `path` with its size and modification time, which every install changes.
 #[must_use]
 pub fn stamp(path: &str) -> Option<String> {
     let meta = fs::metadata(path).ok()?;
@@ -15,12 +11,6 @@ pub fn stamp(path: &str) -> Option<String> {
     Some(format!("{path}:{}:{}", meta.len(), modified.as_nanos()))
 }
 
-/// Writes `value` as JSON aside and moves it over `path`, so a crash
-/// mid-write never leaves half a file.
-///
-/// # Errors
-///
-/// When the directory, the file or the move fails.
 pub fn save(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let tmp = path.with_extension("json.tmp");
     if let Some(dir) = path.parent() {
@@ -30,7 +20,6 @@ pub fn save(path: &Path, value: &impl Serialize) -> io::Result<()> {
     fs::rename(&tmp, path)
 }
 
-/// The image's address range.
 #[must_use]
 pub fn span(image: &Image<'_>) -> Option<(u64, u64)> {
     let base = image.segments.iter().map(|segment| segment.addr).min()?;
@@ -42,9 +31,6 @@ pub fn span(image: &Image<'_>) -> Option<(u64, u64)> {
     Some((u64::try_from(base).ok()?, u64::try_from(end).ok()?))
 }
 
-/// Moves every number in `value` that lies inside `old` by `moved`: the saved
-/// addresses. Offsets and sizes are far smaller than any image address, so
-/// none of them falls inside.
 pub fn rebase(value: &mut Value, old: Range<u64>, moved: u64) {
     match value {
         Value::Number(number) => {

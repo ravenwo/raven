@@ -1,9 +1,3 @@
-//! Desktop Phoenix's Tokio runtime context.
-//!
-//! Discord's HTTP futures register with the runtime of the thread polling them, so a Raven
-//! thread that enters Discord's runtime (as `Handle::enter` does) can drive them while Discord's
-//! workers turn the I/O and timer drivers.
-
 use crate::{
     Found,
     index::{Func, Index, Op, Step, Value},
@@ -11,29 +5,18 @@ use crate::{
     one,
 };
 
-/// `HandleCell::set_current` panics with this once entered `usize::MAX` deep.
 const ENTER_DEPTH: &[u8] = b"reached max `enter` depth";
-/// `try_current` and `try_set_current` are a context read and a clone or a call.
 const WRAPPER_MOST: usize = 0x100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TokioContext {
     pub try_current: Current,
-    /// `context::try_set_current(&scheduler::Handle)`: an `Option<SetCurrentGuard>` through the
-    /// result slot, `u64::MAX` for none.
     pub try_set_current: usize,
 }
 
-/// How to read the calling thread's runtime handle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Current {
-    /// `Handle::try_current()`: a `Result<scheduler::Handle, TryCurrentError>` through the result
-    /// slot, the handle's variant and `Arc` on success and tag 2 on error.
     Func(usize),
-    /// Windows arm64 inlines `try_current` everywhere from 2.0.101557. `accessor()` returns the
-    /// context thread-local or null once it is gone, whose `RefCell<Option<scheduler::Handle>>`
-    /// keeps its borrow count at `borrow_at` and the handle's variant (2 for none) and `Arc` at
-    /// `handle_at`.
     Accessor {
         accessor: usize,
         borrow_at: usize,
@@ -41,12 +24,6 @@ pub enum Current {
     },
 }
 
-/// Finds the runtime context's entry points from `HandleCell::set_current`.
-///
-/// `try_set_current` is the small function that reads the context thread-local and then calls
-/// `set_current`, and `try_current` the other small one that reads it first and clones the handle
-/// with a callee `set_current` shares. 2.0.101557 inlines the thread-local read, see
-/// [`inlined_context`].
 pub fn tokio_context(ix: &Index<'_>) -> Found<TokioContext> {
     let context = entry_points(ix)?;
     if let Current::Func(current) = context.try_current {
@@ -69,7 +46,6 @@ fn entry_points(ix: &Index<'_>) -> Found<TokioContext> {
             if caller.size() > WRAPPER_MOST || calls.len() > 4 {
                 continue;
             }
-            // arm64 adds calls to outlined compares and copies after it.
             if calls.get(1) == Some(&setter.start) {
                 entered.push((caller, calls[0], *setter));
             } else if calls.first() == Some(&setter.start)
@@ -114,12 +90,6 @@ fn entry_points(ix: &Index<'_>) -> Found<TokioContext> {
     })
 }
 
-/// The entry points once the context's thread-local read is inlined.
-///
-/// `try_set_current` calls `set_current` first, then the thread-local's lazy initializer when
-/// the context is not yet registered. `try_current` is the other small reader of that same
-/// thread-local, registered with the same key or through an accessor that is, that never
-/// enters, stores [`NO_RUNTIME`] as its result's tag and clones the handle's `Arc` atomically.
 fn inlined_context(
     ix: &Index<'_>,
     mut entered: Vec<(Func<'_>, usize, usize)>,
@@ -141,7 +111,6 @@ fn inlined_context(
             && func.size() <= WRAPPER_MOST
             && init_key(ix, func, init) == Some(key)
     });
-    // Windows arm64 keeps the read in an accessor `try_current` calls first.
     let accessors = readers.iter().map(|func| func.start).collect::<Vec<_>>();
     let called = readers.callers().filter(|func| {
         func.calls()
@@ -175,13 +144,6 @@ fn inlined_context(
     })
 }
 
-/// [`Current::Accessor`]: the reader that computes the same thread-local slot as
-/// `try_set_current` and returns it, with the handle cell's layout `set_current` reads:
-///
-/// ```text
-/// set_current(cx, handle): ldr x9, [x0, borrow]; cbnz x9, panic; mov x20, x0; ..
-///                          ldp tag, arc, [x20, handle]
-/// ```
 fn accessor(
     ix: &Index<'_>,
     try_set_current: &Func<'_>,
@@ -192,7 +154,6 @@ fn accessor(
         tls_slot(&try_set_current.steps()).ok_or("try_set_current reads no context slot")?;
     let slot = (global, offset);
     let ret = ix.isa.ret();
-    // The other readers inline `try_current`'s callers; the accessor only returns the slot.
     let found = readers
         .iter()
         .filter(|func| {
@@ -200,7 +161,6 @@ fn accessor(
             let Some((global, offset, held)) = tls_slot(&steps) else {
                 return false;
             };
-            // Past the state byte's test, the fast path hands the slot back untouched.
             let Some(tested) = steps
                 .iter()
                 .position(|step| matches!(step.op, Op::Load { base, size: 1, .. } if base == held))
@@ -278,8 +238,6 @@ fn accessor(
     })
 }
 
-/// The thread-local slot `steps` compute first, and the register holding it: the TLS index
-/// global, then the offsets added to the thread's block, up to the state byte's load.
 fn tls_slot(steps: &[Step]) -> Option<(usize, isize, crate::index::Reg)> {
     const HEAD: usize = 16;
     let mut global = None;
@@ -304,8 +262,6 @@ fn tls_slot(steps: &[Step]) -> Option<(usize, isize, crate::index::Reg)> {
     None
 }
 
-/// The key `func` registers its thread-local with: the last address loaded into the
-/// initializer's second argument, or the last global read, before it calls `init`.
 fn init_key(ix: &Index<'_>, func: &Func<'_>, init: usize) -> Option<usize> {
     let key_arg = ix.isa.arg(1)?;
     let mut last = None;
@@ -323,11 +279,8 @@ fn init_key(ix: &Index<'_>, func: &Func<'_>, init: usize) -> Option<usize> {
     None
 }
 
-/// `Handle::try_current()`'s error tag.
 const NO_RUNTIME: u64 = 2;
 
-/// Whether `steps` store [`NO_RUNTIME`] as an 8-byte tag at a result's start and touch a count
-/// atomically.
 fn clones_on_success(steps: &[Step]) -> bool {
     let mut imms = [None; 32];
     let mut tags = false;

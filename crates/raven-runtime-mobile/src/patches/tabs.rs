@@ -1,17 +1,3 @@
-//! Plugin tabs on profiles: the tab next to Phoenix's own, and the page of
-//! blocks it shows.
-//!
-//! - The tabs sit in a row with Phoenix's, before its sliding indicator, and
-//!   the pages go after Phoenix's in the paging `hscroll`
-//!   (`profile-tab-pages`).
-//! - Phoenix's tab presses set the pager's `page`; a plugin tab sets it too,
-//!   past Phoenix's pages. The pager's `pageSelect`/`pageSettle`/`pageScroll`
-//!   events about those pages never reach Rust, which knows only its own.
-//! - The indicator follows the pager on the host side and has no stop for a
-//!   plugin tab, so it hides while one is open and the tab draws its own bar.
-//! - Rust sizes the pager to its open page. A plugin page reports its height
-//!   with `layout`, and Rust's height comes back when one of its tabs opens.
-
 use raven_ui_mobile::{
    Node,
    Prop,
@@ -38,23 +24,18 @@ pub const ACCENT: i64 = 4_286_156_281;
 pub const MUTED: i64 = 4_289_440_946;
 pub const TEXT: i64 = 4_294_704_123;
 
-/// Colors from the profile's own tabs, so pages follow its theme.
 #[derive(Clone, Copy)]
 pub struct Palette {
-   /// The open tab's label.
    pub text:  i64,
-   /// The other tabs' labels.
    pub muted: i64,
 }
 
 impl Palette {
-   /// `muted` at `alpha`, for fills that work on light and dark themes.
    const fn wash(self, alpha: i64) -> Value {
       Value::I64((self.muted & 0x00FF_FFFF) | (alpha << 24))
    }
 }
 
-/// Props Phoenix animates a tab with, which a plugin tab must not share.
 const ANIMATED: [Prop; 3] = [
    Prop::named("viewMotion"),
    Prop::named("worklet"),
@@ -99,8 +80,6 @@ fn pressable(mut draft: Draft, press: Handler) -> Draft {
    draft
 }
 
-/// A plugin tab: Phoenix's unselected `tab` without its animation, holding
-/// its label and a bar under it, `[inner > text, bar]`.
 pub fn tab(template: &Node, contribution: &Contribution) -> Draft {
    let mut tab = Draft::from_node(template);
    for key in ANIMATED {
@@ -122,8 +101,6 @@ pub fn tab(template: &Node, contribution: &Contribution) -> Draft {
       contribution: contribution.id,
    });
    let mut inner = tab.kids.swap_remove(0);
-   // 358200 puts the label right under the tab: give it the inner view
-   // 356207 has, so the tab keeps one shape.
    if inner.kind == ViewKind::Text {
       inner = view(Vec::new(), vec![inner]);
    }
@@ -150,8 +127,6 @@ pub fn tab(template: &Node, contribution: &Contribution) -> Draft {
    tab
 }
 
-/// The page of `contribution`'s tab: `page > scroll > content > blocks`.
-/// `content` reports its height.
 pub fn page(
    width: Option<Value>,
    colors: Palette,
@@ -203,8 +178,6 @@ pub fn page(
       kids,
    );
    content.press = Some(Handler::Page { contribution: id });
-   // Like Phoenix's pages: a locked scroll lets the content take its full
-   // height, which it reports, instead of being squeezed to the pager's.
    let mut scroll = node(ViewKind::Scroll, vec![
       (prop!("maxHeight"), str("100%")),
       (prop!("scrollIndicator"), Value::Bool(false)),
@@ -308,7 +281,6 @@ fn entry_head(
    subtitle: Option<String>,
    colors: Palette,
 ) -> Draft {
-   // Like Vencord's: avatar, then name, badges and date over the text.
    let mut head = vec![{
       let mut name = label(title, 15.0, 600, colors.text);
       name.set(prop!("maxLines"), Some(Value::I32(1)));
@@ -459,8 +431,6 @@ fn image(uri: &str, size: f64, radius: f64) -> Draft {
    node(ViewKind::Image, props)
 }
 
-/// `text` with Discord's custom emoji (`<:name:id>`, `<a:name:id>`) drawn as
-/// images, the words wrapping around them.
 fn rich(text: &str, color: i64) -> Draft {
    let pieces = emoji_pieces(text);
    if !pieces.iter().any(|piece| matches!(piece, Piece::Emoji(_))) {
@@ -491,7 +461,6 @@ fn rich(text: &str, color: i64) -> Draft {
 #[derive(Debug, PartialEq)]
 enum Piece {
    Text(String),
-   /// The emoji's image URL.
    Emoji(String),
 }
 
@@ -557,7 +526,6 @@ fn button(text: &str, danger: bool, colors: Palette) -> Draft {
    )
 }
 
-/// Phoenix's search box without its icon, `root > frame > row > input`.
 fn input(
    placeholder: &str,
    contribution: ContributionId,

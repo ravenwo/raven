@@ -1,14 +1,3 @@
-//! Plugin buttons in the channel header toolbar, for
-//! `raven.ui.addHeaderButton`.
-//!
-//! The toolbar's member list button is built by Discord's own icon button
-//! builder and added with `append`. Building the member list button hands
-//! [`button_detour`] the `App`, and the next `append` on that thread adds it,
-//! after which [`append_detour`] builds each plugin button the same way, with
-//! a click handler of ours, and adds it after. The toolbar has no member list
-//! button where Discord shows no member list, and plugin buttons follow it
-//! there.
-
 use std::{
     cell::Cell,
     ffi::c_void,
@@ -25,7 +14,6 @@ use raven_sigs::{layout, locate::channel};
 
 use crate::gpui::{self, RcFnVtbl, Scratch, SharedString};
 
-/// `button(out, id, id_len, icon, tooltip, selected, _, cx) -> out`.
 type ButtonFn = unsafe extern "C" fn(
     *mut u8,
     *const u8,
@@ -36,17 +24,14 @@ type ButtonFn = unsafe extern "C" fn(
     u8,
     *mut c_void,
 ) -> *mut u8;
-/// `append(out, &mut toolbar, &mut button) -> out`.
 type AppendFn = unsafe extern "C" fn(*mut u8, *mut u8, *mut u8) -> *mut u8;
 
-/// A plugin's header button, as drawn.
 #[derive(Clone)]
 pub struct HeaderButton {
     pub id: u64,
     pub icon: u16,
     pub label: String,
     pub priority: i32,
-    /// Element id, `raven-header-{id}`.
     element: &'static str,
 }
 
@@ -60,7 +45,6 @@ static BUTTONS: RwLock<Vec<HeaderButton>> = RwLock::new(Vec::new());
 static WORKER: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
 
 thread_local! {
-   /// The `App` the member list button was built with, until it is added.
    static APP: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -74,8 +58,6 @@ static CLICK_VTBL: RcFnVtbl = RcFnVtbl {
     extra: ptr::null(),
 };
 
-/// Hooks the toolbar icon button builder and `append` from
-/// [`crate::prepare`], before Discord's threads run.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     let found =
         match crate::located::get("channel::channel_toolbar", || channel::channel_toolbar(ix)) {
@@ -102,11 +84,7 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     READY.store(hooked, Ordering::Release);
 }
 
-/// Hooks `target` with `detour` and stores its original in `slot`.
 fn hook<F: Copy>(image: &Image<'static>, slot: &OnceLock<F>, target: usize, detour: usize) -> bool {
-    // SAFETY: runs from `prepare` before Discord's threads; each detour has its
-    // target's signature as `F`, the return slot first, and waits for `slot`
-    // before it calls the original.
     let Some(original) =
         (unsafe { crate::hook_sret::<F>(image, target, detour, "header buttons") })
     else {
@@ -117,12 +95,10 @@ fn hook<F: Copy>(image: &Image<'static>, slot: &OnceLock<F>, target: usize, deto
     true
 }
 
-/// Whether header buttons can be drawn on this build.
 pub fn ready() -> bool {
     READY.load(Ordering::Acquire)
 }
 
-/// Draws `id`'s button with `icon` and `label`, or changes it.
 pub fn set(id: u64, icon: u16, label: String, priority: i32) {
     let mut buttons = BUTTONS.write().unwrap_or_else(PoisonError::into_inner);
     match buttons.iter_mut().find(|button| button.id == id) {
@@ -146,7 +122,6 @@ pub fn set(id: u64, icon: u16, label: String, priority: i32) {
     crate::accessories::invalidate_discord_windows();
 }
 
-/// The button `id` draws, if any.
 pub fn get(id: u64) -> Option<HeaderButton> {
     BUTTONS
         .read()
@@ -156,7 +131,6 @@ pub fn get(id: u64) -> Option<HeaderButton> {
         .cloned()
 }
 
-/// Stops drawing `id`'s button.
 pub fn remove(id: u64) {
     BUTTONS
         .write()
@@ -179,13 +153,11 @@ unsafe extern "C" fn button_detour(
         APP.set(cx as usize);
     }
     let button = *BUTTON.wait();
-    // SAFETY: forwards the builder's own arguments.
     unsafe { button(out, id, id_len, icon, tooltip, selected, flag, cx) }
 }
 
 unsafe extern "C" fn append_detour(out: *mut u8, toolbar: *mut u8, button: *mut u8) -> *mut u8 {
     let append = *APPEND.wait();
-    // SAFETY: forwards the append's own arguments.
     let toolbar = unsafe { append(out, toolbar, button) };
     let cx = APP.replace(0);
     if cx == 0 || toolbar.is_null() || !ready() {
@@ -204,9 +176,6 @@ unsafe extern "C" fn append_detour(out: *mut u8, toolbar: *mut u8, button: *mut 
     toolbar
 }
 
-/// Builds `button` like the member list button and adds it to `toolbar`,
-/// which `append` pushes into in place before moving it to a separate return
-/// slot.
 fn add(toolbar: *mut u8, button: &HeaderButton, cx: *mut c_void) {
     let (Some(build), Some(append)) = (BUTTON.get(), APPEND.get()) else {
         return;
@@ -215,9 +184,6 @@ fn add(toolbar: *mut u8, button: &HeaderButton, cx: *mut c_void) {
     let mut raw = Scratch::<{ layout::SCRATCH_CAP }>::zeroed();
     let mut out = Scratch::<{ layout::SCRATCH_CAP }>::zeroed();
     let mut tooltip = SharedString::from_str(&button.label);
-    // SAFETY: Discord's builder with the member list button's argument
-    // shapes; it moves `tooltip` into the button and writes at most the
-    // decoded button size, which fits `raw`.
     unsafe {
         build(
             raw.as_mut_ptr(),
@@ -230,22 +196,17 @@ fn add(toolbar: *mut u8, button: &HeaderButton, cx: *mut c_void) {
             cx,
         );
     }
-    // `tooltip` now belongs to the button, which has no Drop of ours to run.
-    // SAFETY: `on_click` is inside the decoded button, which `raw` holds.
     let handler = unsafe {
         raw.as_mut_ptr()
             .add(on_click)
             .cast::<usize>()
             .read_unaligned()
     };
-    // Leave ownership with the native button if it already has a handler.
     if handler == 0
         && let Some(rc) = gpui::alloc_rc_u64(button.id)
     {
         raw.put(on_click, [rc as usize, ptr::from_ref(&CLICK_VTBL) as usize]);
     }
-    // SAFETY: `toolbar` is the live toolbar `append` just returned, and `raw`
-    // holds a whole button, which `append` moves out of.
     unsafe {
         append(out.as_mut_ptr(), toolbar, raw.as_mut_ptr());
         ptr::copy_nonoverlapping(
@@ -256,8 +217,6 @@ fn add(toolbar: *mut u8, button: &HeaderButton, cx: *mut c_void) {
     }
 }
 
-/// The `Fn::call` slot of the click handler, shaped like Raven's own
-/// buttons' (`gpui::button_callback`).
 unsafe extern "C" fn on_click(
     data: *const u64,
     _event: *const c_void,
@@ -267,7 +226,6 @@ unsafe extern "C" fn on_click(
     if data.is_null() {
         return;
     }
-    // SAFETY: `data` is the `u64` in the `RcBox` `add` made.
     let id = unsafe { data.read() };
     let _ = worker().send(id);
 }

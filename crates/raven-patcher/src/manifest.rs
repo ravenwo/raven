@@ -1,11 +1,3 @@
-//! Binary `AndroidManifest.xml` reads, and edits for a merged APK.
-//!
-//! The split attributes go and Play Core's
-//! `com.android.vending.splits.required` turns false, so it installs on its
-//! own. A rename changes `package`, provider authorities, `com.discord.*`
-//! permissions and task affinities so it installs next to the original, and
-//! class names stay.
-
 use std::collections::{
    HashMap,
    HashSet,
@@ -31,7 +23,6 @@ const RES_XML_RESOURCE_MAP: u16 = 0x0180;
 const RES_XML_START_ELEMENT: u16 = 0x0102;
 const RES_XML_END_ELEMENT: u16 = 0x0103;
 
-/// `requiredSplitTypes`, `splitTypes` and `isSplitRequired`.
 const DROPPED: [u32; 3] = [0x0101_064E, 0x0101_064F, 0x0101_0591];
 const ATTR_NAME: u32 = 0x0101_0003;
 const ATTR_VALUE: u32 = 0x0101_0024;
@@ -55,18 +46,14 @@ pub struct Patched {
    pub added_permission: bool,
 }
 
-/// What an installed APK's manifest says about the app.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Info {
    pub package:      String,
    pub version_code: u32,
    pub version_name: String,
-   /// The `<application>` label when it is text, as [`patch`] writes one,
-   /// rather than a resource.
    pub label:        Option<String>,
 }
 
-/// Reads [`Info`] from a binary `AndroidManifest.xml`.
 pub fn read(source: &[u8]) -> Result<Info, Error> {
    let bytes = Bytes(source);
    let chunks = chunks(bytes, source.len())?;
@@ -113,7 +100,6 @@ pub fn read(source: &[u8]) -> Result<Info, Error> {
    Ok(info)
 }
 
-/// The chunks after the XML header, each checked to fit.
 fn chunks(bytes: Bytes<'_>, len: usize) -> Result<Vec<Chunk>, Error> {
    if bytes.u16(0)? != RES_XML {
       return Err(Error::Manifest("not a binary XML manifest".into()));
@@ -132,8 +118,6 @@ fn chunks(bytes: Bytes<'_>, len: usize) -> Result<Vec<Chunk>, Error> {
    Ok(chunks)
 }
 
-/// Patches the manifest for `package` and `label`. An open `gate` also asks
-/// for the install permission Raven's updater needs.
 pub fn patch(
    source: &[u8],
    package: &str,
@@ -193,7 +177,6 @@ impl Chunk {
    }
 }
 
-/// A start element with its attributes' file offsets.
 struct Element<'a> {
    bytes:        Bytes<'a>,
    strings:      &'a Pool<'a>,
@@ -245,7 +228,6 @@ impl<'a> Element<'a> {
       self.tag.as_deref() == Some(tag)
    }
 
-   /// Whether an `android:name` attribute holds `wanted`.
    fn names(&self, wanted: &str) -> Result<bool, Error> {
       for &attribute in &self.attributes {
          if self.resource(attribute)? == Some(ATTR_NAME)
@@ -263,8 +245,6 @@ enum Edit {
    False,
 }
 
-/// What the scan decided, applied by [`Plan::emit`]. Attributes are keyed by
-/// file offset.
 #[derive(Default)]
 struct Plan<'a> {
    package:           &'a str,
@@ -285,8 +265,6 @@ impl Plan<'_> {
       self.package != ORIGINAL
    }
 
-   /// The pool index `string` will have, once the added strings follow the
-   /// pool's `count` own.
    fn intern(&mut self, count: usize, string: String) -> Result<u32, Error> {
       let at = self
          .added
@@ -307,8 +285,6 @@ impl Plan<'_> {
       }
    }
 
-   /// Plans the edits to one start element. `ends` says the next chunk closes
-   /// it, which makes a lone `uses-permission` a template for another.
    fn visit(&mut self, element: &Element<'_>, index: usize, ends: bool) -> Result<(), Error> {
       if element.is("uses-permission") {
          self.has_install |= element.names(INSTALL_PACKAGES)?;
@@ -470,8 +446,6 @@ impl Plan<'_> {
       })
    }
 
-   /// Writes a start element without its dropped attributes and with its
-   /// edits, and returns how many it dropped.
    fn emit_element(
       &self,
       bytes: Bytes<'_>,
@@ -501,7 +475,6 @@ impl Plan<'_> {
       head[4..8].copy_from_slice(&length);
       let kept_count = u16::try_from(kept.len()).map_err(|_| Error::Overflow)?;
       head[28..30].copy_from_slice(&kept_count.to_le_bytes());
-      // ResXMLTree_attrExt idIndex, classIndex and styleIndex, 1-based.
       for field in [30, 32, 34] {
          let position = usize::from(Bytes(&head).u16(field)?);
          if position == 0 {
@@ -544,7 +517,6 @@ fn set_string(out: &mut [u8], at: usize, id: u32) {
    out[at + 16..at + 20].copy_from_slice(&id.to_le_bytes());
 }
 
-/// File offsets of a start element's attributes.
 fn attributes(bytes: Bytes<'_>, chunk: usize) -> Result<Vec<usize>, Error> {
    let first = chunk + 16 + usize::from(bytes.u16(chunk + 24)?);
    let width = usize::from(bytes.u16(chunk + 26)?);
@@ -558,7 +530,6 @@ fn attributes(bytes: Bytes<'_>, chunk: usize) -> Result<Vec<usize>, Error> {
 
 #[cfg(test)]
 mod tests {
-   /// `PHOENIX_BASE_APK=<base.apk> cargo test -p patcher -- --ignored`
    #[test]
    #[ignore = "needs a Discord base.apk"]
    fn reads_what_a_rename_writes() {

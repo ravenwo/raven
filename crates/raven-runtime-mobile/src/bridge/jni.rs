@@ -1,16 +1,3 @@
-//! The Android side of the bridge.
-//!
-//! - Rust to Java goes through ART's process-wide JNI function table.
-//!   `CallVoidMethodA` and `CallObjectMethodA` are swapped for filters that
-//!   catch `GuestHost.applyOps([BI)V` and `GuestHost.invoke([B)[B`. `invoke`
-//!   treats a frame starting with 4 zero bytes as a UI-op batch, which is how
-//!   almost every batch travels.
-//! - Java to Rust goes through `WasmRuntime.nativeDispatch(J[B)Z`, re-bound
-//!   with `RegisterNatives` to a filter around the library's own export.
-//!
-//! Everything here calls JNI through the saved original table, so the filters
-//! never see phoenix's own calls.
-
 use std::{
    ffi::{
       CStr,
@@ -78,8 +65,6 @@ use crate::{
 };
 
 const FUNCTION0: Class = class!(kotlin::jvm::functions::Function0);
-/// `WasmRuntime` and its `nativeDispatch` export in each package Discord has
-/// kept the bridge in. Older builds lack `leyline`.
 const WASM_RUNTIMES: [(Class, &CStr); 2] = [
    (
       class!(com::discord::nativeapp::leyline::bridge::WasmRuntime),
@@ -106,23 +91,11 @@ static GUEST_HOST: AtomicPtr<_jobject> = AtomicPtr::new(ptr::null_mut());
 static INVOKE_METHOD: AtomicPtr<_jmethodID> = AtomicPtr::new(ptr::null_mut());
 static NATIVES_BOUND: AtomicBool = AtomicBool::new(false);
 static ORIGINAL_DISPATCH: OnceLock<DispatchFn> = OnceLock::new();
-/// `GuestHost.d`, which queues a view frame for the `wasm-guest` thread. Rust
-/// drops a `nativeDispatch` from any other thread.
 static ENQUEUE_METHOD: AtomicPtr<_jmethodID> = AtomicPtr::new(ptr::null_mut());
-/// `GuestHost`'s class as a global reference when `d` is the static
-/// `d(GuestHost, [B, Function0, <type>, int)`, null for the instance
-/// `d([B, Function0)`.
 static ENQUEUE_CLASS: AtomicPtr<_jobject> = AtomicPtr::new(ptr::null_mut());
-/// The static `d`'s last argument, which takes the `Function0` and the next
-/// argument at their null defaults.
 const ENQUEUE_DEFAULTS: jint = 0b110;
-/// Sentinel passed through `GuestHost.d` to wake `wasm-guest` and drain
-/// the deferred frames. Never matches a real view frame (`00 00 00 00 01
-/// 01`).
 const WAKE_SENTINEL: &[u8] = b"\0\0\0\0PHXW";
 
-/// Patches ART's shared JNI table once. Cheap after the first call, and does
-/// nothing on threads the VM has not attached.
 pub fn attach() {
    if SAVED.get().is_some() {
       return;
@@ -132,8 +105,6 @@ pub fn attach() {
       return;
    }
    let mut raw_env: *mut c_void = ptr::null_mut();
-   // SAFETY: `vm` is the process's live JavaVM, and GetEnv only writes
-   // `raw_env`.
    if unsafe { ((**vm).v1_2.GetEnv)(vm, &raw mut raw_env, JNI_VERSION_1_6) } != JNI_OK
       || raw_env.is_null()
    {
@@ -145,8 +116,6 @@ pub fn attach() {
    if SAVED.get().is_some() {
       return;
    }
-   // SAFETY: GetEnv returned this thread's env, whose function table ART
-   // shares across threads and keeps for the life of the process.
    let (functions, saved) = unsafe { (*env, (**env).v1_6) };
    if SAVED.set(Table(saved)).is_err() {
       return;
@@ -163,16 +132,12 @@ pub fn attach() {
          call_object_method_a as *const () as usize,
       ),
    ];
-   // SAFETY: both slots are aligned function pointers in ART's table. Each is
-   // swapped atomically, and SAVED already holds the originals, so a thread
-   // that reads either pointer makes a valid call.
    match unsafe { swap_words(&writes) } {
       Ok(_) => log::info!("bridge: JNI table patched"),
       Err(err) => log::warn!("bridge: JNI table patch failed: {err}"),
    }
 }
 
-/// Passes `frame` to `GuestHost.invoke`.
 pub fn invoke(frame: &[u8]) -> bool {
    on_thread_stack(|| invoke_here(frame)).unwrap_or(false)
 }
@@ -186,8 +151,6 @@ fn invoke_here(frame: &[u8]) -> bool {
       return false;
    };
 
-   // SAFETY: `env` belongs to this thread, `guest_host` is a global ref, and
-   // the method is `GuestHost.invoke([B)[B`, which takes the one byte array.
    unsafe {
       let Some((array, _)) = new_bytes(env, frame) else {
          return false;
@@ -212,12 +175,10 @@ fn invoke_here(frame: &[u8]) -> bool {
    true
 }
 
-/// Wakes `wasm-guest` to deliver the deferred frames.
 pub fn wake() {
    let _ = inject(WAKE_SENTINEL);
 }
 
-/// Queues view `frame` through `GuestHost.d`.
 pub fn inject(frame: &[u8]) -> bool {
    on_thread_stack(|| inject_here(frame)).unwrap_or(false)
 }
@@ -230,8 +191,6 @@ fn inject_here(frame: &[u8]) -> bool {
    let Some(env) = env() else {
       return false;
    };
-   // SAFETY: `env` belongs to this thread and `guest_host` is a global ref.
-   // `d` takes the frame without its 4-byte header and a nullable callback.
    unsafe {
       let mut method = ENQUEUE_METHOD.load(Ordering::Acquire);
       if method.is_null() {
@@ -270,14 +229,7 @@ fn inject_here(frame: &[u8]) -> bool {
    }
 }
 
-/// `GuestHost.d` and, for the static one, a global reference to its class.
-///
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`, and `guest_host` is a live object.
 unsafe fn enqueue_method(env: *mut JNIEnv, guest_host: jobject) -> Option<(jmethodID, jobject)> {
-   // SAFETY: forwarded from the caller. Each id is checked before its call,
-   // and the local frame frees every reference made here.
    unsafe {
       if jni!(env, PushLocalFrame, 16) != JNI_OK {
          clear_exception(env);
@@ -306,17 +258,7 @@ unsafe fn enqueue_method(env: *mut JNIEnv, guest_host: jobject) -> Option<(jmeth
    }
 }
 
-/// The one static `(GuestHost, [B, Function0, <type>, int)` on `class`, found
-/// by its reflected text since its name and fourth argument's class are
-/// obfuscated. None when several match.
-///
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv` inside a local frame, and `class` is
-/// `GuestHost`'s class.
 unsafe fn static_enqueue(env: *mut JNIEnv, class: jclass) -> Option<jmethodID> {
-   // SAFETY: forwarded from the caller. Each id and object is checked before
-   // the call that uses it.
    unsafe {
       let class_class = CLASS.find(env).ok()?;
       let declared = jni!(
@@ -366,9 +308,6 @@ unsafe fn static_enqueue(env: *mut JNIEnv, class: jclass) -> Option<jmethodID> {
    }
 }
 
-/// Whether a reflected method reads `static void ...GuestHost.<name>(...GuestHost,
-/// byte[], kotlin.jvm.functions.Function0, <type>, int)`. The name is obfuscated
-/// too (`d` on 358202, `e` on 358203).
 fn is_static_enqueue(text: &str) -> bool {
    let Some((head, params)) = text.strip_suffix(')').and_then(|text| text.split_once('(')) else {
       return false;
@@ -382,12 +321,6 @@ fn is_static_enqueue(text: &str) -> bool {
       )
 }
 
-/// Which `GuestHost` method `method` is, cached per method id.
-///
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`, and `obj` and `method` come from a
-/// JNI call made on it.
 unsafe fn method_kind(env: *mut JNIEnv, obj: jobject, method: jmethodID) -> Method {
    let key = method as usize;
    let cached = METHODS
@@ -400,8 +333,6 @@ unsafe fn method_kind(env: *mut JNIEnv, obj: jobject, method: jmethodID) -> Meth
       return kind;
    }
 
-   // SAFETY: forwarded from the caller. Each call checks the result it depends
-   // on, and the local frame frees every reference made here.
    let kind = unsafe {
       if jni!(env, PushLocalFrame, 8) != JNI_OK {
          clear_exception(env);
@@ -462,9 +393,6 @@ unsafe extern "system" fn call_void_method_a(
    args: *const jvalue,
 ) {
    let watch = bridge::watching();
-   // SAFETY: ART calls this with the current thread's env and the caller's
-   // arguments. `applyOps([BI)V` gets a byte array and an int, forwarded
-   // unchanged or swapped for a replacement of the same shape.
    unsafe {
       let original = table(env).CallVoidMethodA;
       let kind = if watch || !NATIVES_BOUND.load(Ordering::Acquire) {
@@ -496,7 +424,6 @@ unsafe extern "system" fn call_void_method_a(
    }
 }
 
-/// `invoke` returns null for UI-op batches.
 unsafe extern "system" fn call_object_method_a(
    env: *mut JNIEnv,
    obj: jobject,
@@ -504,9 +431,6 @@ unsafe extern "system" fn call_object_method_a(
    args: *const jvalue,
 ) -> jobject {
    let watch = bridge::watching();
-   // SAFETY: ART calls this with the current thread's env and the caller's
-   // arguments. `invoke([B)[B` gets one byte array, forwarded unchanged or
-   // swapped for a replacement.
    unsafe {
       let original = table(env).CallObjectMethodA;
       let kind = if watch || !NATIVES_BOUND.load(Ordering::Acquire) {
@@ -557,8 +481,6 @@ unsafe extern "system" fn call_object_method_a(
    }
 }
 
-/// Phoenix's `GuestHost` as a global reference, null until Rust's first UI
-/// batch.
 pub fn guest_host() -> jobject {
    GUEST_HOST.load(Ordering::Acquire)
 }
@@ -567,25 +489,13 @@ pub fn ready() -> bool {
    !guest_host().is_null()
 }
 
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`, and `obj` is the `GuestHost` that
-/// `method` was invoked on.
 unsafe fn remember_guest_host(env: *mut JNIEnv, obj: jobject, method: jmethodID) {
    let current = GUEST_HOST.load(Ordering::Acquire);
-   // Backing out of the app destroys its activity but keeps the process, and
-   // reopening it builds a new GuestHost. Frames sent to the old one go
-   // nowhere, so the newest one wins.
-   // SAFETY: forwarded from the caller, and `current` is a live global ref.
    if !current.is_null() && unsafe { jni!(env, IsSameObject, current, obj) } == JNI_TRUE {
       return;
    }
    INVOKE_METHOD.store(method, Ordering::Release);
-   // SAFETY: forwarded from the caller. The global ref keeps the object alive
-   // for apply_ops on other threads.
    let global = unsafe { jni!(env, NewGlobalRef, obj) };
-   // ponytail: the old global ref leaks (one per reopen), since another
-   // thread may still be calling through it.
    GUEST_HOST.store(global, Ordering::Release);
    if !current.is_null() {
       log::info!("bridge: GuestHost replaced after the activity was recreated");
@@ -604,11 +514,7 @@ unsafe extern "system" fn native_dispatch(
       log::warn!("bridge: nativeDispatch bound without the original");
       return JNI_FALSE;
    };
-   // SAFETY: ART calls this with the current thread's env and the arguments of
-   // `nativeDispatch(J[B)Z`, forwarded unchanged or with a replacement array.
    unsafe {
-      // Deliver any deferred frames (e.g. async HTTP response hooks) on the
-      // `wasm-guest` thread before processing the current frame.
       for pending in bridge::take_deferred() {
          if let Some((array, _)) = new_bytes(env, &pending) {
             let _ = original(env, class, handle, array);
@@ -654,18 +560,11 @@ unsafe extern "system" fn native_dispatch(
    }
 }
 
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`, and `guest_host` is a live
-/// `GuestHost`.
 unsafe fn bind_natives(env: *mut JNIEnv, guest_host: jobject) {
    if NATIVES_BOUND.swap(true, Ordering::AcqRel) {
       return;
    }
 
-   // SAFETY: RTLD_NOLOAD only returns a handle to the already loaded library,
-   // which the handle then pins, and the export has `nativeDispatch`'s JNI
-   // signature.
    let original = unsafe {
       let handle = libc::dlopen(
          c"liblibdiscord_wasm_host.so".as_ptr(),
@@ -689,9 +588,6 @@ unsafe fn bind_natives(env: *mut JNIEnv, guest_host: jobject) {
       return;
    }
 
-   // WasmRuntime is an app class, so it resolves through GuestHost's loader.
-   // SAFETY: forwarded from the caller. The method entry points at a function
-   // with the JNI signature `(J[B)Z` declares.
    unsafe {
       let Some(runtime) = load_class(env, guest_host, wasm_runtime) else {
          log::warn!("bridge: WasmRuntime class not found");
@@ -711,27 +607,14 @@ unsafe fn bind_natives(env: *mut JNIEnv, guest_host: jobject) {
    log::info!("bridge: nativeDispatch re-bound");
 }
 
-/// Loads `class` through Phoenix's class loader, as a local reference.
-///
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`.
 pub unsafe fn app_class(env: *mut JNIEnv, class: Class) -> Option<jclass> {
    let anchor = guest_host();
-   // SAFETY: `anchor` is the live `GuestHost` global reference, when set.
    (!anchor.is_null())
       .then(|| unsafe { load_class(env, anchor, class) })
       .flatten()
 }
 
-/// Loads `class` through the class loader of `anchor`'s class.
-///
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`, and `anchor` is a live object.
 unsafe fn load_class(env: *mut JNIEnv, anchor: jobject, class: Class) -> Option<jclass> {
-   // SAFETY: forwarded from the caller. Each method id is checked before the
-   // call that uses it.
    unsafe {
       let anchor_class = jni!(env, GetObjectClass, anchor);
       let class_class = CLASS.find(env).ok()?;

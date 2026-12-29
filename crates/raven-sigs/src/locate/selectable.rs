@@ -1,12 +1,3 @@
-//! Mana's `SelectableText` and the selection scope, region and handle it needs.
-//!
-//! Texts register with the scope around them while laying out. A text outside
-//! every scope draws as plain styled text.
-//!
-//! The text's `into_any_element` records its type name, and the handle, scope
-//! and region come from `mana-gpui/src/components/selectable.rs`. x86-64 only:
-//! the layouts are read off `movups` copies [`Op`] does not decode.
-
 use iced_x86::{
     Decoder, DecoderOptions, InstructionInfoFactory, Mnemonic, OpAccess, OpKind, Register,
 };
@@ -28,42 +19,28 @@ const TYPE_NAME: &[u8] = b"mana_gpui::components::selectable::SelectableText";
 
 const SOURCE: &str = "components/selectable.rs";
 
-/// The region's debug name, a `&'static str` its constructor stores.
 const REGION_NAME: &[u8] = b"scope";
 
-/// Constructors and `into_any_element` thunks run this short.
 const SHORT: usize = 0x100;
 
-/// An `on_action` listener: a `TypeId` check and one call.
 const LISTENER: usize = 0x80;
 
-/// `SelectableText`, a `RenderOnce` moved into its `into_any_element`.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct TextLayout {
     pub size: usize,
-    /// `u64` tag of the selection key: 0 hashes the `&Location` in `key`, 1
-    /// takes `key` as the `u64` itself.
     pub key_tag: usize,
     pub key: usize,
-    /// `Vec<(Range<usize>, HighlightStyle)>` as `(cap, ptr, len)`.
     pub highlights: usize,
-    /// The `SharedString` drawn.
     pub text: usize,
-    /// `&'static Location` the styled text is built with.
     pub caller: usize,
 }
 
-/// The selection scope: an `AnyElement` child, the handle and the key, with
-/// any other bytes zeroed but [`Self::tag`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ScopeLayout {
     pub size: usize,
     pub child: usize,
-    /// Every `Rc` of the handle, each holding a strong count of its own.
     pub handle: usize,
-    /// A `u64` naming the scope among its siblings, like a message id.
     pub key: usize,
-    /// A word the constructor sets ahead of the handle, which 101321 makes 1.
     pub tag: Option<Tag>,
 }
 
@@ -73,12 +50,9 @@ pub struct Tag {
     pub value: u64,
 }
 
-/// How the handle's constructor hands back its `Rc`s.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Handle {
-    /// `fn() -> (Rc<_>, Rc<_>)`, in the first two return registers.
     Pair,
-    /// `fn(out: *mut [Rc<_>; 3]) -> *mut [Rc<_>; 3]`, from build 101321.
     Triple,
 }
 
@@ -94,20 +68,15 @@ impl Handle {
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Selectable {
-    /// `fn(out: *mut AnyElement, text: *mut SelectableText, caller: &Location)`.
     pub text_into_any: usize,
     pub text: TextLayout,
     pub handle_new: usize,
     pub handle: Handle,
     pub scope: ScopeLayout,
-    /// `fn(out: *mut AnyElement, scope: *mut Scope)`.
     pub scope_into_any: usize,
-    /// `fn(out: *mut Region, handle: &[Rc<_>; N], scope: *mut Scope)`.
     pub region_new: usize,
     pub region_size: usize,
-    /// `fn(out: *mut AnyElement, region: *mut Region)`.
     pub region_into_any: usize,
-    /// A `&'static Location` in `selectable.rs`, for the caller a text takes.
     pub location: usize,
 }
 
@@ -130,7 +99,6 @@ pub fn selectable(ix: &Index<'_>) -> Found<Selectable> {
     } else {
         Handle::Pair
     };
-    // 101321 builds one constructor per child type, all filling one layout.
     let scope_news = ix
         .source(SOURCE)
         .filter(|func| clones_pair(ix, func) && calls_with_location(ix, func))
@@ -182,13 +150,6 @@ pub fn selectable(ix: &Index<'_>) -> Found<Selectable> {
     })
 }
 
-/// `fn(selection: &Rc<_>, cx: &mut App) -> bool`, which writes what the
-/// selection holds to the clipboard and says whether it held anything. The
-/// handle's first `Rc` is the selection.
-///
-/// Discord binds Ctrl+C to it only in its message views' key context, through
-/// `on_action` listeners small enough to tell apart from the one other
-/// function here that ends `cmp _, -1; setne`.
 pub fn copy_selection(ix: &Index<'_>) -> Found<usize> {
     if !matches!(ix.isa, Isa::X86_64 { .. }) {
         return Err("selection copy reads x86-64 code only".to_owned());
@@ -218,8 +179,6 @@ fn arg(ix: &Index<'_>, index: usize) -> Found<Reg> {
         .ok_or_else(|| format!("no argument register {index}"))
 }
 
-/// The one loader of the type name whose callers pass it a `Location`, as
-/// `#[track_caller]` makes them.
 fn text_into_any<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     let caller = arg(ix, 2)?;
     ix.literal(TYPE_NAME)
@@ -231,7 +190,6 @@ fn text_into_any<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
         .one("SelectableText into_any_element")
 }
 
-/// The `Location`s `parent` passes in `reg` to its calls of `callee`.
 fn located_calls(ix: &Index<'_>, parent: &Func<'_>, reg: Reg, callee: usize) -> Vec<usize> {
     let mut found = Vec::new();
     flow::walk(ix.isa, &parent.steps(), |_, step, regs| {
@@ -245,8 +203,6 @@ fn located_calls(ix: &Index<'_>, parent: &Func<'_>, reg: Reg, callee: usize) -> 
     found
 }
 
-/// Each step's registers holding what `entry` held on entry, a bit per
-/// [`Reg`].
 pub(super) fn holders(isa: Isa, steps: &[Step], entry: Reg) -> Vec<u32> {
     let mut masks = Vec::with_capacity(steps.len());
     flow::follow(isa, steps, entry, |_, holds| {
@@ -259,7 +215,6 @@ pub(super) fn holders(isa: Isa, steps: &[Step], entry: Reg) -> Vec<u32> {
     masks
 }
 
-/// A memory operand an instruction reads or writes: base, displacement, size.
 pub(super) struct Access {
     pub(super) base: Reg,
     pub(super) offset: isize,
@@ -295,11 +250,9 @@ pub(super) fn accesses(ix: &Index<'_>, step: &Step) -> Vec<Access> {
         .collect()
 }
 
-/// Where the fields `func` reads or writes through `entry` end.
 fn extent(ix: &Index<'_>, func: &Func<'_>, entry: Reg, write: bool) -> usize {
     let steps = func.steps();
     let masks = holders(ix.isa, &steps, entry);
-    // macOS copies with `rep movs`, `rcx` elements from `[rsi]` to `[rdi]`.
     let mut copies = vec![None; steps.len()];
     flow::walk(ix.isa, &steps, |index, step, regs| {
         let width = match step.native {
@@ -348,11 +301,6 @@ fn write_extent(ix: &Index<'_>, func: &Func<'_>, entry: Reg) -> usize {
     extent(ix, func, entry, true)
 }
 
-/// The layout every `SelectableText::new` near the text's callers agrees on.
-///
-/// `new(out, text, caller)` converts the text into `&out.text`, stores
-/// `caller` into the key and the caller fields, zeroes the key's tag and
-/// leaves the highlights an empty `Vec` with the dangling pointer 8.
 fn text_layout(ix: &Index<'_>, into_any: &Func<'_>) -> Found<TextLayout> {
     let parents = into_any.callers();
     let grandparents = parents.callers();
@@ -403,7 +351,6 @@ fn new_layout(ix: &Index<'_>, func: &Func<'_>) -> Option<TextLayout> {
     let mut dangling = Vec::new();
     let mut zeroed = Vec::new();
     let mut text = None;
-    // From 101557 the text is built in a local and moved in word by word.
     let mut moved = Vec::new();
     let mut regs = Vec::with_capacity(steps.len());
     flow::walk(ix.isa, &steps, |_, _, held| regs.push(*held));
@@ -480,7 +427,6 @@ fn new_layout(ix: &Index<'_>, func: &Func<'_>) -> Option<TextLayout> {
     })
 }
 
-/// `and qword ptr [base + offset], 0`, which zeroes a field as `mov` does.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
@@ -509,12 +455,6 @@ fn zeroes(ix: &Index<'_>, step: &Step) -> impl Iterator<Item = (Reg, isize)> {
     .into_iter()
 }
 
-/// The handle's constructor: three allocations of alignment 8 from one
-/// allocator, two `Rc`s and a box, in or calling into
-/// `components/selectable.rs`. Linux builds move its borrow check, the only
-/// panic, into a function of its own, and 100825 builds the first `Rc` in a
-/// helper taking no arguments. Helpers count only when no function makes all
-/// three itself, since on Windows 2498 twelve reach three through one.
 fn handle_new<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     const ALLOCATIONS: usize = 3;
     const LONGEST: usize = 0x400;
@@ -553,14 +493,10 @@ fn handle_new<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     crate::one("selection handle constructor", &found)
 }
 
-/// How many times `func` calls one allocator with an immediate size and
-/// alignment 8: the handle allocates its two `Rc`s and a box.
 pub(super) fn allocations(ix: &Index<'_>, func: &Func<'_>) -> usize {
     most_often(allocation_targets(ix, func))
 }
 
-/// The allocator each of `func`'s allocations with an immediate size and
-/// alignment 8 calls.
 fn allocation_targets(ix: &Index<'_>, func: &Func<'_>) -> Vec<usize> {
     let (Some(size), Some(align)) = (ix.isa.arg(0), ix.isa.arg(1)) else {
         return Vec::new();
@@ -577,7 +513,6 @@ fn allocation_targets(ix: &Index<'_>, func: &Func<'_>) -> Vec<usize> {
     targets
 }
 
-/// How many times the most frequent of `targets` appears.
 fn most_often(mut targets: Vec<usize>) -> usize {
     targets.sort_unstable();
     targets
@@ -587,8 +522,6 @@ fn most_often(mut targets: Vec<usize>) -> usize {
         .unwrap_or(0)
 }
 
-/// Whether `func` clones the `Rc`s its second argument points at, itself or
-/// through a call taking them first or, from 101321, second.
 fn clones_pair(ix: &Index<'_>, func: &Func<'_>) -> bool {
     let (Some(pair), Some(first)) = (ix.isa.arg(1), ix.isa.arg(0)) else {
         return false;
@@ -610,8 +543,6 @@ fn clones_pair(ix: &Index<'_>, func: &Func<'_>) -> bool {
         })
 }
 
-/// Whether `steps` load both words of what the `pairs` registers point at
-/// and bump the count each points at.
 fn clones_from(ix: &Index<'_>, steps: &[Step], pairs: &[u32]) -> bool {
     const REACH: usize = 4;
     let cloned = |word: isize| {
@@ -640,7 +571,6 @@ fn clones_from(ix: &Index<'_>, steps: &[Step], pairs: &[u32]) -> bool {
     cloned(0) && cloned(8)
 }
 
-/// `inc qword ptr [reg]`.
 fn bumps(ix: &Index<'_>, step: &Step, reg: Reg) -> bool {
     ix.image
         .read(step.at, usize::from(step.len))
@@ -656,8 +586,6 @@ fn bumps(ix: &Index<'_>, step: &Step, reg: Reg) -> bool {
         })
 }
 
-/// Whether `func` passes a `Location` in `components/selectable.rs` as a
-/// third argument, the scope converting its child.
 fn calls_with_location(ix: &Index<'_>, func: &Func<'_>) -> bool {
     let Some(reg) = ix.isa.arg(2) else {
         return false;
@@ -677,20 +605,16 @@ fn calls_with_location(ix: &Index<'_>, func: &Func<'_>) -> bool {
     found
 }
 
-/// What a store into the scope puts there.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
     Key,
     Zero,
-    /// A word of the handle, cloned into the frame by a call.
     Handle,
     Imm(u64),
-    /// Part of a value a call wrote into the frame, like the converted child.
     Called,
     Other,
 }
 
-/// A store the scope constructor makes into its own frame.
 #[derive(Clone, Copy)]
 struct FrameStore {
     at: isize,
@@ -698,7 +622,6 @@ struct FrameStore {
     field: Field,
 }
 
-/// A field of the scope, as the constructor fills it.
 #[derive(Clone, Copy)]
 struct ScopeField {
     at: usize,
@@ -706,10 +629,8 @@ struct ScopeField {
     kind: Field,
 }
 
-/// What a store into the scope writes.
 #[derive(Clone, Copy)]
 enum Source {
-    /// A register last loaded from this frame slot.
     Frame(isize),
     Field(Field),
 }
@@ -721,8 +642,6 @@ struct ScopeStore {
     source: Source,
 }
 
-/// The handle's words a call clones into the frame, as 101321 does through
-/// `fn(out, &handle)`.
 fn cloned_handle(ix: &Index<'_>, step: &Step, out: Val) -> Vec<FrameStore> {
     let (Op::Call(target), Val::Stack(at), Some(dest)) = (step.op, out, ix.isa.arg(0)) else {
         return Vec::new();
@@ -739,7 +658,6 @@ fn cloned_handle(ix: &Index<'_>, step: &Step, out: Val) -> Vec<FrameStore> {
         .collect()
 }
 
-/// What `insn` stores: the key when a register among `keys` holds it.
 fn stored(insn: &iced_x86::Instruction, keys: u32) -> Field {
     match insn.op1_kind() {
         OpKind::Register => {
@@ -760,8 +678,6 @@ fn stored(insn: &iced_x86::Instruction, keys: u32) -> Field {
     }
 }
 
-/// The scope's head as macOS copies it out of the frame, with a `rep movsb`
-/// into the scope.
 fn copied_head(insn: &iced_x86::Instruction, regs: &[Val]) -> Option<ScopeStore> {
     const RCX: usize = 1;
     const RSI: usize = 6;
@@ -778,9 +694,6 @@ fn copied_head(insn: &iced_x86::Instruction, regs: &[Val]) -> Option<ScopeStore>
     })
 }
 
-/// The registers holding a word loaded from the handle before each step. From
-/// 101557 the scope constructor clones the handle inline, loading its words
-/// into registers it stores into the frame.
 fn handle_words(steps: &[Step], handles: &[u32]) -> Vec<u32> {
     let mut words = 0_u32;
     steps
@@ -799,7 +712,6 @@ fn handle_words(steps: &[Step], handles: &[u32]) -> Vec<u32> {
         .collect()
 }
 
-/// What the scope constructor stores in its frame and into the scope.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
@@ -816,7 +728,6 @@ fn scope_stores(ix: &Index<'_>, scope_new: &Func<'_>) -> Found<(Vec<FrameStore>,
     );
     let words_held = handle_words(&steps, &handles);
     let (mut frame, mut stores) = (Vec::new(), Vec::new());
-    // The frame slot each register last loaded.
     let mut loaded = Vec::<(Register, isize)>::new();
     let mut factory = InstructionInfoFactory::new();
     flow::walk(ix.isa, &steps, |index, step, regs| {
@@ -902,9 +813,6 @@ fn scope_stores(ix: &Index<'_>, scope_new: &Func<'_>) -> Found<(Vec<FrameStore>,
     Ok((frame, stores))
 }
 
-/// The fields the scope constructor writes, read through the frame copy it
-/// builds the scope in: the child it converts, the key, the handle's words,
-/// and the tag it zeroes or, from 101321, sets.
 fn scope_layout(ix: &Index<'_>, scope_new: &Func<'_>, shape: Handle) -> Found<ScopeLayout> {
     let (frame, stores) = scope_stores(ix, scope_new)?;
     let mut end = 0;
@@ -969,7 +877,6 @@ fn scope_layout(ix: &Index<'_>, scope_new: &Func<'_>, shape: Handle) -> Found<Sc
         .clone()
         .zip(called.clone().skip(1))
         .all(|(field, next)| field.at + field.size == next.at);
-    // `region` writes a whole `AnyElement` at `child`.
     let span = called.map(|field| field.size).sum::<usize>();
     let contiguous = words
         .iter()
@@ -992,9 +899,6 @@ fn scope_layout(ix: &Index<'_>, scope_new: &Func<'_>, shape: Handle) -> Found<Sc
     })
 }
 
-/// The handle's words in the scope, and the tag 101321 sets ahead of them.
-/// Up to 100825 the constructor clones the pair itself, so its words are the
-/// only other stores.
 fn handle_fields(fields: &[ScopeField], shape: Handle) -> Option<(Vec<usize>, Option<Tag>)> {
     let of = |kind: Field| {
         fields
@@ -1028,8 +932,6 @@ fn handle_fields(fields: &[ScopeField], shape: Handle) -> Option<(Vec<usize>, Op
     }
 }
 
-/// The call each caller of a scope constructor makes next with the scope it
-/// built as third argument, and which names itself `"scope"`.
 fn region_new<'ix>(ix: &'ix Index<'ix>, scope_news: &[Func<'ix>]) -> Found<Func<'ix>> {
     let (out, scope) = (arg(ix, 0)?, arg(ix, 2)?);
     let mut found = Vec::new();
@@ -1071,13 +973,8 @@ fn region_new<'ix>(ix: &'ix Index<'ix>, scope_news: &[Func<'ix>]) -> Found<Func<
     crate::one("selection region constructor", &named)
 }
 
-/// The region builder methods macOS x64 calls from 101557 between the
-/// region's constructor and its `into_any_element`.
 const REGION_SETTERS: usize = 2;
 
-/// The region's `into_any_element`: the first call each caller of the region
-/// constructor makes after it, past its builder methods, a single call that
-/// reads a whole region from its second argument.
 fn region_into_any(ix: &Index<'_>, region_new: &Func<'_>, region_size: usize) -> Found<usize> {
     let source = arg(ix, 1)?;
     let mut found = region_new
@@ -1108,8 +1005,6 @@ fn region_into_any(ix: &Index<'_>, region_new: &Func<'_>, region_size: usize) ->
     crate::one("selection region into_any_element", &found)
 }
 
-/// How many bytes `func` copies from what `entry` points at: its reads'
-/// extent, or the count of a `rep movsb` from it.
 fn copies(ix: &Index<'_>, func: &Func<'_>, entry: Reg) -> usize {
     const RCX: Reg = 1;
     let mut count = None;

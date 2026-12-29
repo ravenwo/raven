@@ -1,7 +1,3 @@
-//! [`Gpui`], Discord's GPUI and Mana builders, from the Developer Mode switch
-//! row (`set-devmode`) and the `TesterUpdates` sign-in button, which call them
-//! in a fixed order on every desktop build.
-
 use std::collections::HashMap;
 
 pub mod composer_input;
@@ -24,17 +20,12 @@ use crate::{
     },
 };
 
-/// Drop glue and clone thunks run this short. The builders run 88 bytes
-/// and more.
 const GLUE: usize = 32;
 
-/// How far into a merged literal blob a function's other keys sit.
 const BLOB: usize = 0x400;
 
-/// Discord's own GPUI and Mana builders the settings page calls.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Gpui {
-    /// The `Location` `div_new` takes, a static in `.rdata`.
     pub caller_loc: usize,
     pub div_new: usize,
     pub div_flex: usize,
@@ -51,28 +42,18 @@ pub struct Gpui {
     pub button_new: usize,
     pub action_row: usize,
     pub alloc_or_oom: usize,
-    /// Discord's `Switch` label, description and `on_change` setters, and a
-    /// `Button::on_click`, which the layouts are read from.
     pub switch_label: usize,
     pub switch_desc: usize,
     pub switch_on_change: usize,
     pub button_on_click: usize,
 }
 
-/// The hover refinement box in `Interactivity` and its style initializer.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct HoverStyle {
     pub slot: usize,
-    /// `StyleRefinement::default(out)`, which Linux builds and Windows builds
-    /// since 2.0 inline into `Interactivity::default` instead.
     pub default: Option<usize>,
 }
 
-/// Finds the native hover refinement on x86-64.
-///
-/// `Interactivity::paint` registers a mouse-move listener if the hover box
-/// is present or the base style has a cursor. `Div::style_mut` identifies the
-/// base style box, and `Interactivity::default` identifies the style initializer.
 pub fn hover_style(
     ix: &Index<'_>,
     gpui: &Gpui,
@@ -110,9 +91,6 @@ pub fn hover_style(
         .source("div.rs")
         .iter()
         .flat_map(|func| {
-            // Build 2383 schedules a spill reload between the test and its
-            // branch; loads from the frame never set flags. macOS schedules a
-            // register move there, which never sets them either.
             let steps = func.steps();
             let frame = super::message::frame(ix, &steps);
             steps
@@ -188,8 +166,6 @@ fn hover_cursor_test(ix: &Index<'_>, steps: &[Step], style: isize, cursor: isize
         .then(|| usize::try_from(slot).ok())?
 }
 
-/// A boxed default is allocated with `(bytes, 8)`, initialized in a stack
-/// slot and copied out with `memcpy` of the same size from that slot.
 fn boxed_init(ix: &Index<'_>, ctor: usize, bytes: usize) -> Found<usize> {
     let [size, align, copy_len] = [0, 1, 2].map(|arg| ix.isa.arg(arg));
     let args = |reg: Option<Reg>, value| Op::Imm {
@@ -225,8 +201,6 @@ fn boxed_init(ix: &Index<'_>, ctor: usize, bytes: usize) -> Found<usize> {
                 base,
                 offset,
             };
-            // ELF builds call `memcpy` through an import slot the image leaves
-            // unresolved.
             let copy = next[init + 1..].iter().position(|step| {
                 matches!(step.op, Op::Call(_))
                     || matches!(step.native, Native::X86(iced_x86::Mnemonic::Call))
@@ -242,7 +216,6 @@ fn boxed_init(ix: &Index<'_>, ctor: usize, bytes: usize) -> Found<usize> {
     crate::one("boxed default initializer", &found)
 }
 
-/// The function loading `needle`'s literal, the load's site, and the literal.
 pub(crate) fn anchored<'ix>(
     ix: &'ix Index<'ix>,
     needle: &[u8],
@@ -259,17 +232,6 @@ pub(crate) fn anchored<'ix>(
     Ok((func, site, hit))
 }
 
-/// The builders, read off the order of calls.
-///
-/// - `div_new`, `flex` and `flex_col` come from the upload-logs row
-///   ([`div_builders`]).
-/// - `Switch::new` and its setters come from a settings row ([`switch_row`]).
-/// - `ActionRow` opens with `div_new` and `flex`. Its two blocks each end in
-///   `div_child_div`, the first with the text column three calls before.
-/// - `div_style_mut` is the first call most style setters make.
-/// - `<SharedString as IntoElement>::into_any_element`, a callee of a neighbour
-///   of `div_child_div`, drops its string by comparing the tag with 0xff
-///   (`None`) and then 0x19 (`Arc`).
 #[expect(clippy::too_many_lines, reason = "one block per builder")]
 pub fn gpui(ix: &Index<'_>) -> Found<Gpui> {
     let (logs, logs_anchor, _) = anchored(ix, b"phoenix-upload-logs")?;
@@ -306,16 +268,12 @@ pub fn gpui(ix: &Index<'_>) -> Found<Gpui> {
     let action_row = after_btn[row_at];
     let alloc = ix.func(alloc_or_oom)?;
     let alloc_calls = alloc.calls();
-    // macOS arm64 2233 boxes the handler through an outlined stub that jumps
-    // to a byte-identical copy of `alloc_or_oom`.
     let allocates = |callee: usize| {
         callee == alloc_or_oom
             || ix
                 .func(callee)
                 .is_ok_and(|func| func.size() == alloc.size() && func.calls() == alloc_calls)
     };
-    // 2.0.101557 boxes the click handler through an `Rc::new` that no longer
-    // calls `alloc_or_oom`, so the handler's store is what's left to find.
     let button_on_click = *after_btn[1..row_at]
         .iter()
         .find(|&&callee| {
@@ -332,11 +290,6 @@ pub fn gpui(ix: &Index<'_>) -> Found<Gpui> {
                 })
         })
         .ok_or("Button::on_click not found before ActionRow")?;
-    // The logs row goes into `div_child_div`, other rows into
-    // `into_any_element`, so the callee most `ActionRow` calls lead into wins.
-    // macOS 2.0.100825 reaches the row through outlined stubs, and the
-    // conversion through a stub ending in its `b` island, so islands count as
-    // the function they jump to.
     let island = |callee: usize| {
         if ix.isa == Isa::Aarch64
             && let Ok(func) = ix.func(callee)
@@ -411,10 +364,6 @@ pub fn gpui(ix: &Index<'_>) -> Found<Gpui> {
     };
 
     let child = ix.func(div_child_div)?;
-    // The children `SmallVec`'s push takes the parent's field as its first
-    // argument; the memcpy and `into_any_element` calls around it take frame
-    // slots or moved registers. Build 2383 copies the child first, so the
-    // push's position among the calls moved.
     let arg0 = ix.isa.arg(0).ok_or("no first argument register")?;
     let steps = child.steps();
     let frame = super::message::frame(ix, &steps);
@@ -439,9 +388,6 @@ pub fn gpui(ix: &Index<'_>) -> Found<Gpui> {
             })
         })
     };
-    // `Div::child::<SharedString>` makes one call, a string-dropping
-    // `into_any_element`, before pushing onto the children list. Build 2383 on
-    // macOS no longer links it next to `div_child_div`.
     let mut str_into_any = div_push_any
         .into_iter()
         .flat_map(|push| ix.call_sites(push))
@@ -510,13 +456,8 @@ pub fn gpui(ix: &Index<'_>) -> Found<Gpui> {
     })
 }
 
-/// Settings rows that build a Mana `Switch` and then set its label,
-/// description and `on_change` and turn it into a `Div`, in that order.
-/// 2.0.101557 moved the Developer Mode row to a new component that builds no
-/// `Switch`.
 const SWITCH_ROWS: [&[u8]; 3] = [b"set-devmode", b"system-start-minimized", b"a11y-desaturate"];
 
-/// The first of [`SWITCH_ROWS`] that builds a `Switch`.
 fn first_switch_row(ix: &Index<'_>) -> Found<SwitchRow> {
     let mut why = Vec::new();
     for needle in SWITCH_ROWS {
@@ -528,8 +469,6 @@ fn first_switch_row(ix: &Index<'_>) -> Found<SwitchRow> {
     Err(why.join("; "))
 }
 
-/// `Switch::new`, its setters and the allocator `on_change` boxes its handler
-/// with.
 struct SwitchRow {
     switch_new: usize,
     switch_label: usize,
@@ -539,11 +478,6 @@ struct SwitchRow {
     alloc_or_oom: usize,
 }
 
-/// The `Switch` a settings row builds right after loading its id `needle`.
-///
-/// Past `Switch::new`, the i18n lookups pass keys from the row's literal blob
-/// and glue is short. The four calls left are the setters, which a row that
-/// builds no `Switch` repeats or shares with `Switch::new`.
 fn switch_row(ix: &Index<'_>, needle: &[u8]) -> Found<SwitchRow> {
     let what = String::from_utf8_lossy(needle);
     let (page, anchor, hit) = anchored(ix, needle)?;
@@ -581,8 +515,6 @@ fn switch_row(ix: &Index<'_>, needle: &[u8]) -> Found<SwitchRow> {
         })
         .map(|&(_, callee)| callee)
         .collect::<Vec<usize>>();
-    // macOS x86-64 2.0.101557 sets the Switch's disabled flag through a call
-    // that only copies the Switch, before `on_change`.
     let boxes = |setter: usize| {
         let func = ix.func(setter).ok()?;
         let steps = func.steps();
@@ -624,12 +556,6 @@ fn switch_row(ix: &Index<'_>, needle: &[u8]) -> Found<SwitchRow> {
     })
 }
 
-/// `alloc_or_oom(align, size)`, which `Switch::on_change` boxes its handler
-/// with, its first call where x86 builds pass the constants through the stack.
-/// Since 2.0.101557 the handler is a ZST and `on_change`, or the `Rc::new` it
-/// calls, goes to `__rust_alloc(size, align)` directly, so the wrapper is the
-/// most called small caller of it that swaps its two arguments (several
-/// monomorphizations do, and the runtime needs one).
 fn alloc_or_oom(ix: &Index<'_>, on_change: usize) -> Found<usize> {
     const ALIGN: u64 = 8;
     const WRAPPER: usize = 0x80;
@@ -691,11 +617,8 @@ fn alloc_or_oom(ix: &Index<'_>, on_change: usize) -> Found<usize> {
     }
 }
 
-/// Whether `ctor` keeps its id, the string it takes after its return slot, as
-/// `Switch::new` does when it builds the `ElementId` inline.
 fn stores_id(ix: &Index<'_>, ctor: usize) -> bool {
     const HEAD: usize = 16;
-    // arm64 returns through x8, so the id comes first there.
     let first = usize::from(ix.isa != Isa::Aarch64);
     let (Some(ptr), Some(len)) = (ix.isa.arg(first), ix.isa.arg(first + 1)) else {
         return false;
@@ -723,9 +646,6 @@ fn stores_id(ix: &Index<'_>, ctor: usize) -> bool {
     kept == [true; 2]
 }
 
-/// Whether the call at `site` passes a constant third argument, the length of
-/// a `memcpy` that Windows x86-64 links statically and Mach-O reaches through
-/// a stub. Setters take a pointer there.
 fn copies(ix: &Index<'_>, steps: &[Step], regs: &[flow::Regs], site: usize) -> bool {
     let Some(len) = ix.isa.arg(2) else {
         return false;
@@ -736,12 +656,6 @@ fn copies(ix: &Index<'_>, steps: &[Step], regs: &[flow::Regs], site: usize) -> b
         .is_some_and(|at| matches!(regs[at][usize::from(len)], Val::Imm(_)))
 }
 
-/// `div_new`, `flex` and `flex_col` with the `Location` `div_new` takes, read
-/// off the upload-logs row, which opens both of its columns with them.
-///
-/// `div_new` is `#[track_caller]`, so its call loads a `Location`. The three
-/// calls repeat as a run there, where the Developer Mode row stopped building
-/// its own `Div` in 2.0.101557.
 fn div_builders(ix: &Index<'_>, logs: &Func<'_>) -> Found<(usize, usize, usize, usize)> {
     let steps = logs.steps();
     let calls = logs.calls_at();
@@ -787,18 +701,11 @@ const fn pick_addr(op: Op) -> Option<usize> {
     }
 }
 
-/// The field GPUI's `Zed::Window` `WndProc` checks `wParam` against, as
-/// `wParam == *(rc + disp32)`. Only Windows builds have the window procedure.
-///
-/// Its messages from `WM_USER+1`, `WM_GPUI_FORCE_UPDATE_WINDOW` (`0x405`) among
-/// them, share one check: `msg - 0x401`, bounded, picked out of a bit mask by
-/// `bt`, then `cmp wparam, [rc + disp32]`.
 pub fn window_validation(ix: &Index<'_>) -> Found<usize> {
     use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 
     const BIAS: isize = -0x401;
     const FORCE_UPDATE: u64 = 0x405 - 0x401;
-    // The `bt` and the compare follow the bias within this many steps.
     const REACH: usize = 8;
     if ix.isa == Isa::Aarch64 && ix.image.format == Format::Pe {
         return window_validation_arm64(ix);
@@ -840,7 +747,6 @@ pub fn window_validation(ix: &Index<'_>) -> Found<usize> {
             Op::Cmp { reg, value } if reg == index => Some(value),
             _ => None,
         });
-        // `bt mask, index`, the mask's register loaded last before it.
         let mask = near[..bt].iter().rev().find_map(|step| match step.op {
             Op::Imm { reg, value } if gpr(bt_insn.op0_register()) == Some(usize::from(reg)) => {
                 Some(value)
@@ -850,7 +756,6 @@ pub fn window_validation(ix: &Index<'_>) -> Found<usize> {
         let (Some(bound), Some(mask)) = (bound, mask) else {
             continue;
         };
-        // Every bit of the mask is a message the bound lets through.
         if gpr(bt_insn.op1_register()) != Some(usize::from(index))
             || !(FORCE_UPDATE..64).contains(&bound)
             || mask >> FORCE_UPDATE & 1 == 0
@@ -858,8 +763,6 @@ pub fn window_validation(ix: &Index<'_>) -> Found<usize> {
         {
             continue;
         }
-        // The first instruction past the `bt` and its branch, and past the
-        // reload of the window's state from the frame that build 2383 puts there.
         let Some(check) = near[bt + 1..]
             .iter()
             .find(|step| {
@@ -984,9 +887,6 @@ fn validation_offset(found: &[usize]) -> Found<usize> {
     Ok(offset)
 }
 
-/// [`window_validation`] on Windows arm64: `sub index, msg, #0x401`, the
-/// bound, `lsl bit, #1, index` tested against the mask, then `ldr field,
-/// [rc, #offset]` and `cmp wparam, field`.
 fn window_validation_arm64(ix: &Index<'_>) -> Found<usize> {
     const FORCE_UPDATE: u64 = 0x405 - 0x401;
     const REACH: usize = 10;
@@ -1007,14 +907,12 @@ fn window_validation_arm64(ix: &Index<'_>) -> Found<usize> {
                Op::Cmp { reg, value } if reg == index && (FORCE_UPDATE..64).contains(&value)
             )
         });
-        // `lslv` of one by the index, or `lsrv` of the mask by it.
         let Some(shift) = near.iter().position(|step| {
             matches!(step.native, Native::Arm64(Insn::Other(word))
             if word & 0x7FE0_F800 == 0x1AC0_2000 && ((word >> 16) & 0x1F) as Reg == index)
         }) else {
             continue;
         };
-        // 2.0.101056 schedules frame address arithmetic between the two.
         let after = &near[shift + 1..];
         let check = after.iter().enumerate().find_map(|(load, step)| {
             let Op::Load {
@@ -1046,9 +944,6 @@ fn window_validation_arm64(ix: &Index<'_>) -> Found<usize> {
     validation_offset(&found)
 }
 
-/// The window procedure in GPUI's `WNDCLASSW { lpfnWndProc, ..,
-/// lpszClassName: w!("Zed::Window") }`, stored 0x38 bytes below the class
-/// name (`lpfnWndProc` at 8, `lpszClassName` at 0x40).
 fn window_proc<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     const PROC_BELOW_NAME: isize = 0x40 - 8;
     let name = "Zed::Window\0"
@@ -1070,7 +965,6 @@ fn window_proc<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
                 {
                     stores.push((at + offset, regs[usize::from(value)]));
                 }
-                // arm64 fills the class two fields at a time.
                 if let Op::StorePair {
                     values,
                     base,
@@ -1099,9 +993,6 @@ fn window_proc<'ix>(ix: &'ix Index<'ix>) -> Found<Func<'ix>> {
     crate::one("Zed::Window WndProc", &procs)
 }
 
-/// `PlatformInput::KeyDown` as each platform's synthetic keystroke builds it:
-/// its tag, `keystroke.key` and `keystroke.key_char` as `(cap, ptr, len)`,
-/// the modifier bytes, and `is_held`.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct KeyDown {
     pub tag: u32,
@@ -1114,8 +1005,6 @@ pub struct KeyDown {
     pub held: usize,
 }
 
-/// The translated keyboard dispatcher, its owned `PlatformInput` destructor,
-/// and the key-down layout the locators matched.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct KeystrokeDispatch {
     pub dispatch: usize,
@@ -1148,7 +1037,6 @@ pub fn keystroke_dispatch(ix: &Index<'_>) -> Found<KeystrokeDispatch> {
     })
 }
 
-/// Win64's translated input dispatcher and its owned `PlatformInput` destructor.
 fn windows_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
     let modifier_names = b"shiftcontrolaltplatformfunction";
     let names = ix.text(modifier_names);
@@ -1161,7 +1049,6 @@ fn windows_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
         .calls()
         .into_iter()
         .filter(|&at| {
-            // Reads PlatformInput's tag, then handles the key-down and key-up pair.
             ix.image.read(at, 25).is_some_and(|bytes| {
                 bytes.starts_with(&[0x8B, 0x01, 0x41, 0x89, 0xC0, 0x41, 0x83, 0xE8, 7])
                     && bytes[18..25] == [0x85, 0xD2, 0x74, bytes[21], 0x83, 0xFA, 1]
@@ -1178,8 +1065,6 @@ fn windows_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
             return false;
         };
         code.windows(109).enumerate().any(|(at, bytes)| {
-            // The synthetic keystroke caller copies both strings and the five modifier
-            // booleans, clears the two key-down flags, and writes tag 7 before dispatch.
             if bytes[..3] != [0x0F, 0xB6, 0x8D]
                 || bytes[7..13] != [0x88, 0x8D, 0x44, 0x01, 0, 0]
                 || bytes[19..25] != [0x89, 0x8D, 0x40, 0x01, 0, 0]
@@ -1203,7 +1088,6 @@ fn windows_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
     Ok((dispatch.start, *drop_event))
 }
 
-/// Linux x64's translated input dispatcher and its `PlatformInput` destructor.
 fn linux_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
     let mut matches = Vec::new();
     for text in ix.text(b"ArenaClearNeeded::clear called with a different ") {
@@ -1212,8 +1096,6 @@ fn linux_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
                 continue;
             };
             for (offset, bytes) in code.windows(102).enumerate() {
-                // The synthetic keystroke constructs tag 7, both strings, the
-                // modifier bytes, and the zeroed repeat and IME flags.
                 if bytes[..23]
                     != [
                         0x0F, 0xB6, 0x4C, 0x24, 0x4C, 0x88, 0x8C, 0x24, 0x8C, 0, 0, 0, 0x8B, 0x4C,
@@ -1257,8 +1139,6 @@ fn linux_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
     }
 }
 
-/// The simulated keystroke builds the same owned event as the `AppKit` input path.
-/// Match its tag, field stores and call, then check the dispatcher's drop glue.
 fn macos_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
     let arena = b"ArenaClearNeeded::clear called with a different ";
     let arm64 = ix.isa == Isa::Aarch64;
@@ -1285,13 +1165,11 @@ fn macos_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
                 };
                 for drop_event in dispatch.calls() {
                     let signature: &[u8] = if arm64 {
-                        // ldr w8,[x0]; sub w9,w8,#7; mov w10,#13; cmp w8,#6
                         &[
                             0x08, 0x00, 0x40, 0xB9, 0x09, 0x1D, 0x00, 0x51, 0xAA, 0x01, 0x80, 0x52,
                             0x1F, 0x19, 0x00, 0x71,
                         ]
                     } else {
-                        // push rbp; mov rbp,rsp; mov eax,[rdi]; mov edx,eax; sub edx,7
                         &[
                             0x55, 0x48, 0x89, 0xE5, 0x8B, 0x07, 0x89, 0xC2, 0x83, 0xEA, 7,
                         ]
@@ -1312,8 +1190,6 @@ fn macos_keystroke_dispatch(ix: &Index<'_>) -> Found<(usize, usize)> {
 }
 
 fn macos_arm64_key_input(code: &[u8], call: usize) -> bool {
-    // The event starts at fp-0xf0. The two string stores land at +8 and +32,
-    // modifiers at +56, and the repeat and IME flags at +64.
     const WORDS: [u32; 15] = [
         0xB814_83A9,
         0x3940_F3E9,
@@ -1344,7 +1220,6 @@ fn macos_arm64_key_input(code: &[u8], call: usize) -> bool {
 }
 
 fn macos_x64_key_input(code: &[u8], call: usize) -> bool {
-    // The event starts at rbp-0x120 and uses the same field layout.
     const FLAGS_TAG_ARGS: &[u8] = &[
         0x66, 0xC7, 0x85, 0x20, 0xFF, 0xFF, 0xFF, 0, 0, 0xC7, 0x85, 0xE0, 0xFE, 0xFF, 0xFF, 7, 0,
         0, 0, 0x48, 0x8D, 0xB5, 0xE0, 0xFE, 0xFF, 0xFF, 0x4C, 0x89, 0xF7, 0x4C, 0x89, 0xFA,
@@ -1363,17 +1238,14 @@ fn macos_x64_key_input(code: &[u8], call: usize) -> bool {
         })
 }
 
-/// GPUI's entity notification and live Window render stack.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct ViewNotify {
     pub notify: usize,
     pub entity_stack_ptr: usize,
     pub entity_stack_len: usize,
-    /// The composer render's Window argument, its Context the next.
     pub composer_window: usize,
 }
 
-/// The entity stack and notification closure used by `request_animation_frame`.
 pub fn view_notify(ix: &Index<'_>) -> Found<ViewNotify> {
     let frame = ix.func(super::modal::animation_frame(ix)?)?;
     let calls = frame.calls();
@@ -1387,7 +1259,6 @@ pub fn view_notify(ix: &Index<'_>) -> Found<ViewNotify> {
     )?;
     let notify = unique(
         ix.func(scheduler)?.loads().into_iter().filter_map(|table| {
-            // Rust's FnOnce vtable starts with drop, size, alignment and call_once.
             if ix.image.read_usize(table.checked_add(8)?)? != 12
                 || ix.image.read_usize(table.checked_add(16)?)? != 4
             {
@@ -1420,8 +1291,6 @@ fn current_view_in(ix: &Index<'_>, calls: &[usize]) -> Found<(usize, usize, usiz
     )
 }
 
-/// Integer argument indexes for direct Window and App references. The x86
-/// return slot counts as an argument, the arm64 x8 slot does not.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RenderArgs {
     pub window: usize,
@@ -1438,7 +1307,6 @@ pub(super) fn render_args(ix: &Index<'_>, render: &Func<'_>) -> Option<RenderArg
     Some(RenderArgs { window, app })
 }
 
-/// Traces the receiver of a known method back to an incoming integer argument.
 pub(super) fn direct_arg(ix: &Index<'_>, steps: &[Step], callee: usize) -> Option<usize> {
     let receiver = ix.isa.arg(0)?;
     let end = steps.iter().rposition(|step| step.op == Op::Call(callee))?;
@@ -1474,8 +1342,6 @@ fn entry_arg(isa: Isa, expr: Expr) -> Option<usize> {
     }
 }
 
-/// The DM renderer first consults the theme through the App at the start of
-/// its Context. The same accessor independently identifies direct App refs.
 pub(super) fn context_app_accessor(ix: &Index<'_>, row: &Func<'_>) -> Option<usize> {
     let context = match ix.isa {
         Isa::X86_64 { win64: true } => Expr::Stack(0x28).field(0, 8),
@@ -1495,8 +1361,6 @@ pub(super) fn context_app_accessor(ix: &Index<'_>, row: &Func<'_>) -> Option<usi
     found
 }
 
-/// Finds the spill of an incoming register at the call site, relative to
-/// the same frame pointer passed by the call hook.
 pub(super) fn argument_spill(
     ix: &Index<'_>,
     steps: &[Step],
@@ -1554,15 +1418,10 @@ fn view_stack(ix: &Index<'_>, func: usize) -> Option<(usize, usize)> {
     Some((usize::try_from(ptr).ok()?, usize::try_from(len).ok()?))
 }
 
-/// The integer argument index of the composer render's Window, with its
-/// Context right after. Build 101321 dropped an argument ahead of the two, and
-/// its render reaches the current view only through a callee taking the
-/// Window and the App, so either proves the slot.
 pub(super) fn composer_window(ix: &Index<'_>, current_view: usize) -> Found<usize> {
     render_window(ix, super::composer::composer_buttons(ix)?, current_view)
 }
 
-/// [`composer_window`] for any render taking the composer's arguments.
 pub(super) fn render_window(ix: &Index<'_>, render: usize, current_view: usize) -> Found<usize> {
     let render = ix.func(render)?;
     let receiver = ix.isa.arg(0).ok_or("composer window ABI")?;
@@ -1592,8 +1451,6 @@ pub(super) fn render_window(ix: &Index<'_>, render: usize, current_view: usize) 
     unique(slots, "composer Window/Context arguments")
 }
 
-/// What an incoming integer argument reads as at entry, counting the x86
-/// return slot as `entry_arg` does.
 fn slot_expr(isa: Isa, slot: usize) -> Option<Expr> {
     if let Some(reg) = isa.slot_arg(slot) {
         return Some(Expr::Arg(reg));
@@ -1628,7 +1485,6 @@ fn closure_notify(ix: &Index<'_>, callback: usize) -> Option<usize> {
     unique(targets, "FnOnce App::notify call").ok()
 }
 
-/// Read-only slot check, decoded from `EntityMap`'s read path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct EntitySlots {
     pub app_entities: usize,
@@ -1646,7 +1502,6 @@ pub enum PostUpdateArg {
     AppThis,
 }
 
-/// `AppCell`'s Rc state and the two halves of `App::update`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AppBorrow {
     pub app_this: usize,
@@ -1661,7 +1516,6 @@ pub struct AppBorrow {
     pub entities: EntitySlots,
 }
 
-/// Finds the borrow protocol used by the next-frame callback runner.
 pub fn app_borrow(ix: &Index<'_>) -> Found<AppBorrow> {
     let runner = ix
         .literal(b"running next-frame callbacks for window")
@@ -1951,7 +1805,6 @@ fn entity_slots(ix: &Index<'_>) -> Found<EntitySlots> {
             ) => {
                 vacant = Some((regs.get(base), offset, u8::MAX));
             }
-            // An indexed `cmp byte [map + idx * stride], 0` lowers to no `CmpMem`.
             (_, Native::X86(iced_x86::Mnemonic::Cmp)) => {
                 if let Some((Expr::Field(base, offset, 1), Expr::Imm(0))) =
                     comparison(ix, step, regs)
@@ -2207,8 +2060,6 @@ impl Trace {
     }
 }
 
-/// Tracks operand origins through moves, spills and forward branches. A join
-/// keeps only the origins agreed on by every incoming path.
 fn trace(ix: &Index<'_>, steps: &[Step], mut visit: impl FnMut(&Step, &Trace)) {
     let mut state = Trace {
         regs: std::array::from_fn(|reg| Reg::try_from(reg).map_or(Expr::Unknown, Expr::Arg)),
@@ -2315,7 +2166,6 @@ fn arithmetic(ix: &Index<'_>, step: &Step, regs: &Trace) -> Option<(Reg, Expr)> 
                 lhs.add(rhs.scale(1_usize.checked_shl((word >> 10) & 63)?))
             }
             _ if word & 0xFFE0_8000 == 0x9BA0_0000 => {
-                // UMADDL multiplies the two u32 operands, then adds the x register.
                 let Expr::Imm(scale) = rhs else { return None };
                 regs.get(((word >> 10) & 31) as Reg)
                     .add(lhs.scale(usize::try_from(scale).ok()?))
@@ -2362,7 +2212,6 @@ fn comparison(ix: &Index<'_>, step: &Step, regs: &Trace) -> Option<(Expr, Expr)>
             Expr::Imm(u64::from((word >> 10) & 0xFFF).wrapping_neg()),
         )),
         Native::Arm64(Insn::Other(word)) if word & 0xFFE0_FC1F == 0xEB20_401F => {
-            // SUBS xzr, Xn, Wm, UXTW (used for the EntityMap bounds check).
             Some((
                 regs.get(((word >> 5) & 31) as Reg),
                 regs.get(((word >> 16) & 31) as Reg),
@@ -2400,7 +2249,6 @@ fn reg_guard(ix: &Index<'_>, step: &Step, regs: &Trace) -> Option<(Expr, u64, us
             nonzero: false,
             target,
         }) => Some((regs.get(rt), 0, target)),
-        // `cbnz` on a loaded `bool`, which x86 tests as `cmp byte, 1; je`.
         Native::Arm64(Insn::Cbz {
             rt,
             nonzero: true,
@@ -2419,7 +2267,6 @@ fn reg_guard(ix: &Index<'_>, step: &Step, regs: &Trace) -> Option<(Expr, u64, us
             let (left, Expr::Imm(value)) = comparison(ix, step, regs)? else {
                 return None;
             };
-            // A caller looking for a guarded path also checks the branch target.
             Some((left, value, 0))
         }
     }
@@ -2449,8 +2296,6 @@ fn mutation(ix: &Index<'_>, step: &Step, regs: &Trace) -> Option<(Expr, isize, u
     Some((regs.get(base), offset, u8::try_from(size).ok()?, delta))
 }
 
-/// The shared calloop dispatch and the path from its second argument to the
-/// polling backend's epoll descriptor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LinuxEventLoop {
     pub dispatch_events: usize,
@@ -2502,7 +2347,6 @@ pub fn linux_event_loop(ix: &Index<'_>) -> Found<LinuxEventLoop> {
                     continue;
                 };
                 trace(ix, &callee.steps(), |step, regs| {
-                    // Linux x86-64 __NR_epoll_pwait and __NR_epoll_pwait2.
                     if matches!(step.native, Native::X86(Syscall))
                         && matches!(regs.get(0), Expr::Imm(281 | 441))
                         && let Expr::Field(base, fd, 4) = regs.get(first)

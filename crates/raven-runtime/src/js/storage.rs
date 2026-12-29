@@ -1,6 +1,3 @@
-//! `raven.storage`, a JSON object per plugin on disk, and `raven.stores`,
-//! read-only SQL over Phoenix's cache.
-
 use std::{fs, io::ErrorKind, path::Path};
 
 use rquickjs::{Ctx, Exception, Function, Object, Value, function::Rest};
@@ -14,7 +11,6 @@ use crate::{
     store,
 };
 
-/// A JSON object per plugin, loaded once and rewritten on every change.
 pub fn storage<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
     let path = state().storage_path(plugin);
     let text = match fs::read_to_string(&path) {
@@ -89,7 +85,6 @@ fn persist<'js>(ctx: &Ctx<'js>, store: &Object<'js>, path: &Path) -> rquickjs::R
         .map_err(|err| throw(ctx, &io_error(path)(err)))
 }
 
-/// `raven.stores`, read-only SQL over Phoenix's cache.
 pub fn stores_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
     let stores = Object::new(ctx.clone())?;
     let owner = plugin.to_owned();

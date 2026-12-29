@@ -1,9 +1,3 @@
-//! Discord's `progress::ProgressBar`.
-//!
-//! Read off the native survey, which builds one by `new(id, label)`, writes
-//! its range and value in place, sets `value_text` and hands it to a
-//! `div.child` wrapper that calls `into_any_element`.
-
 use crate::{
     Found,
     index::{Index, Op, flow::Val},
@@ -17,48 +11,26 @@ use crate::{
 };
 
 const ANCHOR: &[u8] = b"native-survey-progress";
-/// The tail of the type name `into_any_element` stores, `leyline::` on
-/// current builds and `mana_html::` on older ones.
 const TYPE_NAME: &[u8] = b"::progress::ProgressBar";
-/// `100.0_f32`, the range's default end.
 const HUNDRED: u64 = 0x42C8_0000;
-/// The `None` of an `Option<SharedString>`, the tag byte past the last kind.
 const NONE: u64 = 0xFF;
-/// The size `new` picks, the largest of four.
 const LARGEST: u64 = 3;
 
-/// Discord's `ProgressBar` builders and the fields Discord's own call sites
-/// write in place. Each builder takes its return slot first.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Progress {
-    /// `ProgressBar::new(sret, id ptr, id len, &SharedString, &Location)`:
-    /// the id as a `&'static str`, the accessibility label moved out of the
-    /// `SharedString`, and the caller's `Location` (`#[track_caller]`, hashed
-    /// into the bar).
     pub new: usize,
-    /// `ProgressBar::value_text(sret, self, &SharedString)`, what screen
-    /// readers announce in place of the percentage.
     pub value_text: usize,
-    /// `into_any_element(sret, &self, &Location)`.
     pub into_any: usize,
-    /// The `f32` fields `new` leaves at 0, 0 and 100. The bar fills
-    /// `(value - min) / (max - min)` of its width, clamped.
     pub value: usize,
     pub min: usize,
     pub max: usize,
-    /// `bool`, `false` from `new`: an animated sweep in place of the fill.
     pub indeterminate: usize,
-    /// `bool`, `true` from `new`: animate the fill between values.
     pub animate: usize,
-    /// `u8` index into the bar's heights, 3 (the tallest) from `new`.
     pub size_variant: usize,
-    /// The `Option<SharedString>` `value_text` sets.
     pub text: usize,
     pub size: usize,
 }
 
-/// The builders, or `None` on a build that inlines `new`, which then has
-/// none to call.
 pub fn progress(ix: &Index<'_>) -> Found<Option<Progress>> {
     let (page, hit, calls) = anchored_calls(ix, ANCHOR)?;
     if inlined(ix, &page, hit) {
@@ -77,7 +49,6 @@ pub fn progress(ix: &Index<'_>) -> Found<Option<Progress>> {
     let value = max
         .checked_sub(8)
         .ok_or_else(|| format!("range end at {max:#x}"))?;
-    // `value` and `min` sit before `max`, both zero.
     if (value..max).any(|at| byte_at(&stored, at) != Some(0)) {
         return Err(format!(
             "ProgressBar::new doesn't zero {value:#x}..{max:#x}"
@@ -90,7 +61,6 @@ pub fn progress(ix: &Index<'_>) -> Found<Option<Progress>> {
     let size_variant = only(&stored, 1, LARGEST).ok_or("no size byte in ProgressBar::new")?;
     let text = only(&stored, 1, NONE).ok_or("no value text in ProgressBar::new")?;
 
-    // `value_text` drops the text it replaces, testing its tag for `None`.
     let (setter, value_text) = calls[1..]
         .iter()
         .enumerate()
@@ -109,7 +79,6 @@ pub fn progress(ix: &Index<'_>) -> Found<Option<Progress>> {
         .map(|(at, call)| (at + 1, call.callee))
         .ok_or("ProgressBar::value_text not found")?;
 
-    // `div.child(bar)` calls `into_any_element`, which names the type.
     let named = ix.literal(TYPE_NAME);
     let into_any = calls[setter + 1..]
         .iter()
@@ -145,7 +114,6 @@ pub fn progress(ix: &Index<'_>) -> Found<Option<Progress>> {
     }))
 }
 
-/// The offset of the only `size`-byte store of `value`.
 fn only(stored: &[Stored], size: usize, value: u64) -> Option<usize> {
     let found = stored
         .iter()
@@ -158,7 +126,6 @@ fn only(stored: &[Stored], size: usize, value: u64) -> Option<usize> {
     }
 }
 
-/// The constant byte the last store over `at` leaves there.
 fn byte_at(stored: &[Stored], at: usize) -> Option<u8> {
     let (store, shift) = stored.iter().rev().find_map(|store| {
         let start = usize::try_from(store.offset).ok()?;

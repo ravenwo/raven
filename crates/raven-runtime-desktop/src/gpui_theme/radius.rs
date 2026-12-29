@@ -6,12 +6,8 @@ use raven_sigs::locate::mana_theme::SceneDraw;
 use crate::gpui_theme::geometry::{QUAD_SIZE, read4, repair_quad_partitions, scaled_radii, write4};
 
 static SCENE: OnceLock<SceneDraw> = OnceLock::new();
-/// Whether the renderer draw is hooked, so native libraries' draw callbacks
-/// run.
 pub static DRAW_HOOKED: AtomicBool = AtomicBool::new(false);
 
-/// Tells native libraries a draw of `renderer` starts, and that it ended when
-/// dropped.
 #[cfg(any(x86_desktop, arm64_desktop))]
 struct NativeDraw(usize);
 
@@ -30,9 +26,6 @@ impl Drop for NativeDraw {
     }
 }
 
-/// GPUI's `#[repr(C)]` shader structs, verified by `scene_draw`. Each
-/// `(radii, bounds)` pair names a `[f32; 4]` corner radii field and the
-/// `[x, y, w, h]` bounds that clamp it.
 struct Layout {
     size: usize,
     radii: &'static [(usize, usize)],
@@ -42,22 +35,16 @@ const QUAD: Layout = Layout {
     size: QUAD_SIZE,
     radii: &[(128, 8)],
 };
-/// `corner_radii` clips the blurred extent at `bounds`, and
-/// `shape_corner_radii` rounds the blurred silhouette at `shape_bounds`.
 const SHADOW: Layout = Layout {
     size: 112,
     radii: &[(24, 8), (88, 72)],
 };
-/// Discord's rounded clip shapes: an outer and an inner rounded rect, each
-/// `[x, y, w, h]` then corner radii.
 const CLIP: Layout = Layout {
     size: 64,
     radii: &[(16, 0), (48, 32)],
 };
 const MAX_PRIMITIVES: usize = 65_536;
 
-/// Restores every changed geometry field when `draw` returns (or unwinds),
-/// so re-presenting the same `Scene` never compounds `--radius-scale`.
 struct GeometryGuard {
     saved: Vec<(*mut u8, [f32; 4])>,
 }
@@ -65,8 +52,6 @@ struct GeometryGuard {
 impl Drop for GeometryGuard {
     fn drop(&mut self) {
         for &(at, orig) in &self.saved {
-            // SAFETY: `at` was validated as a live geometry field inside one of
-            // the scene's primitive lists for the duration of `draw`.
             unsafe {
                 write4(std::slice::from_raw_parts_mut(at, 16), 0, orig);
             }
@@ -74,12 +59,6 @@ impl Drop for GeometryGuard {
     }
 }
 
-/// Reads a `Vec` in `scene` as `(cap, ptr, len)` with checked address
-/// arithmetic.
-///
-/// # Safety
-///
-/// `scene + at` must point to a live `Vec` (`cap`, `ptr`, `len`).
 const unsafe fn vec_at(scene: usize, at: usize) -> Option<(usize, usize, usize)> {
     let Some(addr) = scene.checked_add(at) else {
         return None;
@@ -87,21 +66,12 @@ const unsafe fn vec_at(scene: usize, at: usize) -> Option<(usize, usize, usize)>
     if addr == 0 || !addr.is_multiple_of(std::mem::align_of::<usize>()) {
         return None;
     }
-    // SAFETY: forwarded from the caller; Rust `Vec` layout is `cap`, `ptr`,
-    // `len`.
     unsafe {
         let words = addr as *const usize;
         Some((words.read(), words.add(1).read(), words.add(2).read()))
     }
 }
 
-/// Repairs split quads and scales primitive radii in the `Vec` at `scene + at`,
-/// recording original geometry fields in `saved`.
-///
-/// # Safety
-///
-/// `scene + at` must be a live `Vec` of `layout` primitives not accessed
-/// concurrently.
 unsafe fn scale_list(
     scene: usize,
     at: usize,
@@ -109,7 +79,6 @@ unsafe fn scale_list(
     scale: f32,
     saved: &mut Vec<(*mut u8, [f32; 4])>,
 ) -> Option<()> {
-    // SAFETY: forwarded from the caller.
     let (cap, ptr, len) = unsafe { vec_at(scene, at)? };
     if ptr == 0
         || len > cap
@@ -119,11 +88,8 @@ unsafe fn scale_list(
         return None;
     }
     let byte_len = len.checked_mul(layout.size)?;
-    // Rollback uses the original allocation pointer, which outlives the
-    // temporary mutable borrows used to update masks and radii.
     let base = ptr as *mut u8;
     let mut save = |offset, original| saved.push((base.wrapping_add(offset), original));
-    // SAFETY: `ptr` holds `len` live primitives of `layout.size` bytes.
     let items = unsafe { std::slice::from_raw_parts_mut(base, byte_len) };
     if layout.size == QUAD_SIZE && scale > 1.0 {
         repair_quad_partitions(items, scale, &mut save);
@@ -141,13 +107,6 @@ unsafe fn scale_list(
     Some(())
 }
 
-/// Scales corner radii in `scene`'s quads, shadows and clip shapes when
-/// `--radius-scale` is active and not `1.0`, returning a [`GeometryGuard`]
-/// that restores the original values on drop.
-///
-/// # Safety
-///
-/// `scene` must be a live `&gpui::Scene` pointer not accessed concurrently.
 unsafe fn scale_scene_radii(scene: usize) -> Option<GeometryGuard> {
     let scale = crate::mana_theme::radius_scale()?;
     if !scale.is_finite() || (scale - 1.0).abs() <= 0.001 {
@@ -158,17 +117,12 @@ unsafe fn scale_scene_radii(scene: usize) -> Option<GeometryGuard> {
         return None;
     }
     let mut guard = GeometryGuard { saved: Vec::new() };
-    // A panic must not unwind into the renderer.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        // SAFETY: `scene` is live for the duration of `draw`, and both
-        // offsets were decoded from the renderer binary.
         unsafe {
             scale_list(scene, found.quads, &QUAD, scale, &mut guard.saved);
             if let Some(shadows) = found.shadows {
                 scale_list(scene, shadows, &SHADOW, scale, &mut guard.saved);
             }
-            // Clipped primitives round with their parent quad, so its clip
-            // follows the quad's scaled corners.
             if let Some(clips) = found.clips {
                 scale_list(scene, clips, &CLIP, scale, &mut guard.saved);
             }
@@ -180,26 +134,17 @@ unsafe fn scale_scene_radii(scene: usize) -> Option<GeometryGuard> {
 
 #[cfg(windows)]
 thread_local! {
-   /// The scene the draw entry hook scaled on this thread while it runs.
    static SCALED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// [`scale_scene_radii`], unless the draw entry hook already scaled `scene`.
-///
-/// # Safety
-///
-/// As for [`scale_scene_radii`].
 #[cfg(windows)]
 unsafe fn scale_once(scene: usize) -> Option<GeometryGuard> {
     if SCALED.get() == scene {
         return None;
     }
-    // SAFETY: forwarded from the caller.
     unsafe { scale_scene_radii(scene) }
 }
 
-/// Linux `WgpuRenderer::draw` takes six integer registers (`rdi..r9` or
-/// `x0..x5`) and returns a 16-byte `Result` in `(rax, rdx)` or `(x0, x1)`.
 #[cfg(all(any(x86_desktop, arm64_desktop), target_os = "linux"))]
 mod abi {
     use std::sync::OnceLock;
@@ -212,7 +157,6 @@ mod abi {
     static ORIG_DRAW: OnceLock<DrawFn> = OnceLock::new();
 
     pub fn set_orig(trampoline: usize) {
-        // SAFETY: `trampoline` runs `WgpuRenderer::draw`'s displaced prologue.
         let orig = unsafe { std::mem::transmute::<usize, DrawFn>(trampoline) };
         let _ = ORIG_DRAW.set(orig);
     }
@@ -228,18 +172,12 @@ mod abi {
         let Some(orig) = ORIG_DRAW.get().copied() else {
             return DrawRet(0, 0);
         };
-        // SAFETY: `a1` (`rsi` or `x1`) is `&Scene`; `_guard` restores radii on
-        // exit.
         let _guard = unsafe { super::scale_scene_radii(a1) };
         let _draw = super::NativeDraw::enter(a0);
-        // SAFETY: forwarding all six register arguments to `orig`.
         unsafe { orig(a0, a1, a2, a3, a4, a5) }
     }
 }
 
-/// Windows `DirectXRenderer::draw` takes `(rcx, rdx, r8d)` or `(x0, x1, w2)`
-/// and returns a pointer-sized `Result` in `rax` or `x0`. The draw entry
-/// takes `&Scene` in the same register and at most four register arguments.
 #[cfg(windows)]
 mod abi {
     use std::sync::OnceLock;
@@ -250,7 +188,6 @@ mod abi {
     static ORIG_ENTRY: OnceLock<DrawFn> = OnceLock::new();
 
     fn trampoline(at: usize) -> DrawFn {
-        // SAFETY: `at` runs a hooked draw function's displaced prologue.
         unsafe { std::mem::transmute::<usize, DrawFn>(at) }
     }
 
@@ -266,10 +203,8 @@ mod abi {
         let Some(orig) = ORIG_DRAW.get().copied() else {
             return 0;
         };
-        // SAFETY: `a1` (`rdx`) is `&Scene`; `_guard` restores radii on exit.
         let _guard = unsafe { super::scale_once(a1) };
         let _draw = super::NativeDraw::enter(a0);
-        // SAFETY: forwarding Win64 register arguments to `orig`.
         unsafe { orig(a0, a1, a2, a3) }
     }
 
@@ -277,19 +212,14 @@ mod abi {
         let Some(orig) = ORIG_ENTRY.get().copied() else {
             return 0;
         };
-        // SAFETY: `a1` (`rdx`) is `&Scene`; `_guard` restores radii on exit,
-        // after `SCALED` is put back.
         let _guard = unsafe { super::scale_scene_radii(a1) };
         let outer = super::SCALED.replace(a1);
-        // SAFETY: forwarding Win64 register arguments to `orig`.
         let ret = unsafe { orig(a0, a1, a2, a3) };
         super::SCALED.set(outer);
         ret
     }
 }
 
-/// macOS `MetalRenderer::draw(&mut self, scene: &Scene)` takes `(x0, x1)`
-/// or `(rdi, rsi)` and returns `()`.
 #[cfg(target_os = "macos")]
 mod abi {
     use std::sync::OnceLock;
@@ -299,7 +229,6 @@ mod abi {
     static ORIG_DRAW: OnceLock<DrawFn> = OnceLock::new();
 
     pub fn set_orig(trampoline: usize) {
-        // SAFETY: `trampoline` runs `MetalRenderer::draw`'s displaced prologue.
         let orig = unsafe { std::mem::transmute::<usize, DrawFn>(trampoline) };
         let _ = ORIG_DRAW.set(orig);
     }
@@ -308,10 +237,8 @@ mod abi {
         let Some(orig) = ORIG_DRAW.get().copied() else {
             return;
         };
-        // SAFETY: `a1` is `&Scene`; `_guard` restores radii on exit.
         let _guard = unsafe { super::scale_scene_radii(a1) };
         let _draw = super::NativeDraw::enter(a0);
-        // SAFETY: forwarding `(renderer, scene)` to `orig`.
         unsafe { orig(a0, a1) };
     }
 }
@@ -325,9 +252,7 @@ pub(super) fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>
             return;
         }
     };
-    // Publish `SCENE` before activating the hook.
     let _ = SCENE.set(found);
-    // SAFETY: runs during `prepare` before Discord's render thread exists.
     match unsafe { image.hook_entry(found.draw, abi::draw_detour as *const () as usize) } {
         Ok(trampoline) => {
             abi::set_orig(trampoline);
@@ -342,8 +267,6 @@ pub(super) fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>
     }
     #[cfg(windows)]
     if found.entry != found.draw {
-        // SAFETY: as above. Until this hook is in, `draw` scales the scene
-        // itself.
         match unsafe { image.hook_entry(found.entry, abi::entry_detour as *const () as usize) } {
             Ok(trampoline) => {
                 abi::set_entry_orig(trampoline);
@@ -369,15 +292,11 @@ mod tests {
 
     #[test]
     fn clip_shapes_follow_the_scaled_card() {
-        // An Active Now card header's clip, one pixel inside the card's 16px
-        // corners, with no inner shape.
         let mut clip = [0.0_f32; 16];
         clip[..8].copy_from_slice(&[2158.0, 707.0, 385.0, 134.0, 15.0, 15.0, 15.0, 15.0]);
         let original = clip;
         let header = [1, clip.as_mut_ptr() as usize, 1];
         let mut guard = GeometryGuard { saved: Vec::new() };
-        // SAFETY: the header describes one aligned 64-byte clip shape that stays
-        // live through guard drop.
         unsafe { scale_list(header.as_ptr() as usize, 0, &CLIP, 2.0, &mut guard.saved) }.unwrap();
         assert_eq!(clip[4..8], [30.0; 4]);
         assert_eq!(clip[..4], original[..4]);
@@ -392,7 +311,6 @@ mod tests {
 
     const BOUNDS: [f32; 4] = [906.0, 244.0, 137.0, 32.0];
 
-    // GPUI's fill masks for the General & Updates tab at its native 8px radius.
     const FILL: [([f32; 4], f32); 5] = [
         ([913.180_36, 245.209_69, 122.639_22, 29.580_627], 0.0),
         ([906.0, 244.0, 137.0, 1.209_686_3], 8.0),
@@ -414,8 +332,6 @@ mod tests {
         let original = quads.to_vec();
         let header = [quads.len(), quads.as_mut_ptr() as usize, quads.len()];
         let mut guard = GeometryGuard { saved: Vec::new() };
-        // SAFETY: the header describes aligned 160-byte quads that stay live
-        // through guard drop.
         unsafe { scale_list(header.as_ptr() as usize, 0, &QUAD, scale, &mut guard.saved) }.unwrap();
         for (quad, before) in quads.iter().zip(&original) {
             assert_eq!(quad.0[..24], before.0[..24]);
@@ -427,8 +343,6 @@ mod tests {
         assert_eq!(quads, original);
     }
 
-    // A Raven dialog's 1px outline over a transparent fill at its native 12px
-    // radius, as GPUI split it on Windows.
     const CARD: [f32; 4] = [189.0, 277.0, 680.0, 340.0];
     const OUTLINE: [[f32; 4]; 4] = [
         [189.0, 277.0, 680.0, 3.161_316],

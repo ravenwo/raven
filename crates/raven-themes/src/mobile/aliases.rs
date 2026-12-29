@@ -1,30 +1,15 @@
-//! Names a theme sets that are not mobile slot names, mapped onto the mobile
-//! slots that play the same role.
-//!
-//! A slot takes, in order: its own name, a name in its tie group, then the
-//! first row below whose `to` lists it and whose `from` the theme sets. Desktop
-//! palette names are converted from kebab case to snake case before lookup.
-
 use self::Evidence::{RefTwin, Role, ValueTwin};
 
-/// Why a row maps `from` onto `to`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Evidence {
-    /// Every target's stock colors equal `from`'s own slot on all four bases.
     ValueTwin,
-    /// When `from` was last in React Native's token list, it named the same raw
-    /// color and opacity as each target on at least three of four bases.
     RefTwin,
-    /// Same place in the UI, with no data tying the two.
     Role,
 }
 
-/// One row of [`ALIASES`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Alias {
-    /// Snake case token or legacy name a theme sets.
     pub from: &'static str,
-    /// Mobile slot names it writes when the theme sets none of theirs.
     pub to: &'static [&'static str],
     pub evidence: Evidence,
 }
@@ -33,10 +18,7 @@ const fn row(from: &'static str, evidence: Evidence, to: &'static [&'static str]
     Alias { from, to, evidence }
 }
 
-/// In priority order: legacy and desktop-only names first, so a role match
-/// beats a slot that merely shares stock colors.
 pub static ALIASES: &[Alias] = &[
-    // Text.
     row("text_normal", RefTwin, &["text_default"]),
     row("text_primary", RefTwin, &["text_default"]),
     row(
@@ -67,7 +49,6 @@ pub static ALIASES: &[Alias] = &[
         &["interactive_text_active", "interactive_icon_active"],
     ),
     row("interactive_text_muted", Role, &["interactive_muted"]),
-    // Backgrounds.
     row(
         "chat_background_default",
         Role,
@@ -116,7 +97,6 @@ pub static ALIASES: &[Alias] = &[
         RefTwin,
         &["mobile_android_button_background_ripple"],
     ),
-    // Interactive states and messages.
     row(
         "background_modifier_hover",
         RefTwin,
@@ -150,12 +130,10 @@ pub static ALIASES: &[Alias] = &[
         RefTwin,
         &["message_mentioned_background_hover"],
     ),
-    // Borders.
     row("background_modifier_accent", Role, &["border_subtle"]),
     row("app_border_frame", Role, &["app_frame_border"]),
     row("border_faint", Role, &["border_muted"]),
     row("focus_primary", Role, &["border_focus"]),
-    // Chat input.
     row(
         "channeltextarea_background",
         RefTwin,
@@ -183,7 +161,6 @@ pub static ALIASES: &[Alias] = &[
             "mobile_chatinput_background_active",
         ],
     ),
-    // Cards and buttons.
     row("card_primary_bg", RefTwin, &["card_background_default"]),
     row(
         "redesign_button_secondary_background",
@@ -213,7 +190,6 @@ pub static ALIASES: &[Alias] = &[
         Role,
         &["control_primary_text_default"],
     ),
-    // Mobile surfaces that share a desktop token's stock colors.
     row(
         "background_base_low",
         ValueTwin,

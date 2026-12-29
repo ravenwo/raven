@@ -1,12 +1,3 @@
-//! Rules for what an element paints (`::text`, `::icon`, `::image`, `::box`),
-//! applied as GPUI paints it. Text, icons and images have no style of their
-//! own: their element hands GPUI a finished color or set of corners. Each of
-//! `Window`'s paint functions is hooked, and inside a matching element its
-//! argument is swapped for a changed copy; Discord's memory is not written.
-//!
-//! The window's ID stack is as valid while painting as during layout, so a
-//! selector is matched against the names on it.
-
 use std::cell::{Cell, LazyCell, RefCell};
 
 use raven_sigs::{layout, locate::paint::QuadShape};
@@ -26,7 +17,6 @@ use crate::{
     mana_theme::color_to_hsla,
 };
 
-/// The four hooks, in the order of `Paints::subject`.
 const GLYPH: usize = 0;
 const IMAGE: usize = 1;
 const SVG: usize = 2;
@@ -43,45 +33,30 @@ pub static HOOKS: [Hook; 4] = [
 type Floats = [f32; 4];
 
 thread_local! {
-   /// What a hooked call reads in place of Discord's own argument.
    static FLOATS: Cell<Floats> = const { Cell::new([0.0; 4]) };
    static QUAD_COPY: Cell<[u8; layout::PAINT_QUAD_CAP]> =
       const { Cell::new([0; layout::PAINT_QUAD_CAP]) };
-   /// The rules each hook matched for the names on the last ID stack it saw.
-   /// The glyphs of one run of text come one after another under the same
-   /// stack.
    static MEMO: RefCell<[Memo; 4]> = RefCell::new(Default::default());
 }
 
 #[derive(Default)]
 struct Memo {
-    /// The generation of the rules in effect the memo is of.
     sheet: u64,
-    /// Copied, since a name the stack held may be gone by the next call.
     names: Vec<Box<[u8]>>,
     rules: Vec<u32>,
 }
 
-/// # Safety
-/// `call` is Discord's, of the paint function `KIND`.
 unsafe fn painted<const KIND: usize>(mut call: Call) -> usize {
-    // SAFETY: `Window`'s paint function's own arguments, decoded by `paints`.
     guard("painting", || unsafe { repaint(KIND, &mut call.x) });
-    // SAFETY: the caller's call, its subject at most swapped for a copy.
     unsafe { HOOKS[KIND].pass(&call) }
 }
 
-/// Points the call's argument at a changed copy when rules match.
-///
-/// # Safety
-/// `x` are the arguments of the hooked paint function `kind`.
 unsafe fn repaint(kind: usize, x: &mut [usize; 8]) {
     let window = x[0];
     let wanted = |sheet: &Sheet| sheet.index.any_ending_in(ENDINGS[kind]);
     let (Some(sheet), Some(found)) = (sheet(wanted), FOUND.get()) else {
         return;
     };
-    // SAFETY: the window being painted.
     let Some(stack) = (unsafe { found.stack(window) }) else {
         return;
     };
@@ -98,7 +73,6 @@ unsafe fn repaint(kind: usize, x: &mut [usize; 8]) {
             return;
         }
         if kind == QUAD {
-            // SAFETY: `paint_quad`'s `&PaintQuad`, of the shape `paints` read.
             let host = unsafe { Quad::read(x[subject] as *const u8, &found.paints.shape) };
             let mut quad = host;
             for prop in props {
@@ -110,7 +84,6 @@ unsafe fn repaint(kind: usize, x: &mut [usize; 8]) {
             });
             return;
         }
-        // SAFETY: the color or corner radii the function reads, four floats.
         let mut floats = unsafe { (x[subject] as *const Floats).read_unaligned() };
         for prop in props {
             match prop {
@@ -126,8 +99,6 @@ unsafe fn repaint(kind: usize, x: &mut [usize; 8]) {
     });
 }
 
-/// Brings `memo` up to date with the rules of `sheet`, of `generation`,
-/// ending in hook `kind`'s target that match the names on `stack`.
 fn matched(memo: &mut Memo, sheet: &Sheet, generation: u64, kind: usize, stack: Stack<'_>) {
     let names = || stack.names(0).take(DEEPEST);
     if memo.sheet == generation && names().eq(memo.names.iter().map(|name| &**name)) {
@@ -157,8 +128,6 @@ fn matched(memo: &mut Memo, sheet: &Sheet, generation: u64, kind: usize, stack: 
         }));
 }
 
-/// The pixels a length of a painted part comes to: `px` follow Discord's
-/// zoom, `dpx` do not.
 fn px(len: Len) -> Option<f32> {
     match len {
         Len::Px(px) => Some(at_zoom(px)),
@@ -173,7 +142,6 @@ fn set(sides: &mut Floats, side: u8, value: Option<f32>) {
     }
 }
 
-/// A copy of a `PaintQuad`, its parts where `shape` has them.
 #[derive(Clone, Copy)]
 struct Quad {
     bytes: [u8; layout::PAINT_QUAD_CAP],
@@ -188,12 +156,8 @@ impl Quad {
         }
     }
 
-    /// # Safety
-    /// `at` points to a `PaintQuad` of `shape`.
     const unsafe fn read(at: *const u8, shape: &'static QuadShape) -> Self {
         let mut quad = Self::empty(shape);
-        // SAFETY: the caller's quad, `shape.bytes` long, which the locator
-        // checked fits the copy.
         unsafe { std::ptr::copy_nonoverlapping(at, quad.bytes.as_mut_ptr(), shape.bytes) };
         quad
     }
@@ -225,7 +189,6 @@ impl Quad {
     }
 }
 
-/// Sets a part of `quad` whether it has it or not.
 fn put(quad: &mut Quad, prop: &Prop) {
     let shape = quad.shape;
     match prop {
@@ -245,10 +208,6 @@ fn put(quad: &mut Quad, prop: &Prop) {
     }
 }
 
-/// One `::box` declaration on a `PaintQuad`, Discord's `host` as it came. An
-/// element paints its background and its border as separate quads, the
-/// border after its children, so a property changes only a quad that has
-/// that part. A tint takes Discord's color, whatever rules wrote before it.
 fn restyle(quad: &mut Quad, host: &Quad, prop: &Prop) {
     match prop {
         Prop::Background(_) if quad.filled() => {
@@ -278,7 +237,6 @@ mod tests {
     use super::*;
     use crate::elements::path::tests::stack;
 
-    /// What was matched for the names on one stack is not kept for others.
     #[test]
     fn matching_follows_the_names() {
         let elements = ThemeSpec::parse_css("#a::box { background: #ffffff; }").elements();
@@ -297,7 +255,6 @@ mod tests {
     }
 
     fn quad(background: Floats, widths: Floats) -> Quad {
-        // As `paints` reads it on 2498 and 2.0.100805.
         const SHAPE: QuadShape = QuadShape {
             background: 0x4,
             bounds: 0x4C,

@@ -28,7 +28,6 @@ test("parses the header and global blocks of Liquid Glass", () => {
   assert.equal(theme.root.get("--accent"), "#0a84ff");
   assert.equal(theme.light.get("--bg-primary"), "#e9f1ff");
   assert.equal(theme.light.get("--accent"), "#007aff");
-  // Element rules are not variables.
   assert.equal(theme.root.has("background"), false);
   assert.equal(theme.light.has("border-radius"), false);
 });
@@ -43,7 +42,6 @@ test("resolves Liquid Glass for dark and light mode", () => {
   assert.equal(formatColor(light.tokens.get("background-primary")), "#e9f1ff");
   assert.equal(formatColor(dark.tokens.get("brand-500")), "#0a84ff");
   assert.equal(formatColor(light.tokens.get("brand-500")), "#007aff");
-  // Surfaces are translucent glass; the lowest background stays opaque.
   const floating = dark.tokens.get("background-floating");
   assert.ok(floating[3] > 0.7 && floating[3] < 1, `floating alpha ${floating[3]}`);
   assert.equal(dark.tokens.get("background-base-lowest")[3], 1);
@@ -111,7 +109,6 @@ test("reads .theme-light blocks, media queries and explicit tokens", () => {
   assert.equal(theme.light.get("--bg-primary"), "#eeeeee");
   assert.equal(theme.dark.get("--text-normal"), "#dddddd");
   assert.equal(theme.root.has("--bg-primary"), true);
-  // The element rule and the component rule are not token blocks.
   assert.equal(theme.root.has("background"), false);
   const light = resolvePalette(theme, "light");
   assert.equal(formatColor(light.tokens.get("background-primary")), "#eeeeee");

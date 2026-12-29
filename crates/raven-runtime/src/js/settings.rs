@@ -1,5 +1,3 @@
-//! `raven.settings`, the settings a plugin defines and what the user chose.
-
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rquickjs::{
@@ -37,14 +35,10 @@ impl Engine {
                     .and_then(|list| list.iter().find(|definition| definition.key == key))
                     .is_some_and(|definition| matches!(definition.kind, Kind::Notice { .. }))
             });
-            // A notice carries no value, so a generic setter must not persist one
-            // or run its callback.
             if notice {
                 return false;
             }
             let change = ctx.userdata::<Registry<'_>>().and_then(|registry| {
-                // onChange sees the value as the setting's getter reads it, so a
-                // stale or reordered pick reaches the plugin the same way.
                 let change = registry
                     .defined
                     .borrow()
@@ -100,18 +94,15 @@ impl Engine {
     }
 }
 
-/// One setting a plugin defined with `raven.settings.define`.
 pub struct Definition<'js> {
     pub key: String,
     pub title: String,
     pub description: Option<String>,
     pub kind: Kind<'js>,
-    /// A text setting edited over several lines.
     pub multiline: bool,
     on_change: Option<Function<'js>>,
 }
 
-/// A setting's type with its default, or a button's handler.
 pub enum Kind<'js> {
     Switch(bool),
     Text(String),
@@ -132,7 +123,6 @@ pub enum Kind<'js> {
 }
 
 impl Kind<'_> {
-    /// The user's choice when it has this kind's type, else the default.
     pub fn current(&self, chosen: Option<&Chosen>) -> Control {
         match (self, chosen) {
             (Self::Switch(_), Some(Chosen::Switch(on))) => Control::Switch(*on),
@@ -199,7 +189,6 @@ pub fn settings_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Ob
     Ok(settings)
 }
 
-/// Hands every secret setting's current value to the logger to scrub.
 fn redact_secrets(registry: &Registry<'_>) {
     let chosen = registry.chosen.borrow();
     let secrets = registry
@@ -222,7 +211,6 @@ fn redact_secrets(registry: &Registry<'_>) {
     crate::console::redact(crate::console::Owner::Js, secrets);
 }
 
-/// The kind of setting `key` that `spec` describes.
 fn setting_kind<'js>(ctx: &Ctx<'js>, key: &str, spec: &Object<'js>) -> rquickjs::Result<Kind<'js>> {
     Ok(match spec.get::<_, String>("type")?.as_str() {
         "switch" => Kind::Switch(spec.get::<_, Option<bool>>("default")?.unwrap_or_default()),
@@ -281,7 +269,6 @@ fn setting_kind<'js>(ctx: &Ctx<'js>, key: &str, spec: &Object<'js>) -> rquickjs:
     })
 }
 
-/// A select or multiselect's options.
 fn choices(spec: &Object<'_>) -> rquickjs::Result<Vec<Choice>> {
     spec.get::<_, Vec<Object<'_>>>("options")?
         .into_iter()
@@ -296,12 +283,8 @@ fn choices(spec: &Object<'_>) -> rquickjs::Result<Vec<Choice>> {
         .collect()
 }
 
-/// Whether a save of the chosen values is waiting for the engine.
 static SAVE_QUEUED: AtomicBool = AtomicBool::new(false);
 
-/// A plugin setting select `key`'s option or switch `key` itself, as when what
-/// it applied differs from what the user picked. It saves and redraws the
-/// setting without running `onChange`.
 fn choose(ctx: &Ctx<'_>, plugin: &str, key: &str, value: Chosen) -> rquickjs::Result<()> {
     let registry = ctx
         .userdata::<Registry<'_>>()
@@ -332,9 +315,6 @@ fn choose(ctx: &Ctx<'_>, plugin: &str, key: &str, value: Chosen) -> rquickjs::Re
         .entry(plugin.to_owned())
         .or_default()
         .insert(key.to_owned(), value);
-    // Saving takes the engine, which this call holds until the plugin returns.
-    // One save at a time: it writes whatever is chosen when it gets the engine,
-    // so assignments made before then ride along.
     if SAVE_QUEUED.swap(true, Ordering::AcqRel) {
         return Ok(());
     }
@@ -358,8 +338,6 @@ fn choose(ctx: &Ctx<'_>, plugin: &str, key: &str, value: Chosen) -> rquickjs::Re
     Ok(())
 }
 
-/// Records `schema` as the plugin's settings and returns an object with one
-/// getter per non-button key that reads the user's current choice.
 fn define<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,

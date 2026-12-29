@@ -33,31 +33,18 @@ const DANGER: i64 = 4_294_475_386;
 const MUTED: i64 = 4_288_059_294;
 const DEFAULT_ICON: &str = "res://ic_mana_puzzle_piece_plus";
 
-/// Where a contribution goes, next to one of Phoenix's own nodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
-   /// The chat header, left of search.
    Header,
-   /// The message box, left of the emoji button.
    Composer,
-   /// Under a message's content.
    Content,
-   /// After a message's timestamp.
    Timestamp,
-   /// The message long-press menu, above Delete.
    Action,
-   /// The end of a profile's main tab.
    Profile,
-   /// A tab after a profile's own tabs. Plugins add these; the page that goes
-   /// with each is drawn at [`Target::TabPage`].
    Tab,
-   /// The pages of profile tabs, after the profile's own pages.
    TabPage,
-   /// After a user's name in the member list and the DM list.
    Member,
-   /// After the author's name in a message header.
    Author,
-   /// The expression sheet's search row, shown only on its GIFs tab.
    GifPicker,
 }
 
@@ -76,7 +63,6 @@ impl Target {
       Self::GifPicker,
    ];
 
-   /// The target whose contributions this one draws.
    pub const fn drawn_by(self) -> Self {
       match self {
          Self::TabPage => Self::Tab,
@@ -101,7 +87,6 @@ impl Target {
       }
    }
 
-   /// Where this target's nodes go for the anchor `id`.
    pub fn place(self, mirror: &Mirror, id: i32, aid: &str, seen: &Seen) -> Option<Placement> {
       match self {
          Self::Header | Self::Composer => {
@@ -142,7 +127,6 @@ impl Target {
             })
          },
          Self::Profile => {
-            // Phoenix nests the sections six levels under the pages row.
             let mut node = id;
             for _ in 0..6 {
                node = *mirror.kids(node).first()?;
@@ -186,7 +170,6 @@ impl Target {
       }
    }
 
-   /// Whether drawing this target needs a plugin's `render` or `visible`.
    pub const fn evaluates(self) -> bool {
       matches!(
          self,
@@ -199,8 +182,6 @@ impl Target {
       )
    }
 
-   /// The name in DM row `id` when it stretches across its row, as it does
-   /// without tags, which would leave decorations at the row's far end.
    pub fn stretched_name(mirror: &Mirror, id: i32, aid: &str) -> Option<i32> {
       aids::snowflake(aid, aids::DM_ROW_PREFIX)?;
       match member_name(mirror, id)? {
@@ -209,19 +190,11 @@ impl Target {
       }
    }
 
-   /// Whether this target's places are about a user, which its plugins get
-   /// as `userId`.
    pub const fn decorates(self) -> bool {
       matches!(self, Self::Member | Self::Author)
    }
 }
 
-/// The name in member or DM row `id`, the first leaf of its name column,
-/// and how deep it is there.
-///
-/// `row > [avatar, column > [names > [name, tags…], …]]`, where a DM with
-/// tags has its names one row further down, and one without has the name
-/// right in the row with the time.
 fn member_name(mirror: &Mirror, id: i32) -> Option<(i32, usize)> {
    let mut name = *mirror.kids(id).get(1)?;
    for depth in 0..4 {
@@ -233,7 +206,6 @@ fn member_name(mirror: &Mirror, id: i32) -> Option<(i32, usize)> {
    None
 }
 
-/// Right after `node`, among its siblings.
 fn after(mirror: &Mirror, node: i32, place: Place) -> Option<Placement> {
    let parent = mirror.parent(node)?;
    let siblings = mirror.kids(parent);
@@ -245,8 +217,6 @@ fn after(mirror: &Mirror, node: i32, place: Place) -> Option<Placement> {
    })
 }
 
-/// A tab's label: its text, under an inner view on 356207 (`tab > inner >
-/// text`) and right under the tab on 358200 (`tab > text`).
 pub fn tab_label(tab: &Node) -> Option<&Node> {
    let first = tab.kids.first()?;
    if first.kind == ViewKind::Text {
@@ -256,26 +226,13 @@ pub fn tab_label(tab: &Node) -> Option<&Node> {
    }
 }
 
-/// A profile pager's tab strip: Phoenix's tabs, where plugin tabs go, and the
-/// selection indicator.
 pub struct TabRow {
-   /// The row holding Phoenix's tabs, which plugin tabs join.
    pub row:       i32,
-   /// Phoenix's own tabs, in order.
    pub tabs:      Vec<i32>,
-   /// The bar that slides under the selected tab, the row's last kid, which
-   /// plugin tabs go before.
    pub indicator: i32,
-   /// The horizontal scroller the strip sits in.
    pub strip:     Option<i32>,
 }
 
-/// The tab strip of the profile whose pages are `pager`.
-///
-/// `column > [tabs > stack > column > [strip > row > [tab…, indicator],
-/// divider], frame > pager]` on 356207. 358200 moves the divider into the
-/// strip, `strip > view > [row, divider]`. Read from structure alone, since
-/// the tabs' own props may come in a later batch.
 pub fn tab_row(mirror: &Mirror, pager: i32) -> Option<TabRow> {
    let frame = mirror.parent(pager)?;
    let siblings = mirror.kids(mirror.parent(frame)?);
@@ -303,7 +260,6 @@ pub fn tab_row(mirror: &Mirror, pager: i32) -> Option<TabRow> {
    })
 }
 
-/// What the dispatches and batches showed about the screen.
 #[derive(Default)]
 pub struct Seen {
    pub long_pressed: Option<Place>,
@@ -312,31 +268,23 @@ pub struct Seen {
 
 pub struct Placement {
    pub parent: i32,
-   /// The sibling the nodes go before, or the end.
    pub before: Option<i32>,
    pub place:  Place,
 }
 
-/// Phoenix's own nodes, snapshotted when they appear, so plugin nodes look
-/// like their neighbours.
 #[derive(Default)]
 pub struct Templates {
    header:     Option<Node>,
    composer:   Option<Node>,
    timestamp:  Option<Node>,
    profile:    Option<Node>,
-   /// A profile tab that is not selected, and the page width.
    tab:        Option<Node>,
    page_width: Option<Value>,
-   /// The first text color on Phoenix's first page.
    page_text:  Option<i64>,
-   /// The selected tab's text color.
    tab_color:  Option<i64>,
-   /// The icons of the message menu's rows, by their accessibility id.
    icons:      std::collections::HashMap<String, String>,
 }
 
-/// A row of a menu sheet.
 pub(super) struct MenuRow {
    pub(super) label:  String,
    pub(super) icon:   Option<String>,
@@ -368,8 +316,6 @@ impl Templates {
       }
    }
 
-   /// A menu sheet like the message long-press one: `title` over optional
-   /// `body` and `rows`.
    pub(super) fn menu(
       &self,
       title: Option<&str>,
@@ -530,8 +476,6 @@ impl Templates {
       }
    }
 
-   /// The nodes `contributions` draw at `place`. `outcome` answers what
-   /// plugins already evaluated there, `None` while it is pending.
    pub fn draw(
       &self,
       target: Target,
@@ -551,7 +495,6 @@ impl Templates {
                   let Some(Outcome::Text(Some(rendered))) = outcome(contribution) else {
                      return None;
                   };
-                  // A tint alone draws no line.
                   if rendered.text.is_empty() {
                      return None;
                   }
@@ -701,7 +644,6 @@ impl Templates {
       self.group(rows)
    }
 
-   /// `rows` in one rounded group, styled like the message menu's rows.
    fn group(&self, rows: Vec<MenuRow>) -> Vec<Draft> {
       let layouts = templates();
       let count = rows.len();
@@ -733,9 +675,7 @@ impl Templates {
             Some(Value::Str(entry.label.clone())),
          );
          let inner = &mut draft.kids[0];
-         // The settings row ends in a chevron that menu rows lack.
          inner.kids.truncate(2);
-         // An icon without a scheme names a message menu row to borrow it from.
          let icon = match entry.icon.as_deref() {
             Some(icon) if !icon.contains("://") => {
                self.icons.get(icon).map_or(DEFAULT_ICON, String::as_str)
@@ -763,8 +703,6 @@ impl Templates {
       vec![group]
    }
 
-   /// Resolves a menu icon name: a URI with `://` passes through; an
-   /// accessibility id borrows the icon learned from the message action menu.
    pub(super) fn resolve_icon<'a>(&'a self, icon: Option<&'a str>) -> &'a str {
       match icon {
          Some(icon) if !icon.contains("://") => {
@@ -775,7 +713,6 @@ impl Templates {
       }
    }
 
-   /// The colors of Phoenix's first profile page.
    pub fn palette(&self) -> tabs::Palette {
       tabs::Palette {
          text:  self.page_text.unwrap_or(tabs::TEXT),
@@ -783,7 +720,6 @@ impl Templates {
       }
    }
 
-   /// A plugin tab's text color when selected, and when not.
    pub fn tab_colors(&self) -> (i64, i64) {
       let label = self.tab.as_ref().and_then(tab_label);
       let unselected = label
@@ -795,16 +731,12 @@ impl Templates {
             }
          })
          .unwrap_or(tabs::MUTED);
-      // 358200 lights the selected label in its `worklet`, every label keeping
-      // the unselected color in `color`: the profile theme's text, dimmed
-      // by alpha. Selected is that text at full opacity.
       if label.is_some_and(|text| get_prop(&text.props, prop!("worklet")).is_some()) {
          return (unselected | 0xFF00_0000, unselected);
       }
       (self.tab_color.unwrap_or(tabs::ACCENT), unselected)
    }
 
-   /// The timestamp's text style without its placement, or a fallback.
    fn accessory_props(&self) -> Props {
       const DROPPED: [Prop; 7] = [
          Prop::ACCESSIBILITY_ID,
@@ -855,7 +787,6 @@ fn first_text_color(node: &Node) -> Option<i64> {
    node.kids.iter().find_map(first_text_color)
 }
 
-/// A decoration's icons in a row, or with `text` and no icons, its text.
 fn decoration(rendered: &Rendered, text: bool) -> Option<Draft> {
    const SIZE: f64 = 16.0;
    let draft = |kind, props| {

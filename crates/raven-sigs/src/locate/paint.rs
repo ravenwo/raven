@@ -1,7 +1,3 @@
-//! Where GPUI paints: `Window`'s four functions that put a glyph, an image, an
-//! icon and a box into the scene. Each takes what a rule changes behind a
-//! pointer, so a hook can hand it a changed copy.
-
 use std::collections::HashMap;
 
 use crate::{
@@ -15,31 +11,18 @@ use crate::{
     only,
 };
 
-/// What [`paints`] finds. Each is `(window, ...)`, with the pointer a rule
-/// changes in the argument [`Paints::subject`] says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Paints {
-    /// `paint_glyph(window, font_id, glyph_id, &color, x, y, size)`.
     pub glyph: usize,
-    /// `paint_image(window, &bounds, _, &corner_radii, ..)`.
     pub image: usize,
-    /// `paint_svg(window, &bounds, .., &color)`.
     pub svg: usize,
-    /// `paint_quad(window, &PaintQuad)`.
     pub quad: usize,
-    /// Which integer argument, counted from zero, points to the color, the
-    /// corner radii, the color and the quad, in the order of the functions
-    /// above. System V passes the seventh on, `paint_svg`'s color among
-    /// them, on the stack.
     pub subject: [usize; 4],
     pub shape: QuadShape,
 }
 
-/// Where `gpui::PaintQuad`, laid out as the compiler chose, keeps what
-/// `paint_quad` reads through its pointer. Read off it by [`paints`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QuadShape {
-    /// `Background`, [`layout::BACKGROUND`] bytes.
     pub background: usize,
     pub bounds: usize,
     pub corner_radii: usize,
@@ -49,13 +32,11 @@ pub struct QuadShape {
 }
 
 impl QuadShape {
-    /// The background's solid color, after its tag and color space words.
     #[must_use]
     pub const fn solid(&self) -> usize {
         self.background + 8
     }
 
-    /// Whether the parts lie apart within the quad's bytes.
     fn fits(&self) -> bool {
         let mut parts = [
             (self.background, layout::BACKGROUND),
@@ -74,22 +55,8 @@ impl QuadShape {
     }
 }
 
-/// What `paint_image` says when its sprite does not fit, a string of
-/// Discord's own GPUI.
 const ATLAS: &[u8] = b"the atlas built no tile";
 
-/// Locates [`Paints`].
-///
-/// The scene takes each kind of primitive through a copy of one generic
-/// insert, so the copies call the same functions in the same order.
-/// `paint_image` is the function in `window.rs` that names [`ATLAS`] and
-/// calls one of them, and `paint_glyph` the other `window.rs` function that
-/// calls two and keeps its font and glyph; that tells the inserts from other
-/// generics `paint_image` calls.
-/// `paint_svg` is the other caller of the one it shares, and `paint_quad`
-/// the caller that reads a whole quad ([`quad_shape`]) through its one
-/// pointer argument. What a hook replaces is decoded in each: the color or
-/// corners where the function reads 16 bytes ([`subject`]), and the quad.
 pub fn paints(ix: &Index<'_>) -> Found<Paints> {
     const HEAD: usize = 24;
     let window = ix.source("src/window.rs");
@@ -186,9 +153,6 @@ pub fn paints(ix: &Index<'_>) -> Found<Paints> {
     })
 }
 
-/// The pointer a rule changes in a paint function: the one argument through
-/// which it, or a function it hands it to, reads exactly the 16 bytes of an
-/// `Hsla` or a set of corners. Bounds and a matrix lead to more ([`reads`]).
 fn subject(ix: &Index<'_>, steps: &[Step], what: &str) -> Found<usize> {
     let found = (1..8)
         .filter(|&index| reads(ix, steps, index) == (u16::MAX, false))
@@ -196,10 +160,6 @@ fn subject(ix: &Index<'_>, steps: &[Step], what: &str) -> Found<usize> {
     crate::one(what, &found)
 }
 
-/// What `steps` read through integer argument `index`: which of its first 16
-/// bytes, a bit each, and whether it leads to more than a color or corners:
-/// they read past those, or add its last two floats, the size of bounds, to
-/// others. Arguments past the registers are on the stack.
 fn reads(ix: &Index<'_>, steps: &[Step], index: usize) -> (u16, bool) {
     if let Some(arg) = ix.isa.arg(index) {
         return reads_through(ix, steps, arg, true);
@@ -229,8 +189,6 @@ fn reads(ix: &Index<'_>, steps: &[Step], index: usize) -> (u16, bool) {
         })
 }
 
-/// What `steps` read through `arg`, a register holding it, and, when
-/// `callees`, a function they hand it to.
 fn reads_through(ix: &Index<'_>, steps: &[Step], arg: Reg, callees: bool) -> (u16, bool) {
     let (mut within, mut past, mut held) = (0u16, false, Held::default());
     flow::follow(ix.isa, steps, arg, |step, holds| {
@@ -280,16 +238,7 @@ fn reads_through(ix: &Index<'_>, steps: &[Step], arg: Reg, callees: bool) -> (u1
     (within, past)
 }
 
-/// Reads [`QuadShape`] off `paint_quad`, which turns the quad into the
-/// scene's own. It snaps the bounds by their origin and their far corner,
-/// the origin plus the size; scales the corner radii, as one vector or a
-/// float at a time by something other than what fades; keeps a border width
-/// of zero at zero, so tests each against zero; reads the background's tag
-/// and color space as one word; and fades the background's solid color and
-/// the border color by the element's opacity, both alphas by one multiplier.
-/// Floats pass through the stack on x86. The parts must not overlap.
 fn quad_shape(ix: &Index<'_>, quad: &Func<'_>, arg: Reg) -> Found<QuadShape> {
-    /// An `Hsla`'s alpha, and the solid color's in a `Background`.
     const ALPHA: usize = 12;
     let mut held = Held::default();
     let (mut sums, mut addends, mut pairs, mut scaled, mut zeroed, mut products, mut words) =
@@ -389,10 +338,6 @@ fn quad_shape(ix: &Index<'_>, quad: &Func<'_>, arg: Reg) -> Found<QuadShape> {
     Ok(shape)
 }
 
-/// The bounds, the origin of the `sums` of two of its 8-byte fields, or,
-/// where Windows builds the origin lane by lane and adds the size to it, so
-/// that there are none, 8 bytes before an 8-byte field added to something
-/// where the quad is read 8 bytes at a time too.
 fn bounds(sums: Vec<usize>, addends: &[usize], pairs: &[usize]) -> Vec<usize> {
     if !sums.is_empty() {
         return sums;
@@ -406,9 +351,6 @@ fn bounds(sums: Vec<usize>, addends: &[usize], pairs: &[usize]) -> Vec<usize> {
     found
 }
 
-/// What a function's float registers and the stack slots it spills them to
-/// hold: a field of what a pointer leads to, as its offset and width, or zero,
-/// and where each 4-byte lane came from.
 struct Held {
     fields: [Option<(usize, usize)>; 32],
     zeros: u32,
@@ -418,15 +360,10 @@ struct Held {
     next: usize,
 }
 
-/// Where a float lane came from. Windows 2498 fades the border color's alpha
-/// in a lane beside three corner radii, so the multiplier is told by lane.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
-    /// The 4-byte field at this offset of what the pointer leads to.
     Field(usize),
-    /// What one instruction computed, numbered in order.
     Value(usize),
-    /// Other memory.
     Memory(Operand),
 }
 
@@ -446,7 +383,6 @@ impl Default for Held {
 }
 
 impl Held {
-    /// The fields `float` multiplies, each with what it multiplies it by.
     fn products(&self, float: &Float, through: &dyn Fn(Reg) -> bool) -> Vec<(Source, usize)> {
         let (a, b) = match *float {
             Float::Mul {
@@ -474,7 +410,6 @@ impl Held {
             .collect()
     }
 
-    /// Where each lane of `operand` came from.
     fn lanes(&self, operand: Operand, through: &dyn Fn(Reg) -> bool) -> [Source; 4] {
         match operand {
             Operand::Reg(reg) => self.lanes[usize::from(reg)],
@@ -486,7 +421,6 @@ impl Held {
         }
     }
 
-    /// Gives every lane of `reg` a new value.
     fn renew(&mut self, reg: Reg) {
         for lane in &mut self.lanes[usize::from(reg)] {
             *lane = Source::Value(self.next);
@@ -494,8 +428,6 @@ impl Held {
         }
     }
 
-    /// The offset of the `size`-byte field `operand` holds, `through` telling
-    /// which registers point to the quad.
     fn field(&self, operand: Operand, size: usize, through: &dyn Fn(Reg) -> bool) -> Option<usize> {
         match operand {
             Operand::Reg(reg) => self.fields[usize::from(reg)],
@@ -521,7 +453,6 @@ impl Held {
         self.zeros = self.zeros & !(1 << reg) | u32::from(zero) << reg;
     }
 
-    /// What `float` leaves in the registers and slots it writes.
     fn apply(&mut self, float: &Float, through: &dyn Fn(Reg) -> bool) {
         match *float {
             Float::Load(ref load) => {
@@ -744,7 +675,6 @@ fn svg_of_single<'ix>(
         .collect()
 }
 
-/// The copies of `inserts` that `func` calls, each once.
 fn inserted(func: &Func<'_>, inserts: &Funcs<'_>) -> Vec<usize> {
     let mut calls = func.calls();
     calls.retain(|&call| inserts.iter().any(|insert| insert.start == call));
@@ -753,10 +683,6 @@ fn inserted(func: &Func<'_>, inserts: &Funcs<'_>) -> Vec<usize> {
     calls
 }
 
-/// The functions that call what `insert` calls, in its order, when it calls
-/// enough to tell, after any calls of their own first: on Windows the copy
-/// for a large primitive copies it in before. Only callers of its least
-/// called callee are decoded.
 fn copies<'ix>(ix: &'ix Index<'ix>, insert: &Func<'ix>) -> Option<Funcs<'ix>> {
     const ENOUGH: usize = 8;
     let body = insert.calls();
@@ -777,13 +703,9 @@ fn copies<'ix>(ix: &'ix Index<'ix>, insert: &Func<'ix>) -> Option<Funcs<'ix>> {
     )
 }
 
-/// A float instruction, as far as reading what a paint function's pointers
-/// point to needs. `Op` has arm64's float loads but no float arithmetic, so
-/// each ISA decodes the rest itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Float {
     Load(FloatLoad),
-    /// `[base + offset] = reg`.
     Spill {
         reg: Reg,
         base: Reg,
@@ -794,37 +716,30 @@ pub(super) enum Float {
         src: Reg,
     },
     Zero(Reg),
-    /// `dst = a + b`, lane by lane.
     Add {
         dst: Reg,
         a: Operand,
         b: Operand,
     },
-    /// `dst = a * b`, of one float, or of every lane of `a` by one of `b`.
     Mul {
         dst: Reg,
         a: Operand,
         b: Operand,
         lanes: bool,
     },
-    /// `dst = a * b`, lane by lane.
     MulLanes {
         dst: Reg,
         a: Operand,
         b: Operand,
     },
-    /// `dst`'s lanes taken from these lanes of these registers.
     Shuffle {
         dst: Reg,
         picks: [(Reg, u8); 4],
     },
-    /// Flags from comparing `a` with `b`.
     Cmp(Operand, Operand),
-    /// Writes `reg` some other way.
     Write(Reg),
 }
 
-/// A float register, or `size` bytes of memory at `base` plus `offset`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Operand {
     Reg(Reg),
@@ -834,12 +749,10 @@ pub(super) enum Operand {
         size: usize,
     },
     Zero,
-    /// Memory at a fixed address.
     Global,
 }
 
 impl Float {
-    /// `(base, offset, size)` of the memory it reads.
     const fn read(&self) -> Option<(Reg, isize, usize)> {
         match *self {
             Self::Load(ref load) => Some((load.base, load.offset, load.regs.len() * load.size)),
@@ -855,7 +768,6 @@ impl Float {
     }
 }
 
-/// `step` as a [`Float`], if it is one.
 pub(super) fn float(ix: &Index<'_>, step: &Step) -> Option<Float> {
     let load = |regs, base, offset, size: u8| {
         Some(Float::Load(FloatLoad {
@@ -916,7 +828,6 @@ fn arm64_float(word: u32) -> Option<Float> {
     })
 }
 
-/// An SSE instruction on `xmm` registers.
 fn x86_float(ix: &Index<'_>, step: &Step) -> Option<Float> {
     use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
     let code = ix.image.read(step.at, usize::from(step.len))?;
@@ -1002,9 +913,6 @@ fn x86_float(ix: &Index<'_>, step: &Step) -> Option<Float> {
     })
 }
 
-/// For each lane of an SSE shuffle's result, whether it comes from the source
-/// rather than the destination, and which lane, `None` for `shufps`'s
-/// immediate.
 const fn shuffle(mnemonic: iced_x86::Mnemonic) -> Option<[(bool, Option<u8>); 4]> {
     use iced_x86::Mnemonic;
     let (dst, src) = (false, true);
@@ -1044,8 +952,6 @@ const fn shuffle(mnemonic: iced_x86::Mnemonic) -> Option<[(bool, Option<u8>); 4]
     })
 }
 
-/// An `ldr`, `ldur` or `ldp` into `s`, `d` or `q` registers: `size` bytes
-/// each into `regs` from `base` plus `offset`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct FloatLoad {
     pub(super) regs: Vec<Reg>,
@@ -1054,8 +960,6 @@ pub(super) struct FloatLoad {
     pub(super) size: usize,
 }
 
-/// Whether the instruction writes the SIMD and FP register its low five bits
-/// name: data processing other than a compare, or a load.
 const fn writes_float(word: u32) -> bool {
     let compare = word & 0xFF20_FC07 == 0x1E20_2000 || word & 0xFF20_0C00 == 0x1E20_0400;
     let processing = word & 0x0E00_0000 == 0x0E00_0000 && !compare;
@@ -1075,12 +979,10 @@ mod tests {
                 subject(ix, &ix.func(BASE).unwrap().steps(), "color")
             })
         };
-        // ldp d0, d1, [x1]; fadd.2s v1, v1, v0; ldr q2, [x2]; ret
         assert_eq!(
             subject(&[0x6D40_0420, 0x0E20_D421, 0x3DC0_0042, 0xD65F_03C0]),
             Ok(2)
         );
-        // ldr q0, [x1]; ldr q1, [x2]; ret
         assert!(subject(&[0x3DC0_0020, 0x3DC0_0041, 0xD65F_03C0]).is_err());
     }
 }

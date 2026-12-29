@@ -1,7 +1,3 @@
-//! HTTP through Foundation's URL loading system, so requests follow the
-//! system's certificates, proxy and VPN. `NSURLConnection`'s synchronous call
-//! needs no completion block, which keeps this free of the block ABI.
-
 use std::{
    ffi::{
       CStr,
@@ -38,29 +34,22 @@ unsafe extern "C" {
 #[link(name = "Foundation", kind = "framework")]
 unsafe extern "C" {}
 
-/// `objc_msgSend` cast to one method's signature, which arm64 requires since
-/// it passes no argument count.
 macro_rules! send {
    ($receiver:expr, $selector:literal $(, $arg:expr => $kind:ty)* ; $ret:ty) => {{
-      // SAFETY: the signature matches the selector's Foundation declaration.
       let send = unsafe {
          transmute::<unsafe extern "C" fn(), unsafe extern "C" fn(Id, Sel $(, $kind)*) -> $ret>(
             objc_msgSend,
          )
       };
-      // SAFETY: a NUL-terminated selector name.
       let selector = unsafe { sel_registerName(concat!($selector, "\0").as_ptr().cast()) };
-      // SAFETY: the receiver is a live object of a class that has the selector.
       unsafe { send($receiver, selector $(, $arg)*) }
    }};
 }
 
 fn class(name: &CStr) -> Id {
-   // SAFETY: a NUL-terminated class name.
    unsafe { objc_getClass(name.as_ptr()) }
 }
 
-/// An autoreleased `NSString` of `text`.
 fn string(text: &str) -> Id {
    let allocated = send!(class(c"NSString"), "alloc"; Id);
    let string = send!(
@@ -82,16 +71,12 @@ fn text(string: Id) -> String {
    if utf8.is_null() {
       return String::new();
    }
-   // SAFETY: `UTF8String` is NUL-terminated and lives as long as the pool.
    unsafe { CStr::from_ptr(utf8) }
       .to_string_lossy()
       .into_owned()
 }
 
-/// Points the fat client at the Phoenix engine before it reads its launch
-/// defaults, so it boots into Phoenix instead of switching engines mid-flight
 pub fn force_engine() {
-   // SAFETY: popped below on the same thread.
    let pool = unsafe { objc_autoreleasePoolPush() };
    let defaults = send!(
       send!(class(c"NSUserDefaults"), "alloc"; Id),
@@ -136,7 +121,6 @@ pub fn force_engine() {
       }
       send!(defaults, "release"; ());
    }
-   // SAFETY: the pool pushed above.
    unsafe { objc_autoreleasePoolPop(pool) };
 }
 
@@ -146,10 +130,8 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
          url: request.url.clone(),
       });
    }
-   // SAFETY: popped below on the same thread.
    let pool = unsafe { objc_autoreleasePoolPush() };
    let result = exchange(request);
-   // SAFETY: the pool pushed above.
    unsafe { objc_autoreleasePoolPop(pool) };
    result
 }
@@ -230,7 +212,6 @@ fn exchange(request: &Request) -> Result<Response, FetchError> {
    let body = if length == 0 || bytes.is_null() {
       Vec::new()
    } else {
-      // SAFETY: `NSData` holds `length` bytes at `bytes` while the pool lives.
       unsafe { slice::from_raw_parts(bytes, length) }.to_vec()
    };
    Ok(Response {
@@ -240,8 +221,6 @@ fn exchange(request: &Request) -> Result<Response, FetchError> {
    })
 }
 
-/// Foundation follows every redirect itself and joins repeated header names
-/// with commas, so `Set-Cookie` lines arrive as one value.
 fn headers(response: Id) -> Vec<(String, String)> {
    let fields = send!(response, "allHeaderFields"; Id);
    if fields.is_null() {

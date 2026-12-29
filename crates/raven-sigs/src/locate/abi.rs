@@ -1,31 +1,14 @@
-//! What a Discord function Raven calls does with the arguments Raven
-//! passes it, checked against how Raven calls it.
-//!
-//! A build that reorders, inserts or boxes an argument keeps the function's
-//! name and callers, so its locator still resolves it, and Raven's call then
-//! hands it a length where it now reads through a pointer, or never fills the
-//! return slot Raven reads back. Either crashes Discord in its own code with
-//! no Raven frame on the stack. [`Abi::check`] turns both into a locator
-//! error. It only claims what the callee's own instructions show, so an
-//! argument it forwards or uses in a way [`Op`] leaves out makes no claim.
-
 use crate::{
     Found,
     index::{Index, Op, Reg, Step, Value, flow},
 };
 
-/// How Raven passes one integer argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Arg {
-    /// A pointer or reference.
     Ptr,
-    /// A length, count, hash or flag, never a pointer.
     Scalar,
 }
 
-/// How Raven calls a Discord function: whether it passes a return slot,
-/// then each integer argument after it, as the function's Rust type in the
-/// runtime declares them.
 #[derive(Clone, Copy, Debug)]
 pub struct Abi {
     sret: bool,
@@ -33,20 +16,16 @@ pub struct Abi {
 }
 
 impl Abi {
-    /// A call that passes a return slot first.
     #[must_use]
     pub const fn sret(args: &'static [Arg]) -> Self {
         Self { sret: true, args }
     }
 
-    /// A call with no return slot.
     #[must_use]
     pub const fn plain(args: &'static [Arg]) -> Self {
         Self { sret: false, args }
     }
 
-    /// Whether `func`, Discord's `name`, still takes its arguments the way
-    /// `self` passes them.
     pub fn check(self, ix: &Index<'_>, name: &str, func: usize) -> Found<()> {
         let steps = ix.func(func)?.flat_steps();
         let shift = usize::from(self.sret && ix.isa.arg(0) == Some(ix.isa.sret()));
@@ -73,8 +52,6 @@ impl Abi {
     }
 }
 
-/// Whether `steps` use what `entry` held on entry at all: through it, store
-/// it, copy it, or still hold it at a call or a jump out, which passes it on.
 fn touched(ix: &Index<'_>, steps: &[Step], entry: Reg) -> bool {
     let mut used = false;
     flow::follow(ix.isa, steps, entry, |step, holds| {

@@ -1,9 +1,3 @@
-//! The Themes tab: the themes folder's files with a switch each, and the
-//! buttons that import, edit, delete and reveal them. One theme shows at a time, as
-//! `themes.json` keeps one, so turning one on turns the others off. A theme
-//! with `@param` tags gets a gear, whose dialog saves what is picked in
-//! `themes.json`.
-
 use std::{
     collections::BTreeMap,
     io::Read as _,
@@ -37,7 +31,6 @@ use crate::{
     mana_theme, theme_catalog,
 };
 
-/// What the last action did, shown above the themes until the next one.
 enum Notice {
     Done(String),
     Failed(String),
@@ -45,8 +38,6 @@ enum Notice {
 
 static NOTICE: Mutex<Option<Notice>> = Mutex::new(None);
 
-/// Shows `result` on the tab, and a failure as a toast too in case the page
-/// is gone, then redraws the page.
 fn report(result: Result<String, String>) {
     let notice = match result {
         Ok(done) => {
@@ -63,8 +54,6 @@ fn report(result: Result<String, String>) {
     crate::settings::refresh();
 }
 
-/// Turns `file` on, replacing the theme showing, or off, back to Discord's
-/// own colors. Applying writes `themes.json`, so it runs off the UI thread.
 pub(super) fn toggle(file: String, on: bool) {
     std::thread::spawn(move || {
         let result = if on {
@@ -84,8 +73,6 @@ fn delete(file: String) {
         if looks::active_file().as_deref() == Some(file.as_str()) {
             looks::clear_theme();
         }
-        // Held until the file is gone, so the theme's dialog closes here, or
-        // one opening meanwhile finds the file missing and never shows.
         let opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
         let shown = {
             let mut slot = SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -100,8 +87,6 @@ fn delete(file: String) {
             crate::modal::recycle_sliders(shown.tree);
         }
         let forgot = {
-            // After any save in flight and before the next, so a theme imported
-            // again under this name starts from its defaults.
             let _turn = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
             UNSAVED
                 .lock()
@@ -111,7 +96,6 @@ fn delete(file: String) {
                 Ok(())
             } else {
                 mana_theme::set_theme_settings(&file, Picked::new()).inspect_err(|_| {
-                    // Saved again later, like a pick whose save failed.
                     UNSAVED
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
@@ -136,7 +120,6 @@ fn delete(file: String) {
     });
 }
 
-/// Checks `bytes` imported as `name` and saves them into the themes folder.
 fn save(name: &str, bytes: &[u8]) -> Result<String, String> {
     let theme = import::prepare(name, bytes).map_err(|err| format!("Not imported: {err}"))?;
     let replaced = import::save(&looks::themes_dir(), &theme).map_err(|err| err.to_string())?;
@@ -152,7 +135,6 @@ pub(super) fn import_file() {
         let name = path
             .file_name()
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        // One byte past the cap is enough to refuse it without reading it all.
         let mut bytes = Vec::new();
         let read = std::fs::File::open(&path).and_then(|file| {
             file.take(MAX_THEME_BYTES as u64 + 1)
@@ -166,8 +148,6 @@ pub(super) fn import_file() {
     });
 }
 
-/// Asks for a link and imports the theme it serves, over HTTPS only and
-/// without Discord's session.
 pub(super) fn import_url() {
     crate::modal::open_prompt(crate::modal::Prompt {
         title: "Theme link (https://.../name.theme.css)".to_owned(),
@@ -202,7 +182,6 @@ const TRASH_SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0
                          d=\"M9 2 H15 V4 H20 V6 H4 V4 H9Z M5.5 7.5 H18.5 L17.4 20.2 A2 2 0 0 1 \
                          15.4 22 H8.6 A2 2 0 0 1 6.6 20.2Z\"/></svg>";
 
-/// Asks before deleting `file`: only importing it again brings it back.
 pub(super) fn confirm_delete(file: String) {
     use crate::modal::{ModalButton, ModalSection, PageModalSpec};
 
@@ -235,7 +214,6 @@ pub(super) fn confirm_delete(file: String) {
     let _ = page_id.set(id);
 }
 
-/// The theme watcher applies what the editor saves to the theme in effect.
 pub(super) fn edit(file: String) {
     if !raven_themes::valid_theme_file(&file) {
         return;
@@ -249,44 +227,25 @@ pub(super) fn open_folder() {
     std::thread::spawn(move || gpui_theme::open_dir(&dir));
 }
 
-/// The settings dialog on screen.
 struct Settings {
-    /// The modal page showing it.
     shown: u64,
-    /// What its tree is drawn as, apart from every other page's.
     tree: u64,
     file: String,
-    /// The theme's name.
     title: String,
     params: Vec<Param>,
     picked: Picked,
 }
 
 static SETTINGS: Mutex<Option<Settings>> = Mutex::new(None);
-/// Tree ids for settings dialogs, far above the ones wasm pages count up
-/// from 1, so their sliders and fields never meet.
 static NEXT_TREE: AtomicU64 = AtomicU64::new(1 << 62);
-/// Taken while a settings dialog opens and takes [`SETTINGS`], so two quick
-/// clicks can't leave one dialog on screen with the other's settings, and
-/// while a theme is deleted, so its dialog can't open past that.
 static OPENING: Mutex<()> = Mutex::new(());
-/// What was picked and not saved yet, by theme file. A pick leaves once
-/// `themes.json` holds it, so a failed save stays here to be tried again.
 static UNSAVED: Mutex<BTreeMap<String, Picked>> = Mutex::new(BTreeMap::new());
-/// Whether the save worker runs, which takes every pick made meanwhile.
 static SAVING: AtomicBool = AtomicBool::new(false);
-/// Counts the saves asked for, so the worker sees one asked while it wrote.
 static ASKED: AtomicU64 = AtomicU64::new(0);
-/// Taken while picks are saved or a deleted theme's are forgotten, so a save
-/// in flight can't bring back the settings of a theme just deleted.
 static WRITING: Mutex<()> = Mutex::new(());
-/// How long a save waits for more picks, so dragging a slider writes
-/// `themes.json` a few times a second rather than on every frame.
 const SAVE_AFTER: Duration = Duration::from_millis(150);
-/// Node keys per parameter, so a key tells which one it belongs to.
 const KEYS: u32 = 8;
 
-/// Opens the dialog of `file`'s `@param` settings, read from the file now.
 pub(super) fn open_settings(file: String) {
     std::thread::spawn(move || {
         if !crate::modal::hooked() {
@@ -303,12 +262,9 @@ pub(super) fn open_settings(file: String) {
         };
         let tree = NEXT_TREE.fetch_add(1, Ordering::Relaxed);
         let opening = OPENING.lock().unwrap_or_else(PoisonError::into_inner);
-        // Delete holds the lock until the file is gone: a file still here
-        // means delete comes later and closes this dialog.
         if !looks::themes_dir().join(&file).is_file() {
             return report(Err(format!("{file} was deleted")));
         }
-        // A pick not saved yet, or being saved, is newer than `themes.json`.
         let unsaved = UNSAVED
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -340,7 +296,6 @@ pub(super) fn open_settings(file: String) {
     });
 }
 
-/// Forgets the dialog drawn as `tree` once it closed.
 fn close(tree: u64) {
     let mut slot = SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
     if slot.as_ref().is_some_and(|settings| settings.tree == tree) {
@@ -348,7 +303,6 @@ fn close(tree: u64) {
     }
     drop(slot);
     crate::modal::recycle_sliders(tree);
-    // Closing tries again a save that failed, with no new pick needed.
     if !UNSAVED
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -358,7 +312,6 @@ fn close(tree: u64) {
     }
 }
 
-/// Closes the dialog drawn as `tree`, from its Done button.
 fn done(tree: u64) {
     let shown = SETTINGS
         .lock()
@@ -372,8 +325,6 @@ fn done(tree: u64) {
     close(tree);
 }
 
-/// Picks what `event` on the dialog drawn as `tree` says, then draws it
-/// again and saves it soon. `reset` puts every setting back to its default.
 fn change(tree: u64, event: Option<PageEvent>) {
     let reset = event.is_none();
     let mut slot = SETTINGS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -397,20 +348,16 @@ fn change(tree: u64, event: Option<PageEvent>) {
     let (shown, page) = (settings.shown, dialog(settings));
     drop(slot);
     if reset {
-        // The text boxes show what they were created with until refilled.
         crate::modal::refill_page_fields(&format!("raven-tree-{tree}-"));
     }
     crate::modal::replace_page(shown, page);
     save_soon();
 }
 
-/// What `event` picks for one of `settings`' parameters. False when it
-/// picks nothing new, as text that isn't a value yet.
 fn pick(settings: &mut Settings, event: PageEvent) -> bool {
     let (key, value) = match event {
         PageEvent::Typed(key, text) => (key, Value::String(text)),
         PageEvent::Toggled(key, on) => (key, Value::Bool(on)),
-        // A theme's numbers are sliders, so no pair reports here.
         PageEvent::Pressed(_) | PageEvent::Dragged { .. } | PageEvent::Dismissed => return false,
     };
     let Some(param) = (key / KEYS)
@@ -424,7 +371,6 @@ fn pick(settings: &mut Settings, event: PageEvent) -> bool {
             let Ok(number) = text.trim().parse::<f64>() else {
                 return false;
             };
-            // Only a slider snaps: a field keeps what was typed.
             let number = match (min, max) {
                 (Some(min), Some(max)) if slides(*min, *max) => snap(number, *min, *max),
                 _ => number,
@@ -432,7 +378,6 @@ fn pick(settings: &mut Settings, event: PageEvent) -> bool {
             serde_json::Number::from_f64(number).map(Value::Number)
         }
         (ParamKind::Color { .. }, Value::String(text)) => {
-            // Six digits only: "#123" on the way to "#123456" would apply #112233.
             let digits = text.trim();
             let digits = digits.strip_prefix('#').unwrap_or(digits);
             if digits.len() != 6 {
@@ -452,8 +397,6 @@ fn pick(settings: &mut Settings, event: PageEvent) -> bool {
     true
 }
 
-/// Saves what was picked once picks stop for [`SAVE_AFTER`]. One worker
-/// saves at a time and takes the picks made while it writes too.
 fn save_soon() {
     ASKED.fetch_add(1, Ordering::AcqRel);
     if SAVING.swap(true, Ordering::AcqRel) {
@@ -468,8 +411,6 @@ fn save_soon() {
                 continue;
             }
             SAVING.store(false, Ordering::Release);
-            // A save asked for between the check and the store saw this worker
-            // still running, so it goes on, unless a new worker took over.
             if ASKED.load(Ordering::Acquire) == asked || SAVING.swap(true, Ordering::AcqRel) {
                 break;
             }
@@ -477,8 +418,6 @@ fn save_soon() {
     });
 }
 
-/// Writes every pick [`UNSAVED`] holds. A pick leaves it once saved,
-/// unless a newer one for the same theme came meanwhile.
 fn save_unsaved() {
     let _turn = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
     let unsaved = UNSAVED
@@ -497,14 +436,10 @@ fn save_unsaved() {
     }
 }
 
-/// A slider's step over `min..max`: a hundredth of it.
 fn slider_step(min: f64, max: f64) -> f64 {
     (max - min) / 100.0
 }
 
-/// `number` on the slider over `min..max`, which sends an f32: snapped to
-/// its step, with the decimals the step has and two more, or as many as
-/// `min` and `max` are written with, so 0.125..100.125 keeps 1.125.
 fn snap(number: f64, min: f64, max: f64) -> f64 {
     let step = slider_step(min, max);
     let snapped = ((number - min) / step).round().mul_add(step, min);
@@ -514,7 +449,6 @@ fn snap(number: f64, min: f64, max: f64) -> f64 {
     format!("{snapped:.places$}").parse().unwrap_or(snapped)
 }
 
-/// The decimals `number` is written with: 3 for 0.125, 0 for 100.
 fn written_decimals(number: f64) -> usize {
     number
         .to_string()
@@ -522,8 +456,6 @@ fn written_decimals(number: f64) -> usize {
         .map_or(0, |(_, decimals)| decimals.len())
 }
 
-/// The decimals it takes to show `step`'s first digit: 1 for 0.25, 3 for
-/// 0.001, 0 for 5.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
@@ -537,21 +469,16 @@ fn decimals(step: f64) -> usize {
     }
 }
 
-/// Whether a slider, which takes f32, can still tell the steps of
-/// `min..max` apart: 1..1.00000001 collapses to one value, so it gets a
-/// field instead.
 fn slider_fits(min: f64, max: f64) -> bool {
     let (low, high) = (single(min), single(max));
     let step = single(slider_step(min, max));
     low.is_finite() && high.is_finite() && low < high && step > 0.0 && low + step > low
 }
 
-/// Whether a number over `min..max` gets a slider here rather than a field.
 fn slides(min: f64, max: f64) -> bool {
     slider_fits(min, max) && drawn(PageControl::Slider)
 }
 
-/// `number` for a field: 1e40 rather than its 41 digits.
 fn written(number: f64) -> String {
     let size = number.abs();
     if size >= 1.0e16 || (size > 0.0 && size < 1.0e-6) {
@@ -561,13 +488,11 @@ fn written(number: f64) -> String {
     }
 }
 
-/// `number` as a slider takes it.
 #[expect(clippy::cast_possible_truncation, reason = "the slider takes f32")]
 const fn single(number: f64) -> f32 {
     number as f32
 }
 
-/// The dialog of `settings`, a control per parameter showing what is picked.
 fn dialog(settings: &Settings) -> crate::modal::PageModalSpec {
     let mut root = node(
         0,
@@ -618,11 +543,9 @@ fn dialog(settings: &Settings) -> crate::modal::PageModalSpec {
     }
 }
 
-/// `param`'s label and control, its nodes keyed from `key`.
 fn setting(key: u32, param: &Param, value: &Value) -> PageNode {
     let control = match &param.kind {
         ParamKind::Switch { .. } => {
-            // A switch row carries its own label.
             return node(
                 key + 1,
                 PageKind::Toggle {
@@ -661,7 +584,6 @@ fn setting(key: u32, param: &Param, value: &Value) -> PageNode {
                     wrap: false,
                 },
             );
-            // The swatch shows the color where this build has Discord's badge.
             if drawn(PageControl::Badge) {
                 row.children.push(node(
                     key + 3,
@@ -683,8 +605,6 @@ fn setting(key: u32, param: &Param, value: &Value) -> PageNode {
                 })
                 .collect();
             let selected = value.as_str().map(str::to_owned);
-            // A few options read best side by side, as Discord lays them out,
-            // where this build has its segmented control.
             let kind = if options.len() <= 3 && drawn(PageControl::Segmented) {
                 PageKind::Segmented { entries, selected }
             } else {
@@ -714,8 +634,6 @@ fn setting(key: u32, param: &Param, value: &Value) -> PageNode {
     column
 }
 
-/// A text box holding `text`, or `text` alone where this build can't draw
-/// one, so the setting still shows its value instead of a bare label.
 fn field(key: u32, text: String, placeholder: String) -> PageNode {
     if crate::modal::has_entities() {
         node(
@@ -740,8 +658,6 @@ fn field(key: u32, text: String, placeholder: String) -> PageNode {
     }
 }
 
-/// Whether this Discord build draws `control`, which a setting otherwise
-/// swaps for a field or a select, as a plugin's page would.
 fn drawn(control: PageControl) -> bool {
     crate::Desktop.page_control(control).is_ok()
 }
@@ -754,8 +670,6 @@ const fn node(key: u32, kind: PageKind) -> PageNode {
     }
 }
 
-/// The import buttons and the last action's result, then a card per theme,
-/// then the themes the catalog offers.
 pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
     let supported = mana_theme::is_supported();
     let root = b.push_div(root, toolbar(b, supported));
@@ -776,8 +690,6 @@ pub(super) fn render_tab(b: &Builder, root: RawDiv) -> RawDiv {
     b.push_div(root, catalog_section(b))
 }
 
-/// The themes published in Raven's themes repository, with an Install
-/// button on each.
 fn catalog_section(b: &Builder) -> RawDiv {
     let catalog = theme_catalog::catalog();
     if matches!(catalog, theme_catalog::Catalog::Unfetched) {
@@ -827,8 +739,6 @@ fn catalog_section(b: &Builder) -> RawDiv {
     }
 }
 
-/// A catalog theme's card: its name, description, author, version and file,
-/// with an Install button.
 fn catalog_card(b: &Builder, theme: &theme_catalog::CatalogTheme, installed: bool) -> RawDiv {
     let mut desc = theme.description.trim().to_owned();
     for part in [
@@ -861,8 +771,6 @@ fn catalog_card(b: &Builder, theme: &theme_catalog::CatalogTheme, installed: boo
     frame(b, text, controls)
 }
 
-/// Installs catalog theme `file`: downloads it off the UI thread, checks it,
-/// and saves it in the themes folder.
 pub(super) fn install_from_catalog(file: String) {
     std::thread::spawn(move || {
         let themes = match theme_catalog::catalog() {
@@ -876,8 +784,6 @@ pub(super) fn install_from_catalog(file: String) {
     });
 }
 
-/// What the switches do, the import and folder buttons, and the last
-/// action's result.
 fn toolbar(b: &Builder, supported: bool) -> RawDiv {
     let mut bar = b.card(10.0, 12.0, 10.0, 0.22);
     let mut row = b.h_row(10.0, true);
@@ -943,8 +849,6 @@ fn toolbar(b: &Builder, supported: bool) -> RawDiv {
     bar
 }
 
-/// A theme's name, description, author and file, with its delete button and
-/// switch.
 fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) -> RawDiv {
     let mut desc = theme.description.unwrap_or_default();
     for part in theme
@@ -1020,13 +924,10 @@ mod tests {
         assert_eq!(decimals(0.001), 3);
         assert_eq!(decimals(5.0), 0);
         assert_eq!(decimals(0.0), 0);
-        // What a slider over 0..1 sends for 0.3.
         assert!((snap(f64::from(0.3_f32), 0.0, 1.0) - 0.3).abs() < f64::EPSILON);
         assert!((snap(12.0, 0.0, 100.0) - 12.0).abs() < f64::EPSILON);
-        // A tiny range keeps its values rather than rounding them to zero.
         let tiny = snap(0.000_000_05, 0.0, 0.000_000_1);
         assert!((tiny - 0.000_000_05).abs() < 1.0e-18);
-        // A range that starts off the step keeps the decimals it starts with.
         assert!((snap(1.125, 0.125, 100.125) - 1.125).abs() < f64::EPSILON);
         assert_eq!(written_decimals(0.125), 3);
         assert_eq!(written_decimals(100.0), 0);
@@ -1036,7 +937,6 @@ mod tests {
     fn sliders_need_ranges_f32_can_tell_apart() {
         assert!(slider_fits(0.0, 1.0));
         assert!(slider_fits(0.0, 0.000_000_01));
-        // Both ends round to the same f32.
         assert!(!slider_fits(1.0, 1.000_000_01));
         assert!(!slider_fits(0.0, f64::MAX));
     }

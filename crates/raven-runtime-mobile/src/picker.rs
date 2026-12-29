@@ -1,6 +1,3 @@
-//! The document picker, toasts, the clipboard and links through Phoenix's own
-//! host modules. The chosen file goes to [`crate::settings::picked`].
-
 use std::time::Duration;
 
 use raven_wire::Value;
@@ -12,14 +9,11 @@ use crate::host::{
    Method,
 };
 
-/// The user takes their time in the picker.
 const PICK_TIMEOUT: Duration = Duration::from_mins(10);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The file the user chose, by name, or `None` when they backed out.
 pub type Picked = Result<Option<(String, Vec<u8>)>, String>;
 
-/// Shows `text` briefly at the bottom of the screen.
 #[cfg(target_os = "android")]
 pub fn toast(text: &str) -> Result<(), String> {
    host::send(
@@ -30,8 +24,6 @@ pub fn toast(text: &str) -> Result<(), String> {
    .map_err(|err| err.to_string())
 }
 
-/// Shows `text` briefly in a banner at the top of the screen, since iOS
-/// Phoenix takes `SystemOverlay.toast` and shows nothing.
 #[cfg(target_os = "ios")]
 #[expect(
    clippy::unnecessary_wraps,
@@ -49,27 +41,20 @@ pub fn toast(text: &str) -> Result<(), String> {
    Ok(())
 }
 
-/// About Android's `Toast.LENGTH_SHORT`, 2 s.
 #[cfg(target_os = "ios")]
 const TOAST_MS: u64 = 2500;
 
-/// Copies `text` to the Android clipboard.
 pub fn copy(text: &str) -> Result<(), String> {
    host::send(Method::ClipboardSetString, &[], text.as_bytes().to_vec())
       .map_err(|err| err.to_string())
 }
 
-/// Opens the document picker and hands the answer to `then` on its own
-/// thread.
 pub fn pick(then: fn(Picked)) {
    std::thread::spawn(move || then(pick_file()));
 }
 
-/// Waits for the user to pick a file and reads it.
 pub fn pick_file() -> Picked {
    let failed = |err: host::CallError| err.to_string();
-   // Without `extensions` the picker takes any type, since pickers often file
-   // `.js` under an unexpected MIME type.
    let picked = host::ask(
       Method::MediaPickerPick,
       &[
@@ -93,7 +78,6 @@ pub fn pick_file() -> Picked {
       .and_then(Value::as_str)
       .ok_or("the picked file has no handle")?
       .to_owned();
-   // Empty when the provider names no file, so each caller picks its own.
    let name = host::field(file, Field::Name)
       .and_then(Value::as_str)
       .unwrap_or_default()
@@ -117,7 +101,6 @@ pub fn pick_file() -> Picked {
    Ok(Some((name, read.body)))
 }
 
-/// Opens `url` in the browser over Phoenix's activity.
 pub fn open(url: &str) -> Result<(), String> {
    host::send(
       Method::LinkingOpenUrl,

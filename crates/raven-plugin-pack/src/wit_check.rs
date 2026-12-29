@@ -1,7 +1,3 @@
-//! `plugin-pack wit-check <released wit> <wit>` fails when `<wit>` changes or
-//! drops anything `<released wit>` has. A plugin links only when every
-//! function it imports keeps its exact type, so the interface may only grow.
-
 use std::{mem::discriminant, path::Path};
 
 use misstep::{bail, report};
@@ -22,7 +18,6 @@ pub fn run(released: &Path, current: &Path) -> misstep::Result<()> {
         new: &new,
     };
     let mut broken = Vec::new();
-    // Components import qualified names like `raven:plugin/host@0.1.0`.
     let (old_name, new_name) = (
         &old.packages[old_package].name,
         &new.packages[new_package].name,
@@ -47,8 +42,6 @@ pub fn run(released: &Path, current: &Path) -> misstep::Result<()> {
             }
         }
     }
-    // A component must provide every function of an interface it exports, so
-    // those interfaces may not grow either.
     let exported = new.packages[new_package]
         .worlds
         .values()
@@ -100,8 +93,6 @@ pub fn run(released: &Path, current: &Path) -> misstep::Result<()> {
     )
 }
 
-/// The released and current interfaces, compared structurally since their
-/// type ids index different arenas.
 struct Pair<'a> {
     old: &'a Resolve,
     new: &'a Resolve,

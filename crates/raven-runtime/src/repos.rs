@@ -1,17 +1,3 @@
-//! Plugin repositories the user adds beside the official catalog.
-//!
-//! A repository is an https URL to a JSON array of plugins, shaped like the
-//! site's `plugins/index.json` or the `external.json` a GitHub release carries
-//! (`web/tools/bundle-plugins.ts`). Each entry has a `name` and may have a
-//! `description`, `warning`, `platform`, `format`, a `url` (absolute, or
-//! relative to the index, else `<name>.js` or `<name>.wasm` beside it) and a
-//! `sha256` the download must match. `owner/repo` stands for that GitHub
-//! repo's latest release `external.json`.
-//!
-//! `repos.json` in Raven's home lists the repositories, and
-//! `plugin-sources.json` the repository each installed plugin came from, so
-//! its updates come from there and never from the official site.
-
 use std::{
     collections::BTreeMap,
     io::{self, ErrorKind},
@@ -27,7 +13,6 @@ use crate::{
     update::{Format, Listed},
 };
 
-/// Indexes list a few dozen plugins, so anything far larger is a wrong URL.
 const INDEX_LIMIT: usize = 1 << 20;
 const LIST_FILE: &str = "repos.json";
 const SOURCES_FILE: &str = "plugin-sources.json";
@@ -38,8 +23,6 @@ pub enum RepoError {
     Address(String),
     #[error("{0} is already added")]
     Duplicate(String),
-    /// The index did not download or parse, which the message says with its
-    /// URL.
     #[error("{0}")]
     Fetch(String),
     #[error("{0} lists no plugins Raven can install")]
@@ -54,15 +37,12 @@ pub enum RepoError {
     },
 }
 
-/// Where a repository serves a plugin, and the SHA-256 it must have.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Download {
     pub url: String,
-    /// Lowercase hex.
     pub sha256: Option<String>,
 }
 
-/// What the last fetch of a repository's index found.
 #[derive(Clone)]
 pub enum Fetch {
     Unfetched,
@@ -73,20 +53,17 @@ pub enum Fetch {
 
 #[derive(Clone)]
 pub struct Repo {
-    /// The index's URL, as `repos.json` keeps it.
     pub url: String,
     pub state: Fetch,
 }
 
 impl Repo {
-    /// `owner/repo` for a GitHub release index, else the URL.
     #[must_use]
     pub fn label(&self) -> String {
         label(&self.url)
     }
 }
 
-/// One plugin as an index lists it.
 #[derive(serde::Deserialize)]
 struct Entry {
     name: String,
@@ -105,8 +82,6 @@ struct Entry {
 }
 
 impl Entry {
-    /// The entry as the catalog lists it, its download resolved against
-    /// `index`.
     fn resolve(self, index: &str) -> Result<Listed, String> {
         if !plugin_name(&self.name) {
             return Err(format!("{:?} is not a plugin name", self.name));
@@ -148,7 +123,6 @@ impl Entry {
     }
 }
 
-/// Whether `name` is safe as a file stem under `plugins/`.
 pub(crate) fn plugin_name(name: &str) -> bool {
     (1..=64).contains(&name.len())
         && name
@@ -164,7 +138,6 @@ fn names_wasm(url: &str) -> bool {
         .ends_with(".wasm")
 }
 
-/// A GitHub owner or repository name.
 fn github_name(part: &str) -> bool {
     !part.is_empty()
         && part != "."
@@ -174,14 +147,10 @@ fn github_name(part: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-/// The latest release's `external.json`, which `bundle-plugins.ts` reads for
-/// `{ "repo": "owner/repo" }` too.
 fn release_index(owner: &str, repo: &str) -> String {
     format!("https://github.com/{owner}/{repo}/releases/latest/download/external.json")
 }
 
-/// The index URL `input` names: an https URL, `owner/repo`, or a GitHub repo
-/// page, both of which stand for its latest release's `external.json`.
 pub fn index_url(input: &str) -> Result<String, RepoError> {
     let input = input.trim();
     let bad = || RepoError::Address(input.to_owned());
@@ -215,7 +184,6 @@ pub fn index_url(input: &str) -> Result<String, RepoError> {
     }
 }
 
-/// `owner/repo` for a GitHub release index, else `url`.
 #[must_use]
 pub fn label(url: &str) -> String {
     url.strip_prefix("https://github.com/")
@@ -225,8 +193,6 @@ pub fn label(url: &str) -> String {
         .to_owned()
 }
 
-/// The plugins index `index` lists. An entry that names no safe plugin or
-/// download is left out, and the rest still load.
 pub fn parse_index(index: &str, body: &[u8]) -> Result<Vec<Listed>, String> {
     if body.len() > INDEX_LIMIT {
         return Err(format!("the index is over {} KiB", INDEX_LIMIT >> 10));
@@ -262,8 +228,6 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> RepoError + '_ {
     }
 }
 
-/// A JSON file in Raven's home, or `T`'s default when it is missing or
-/// does not parse.
 fn read_json<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
     match std::fs::read(path) {
         Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|err| {
@@ -284,7 +248,6 @@ fn write_json(path: &Path, value: &impl serde::Serialize) -> Result<(), RepoErro
     atomic_file::write_if_changed(path, &bytes).map_err(io_error(path))
 }
 
-/// The repositories `path` lists, without any that are not https.
 fn read_list(path: &Path) -> Vec<String> {
     let mut urls = read_json::<Vec<String>>(path);
     urls.retain(|url| url.starts_with("https://"));
@@ -292,7 +255,6 @@ fn read_list(path: &Path) -> Vec<String> {
     urls
 }
 
-/// The user's repositories, read from `repos.json` once the runtime started.
 static REPOS: Mutex<Option<Vec<Repo>>> = Mutex::new(None);
 
 fn with_repos<T>(f: impl FnOnce(&mut Vec<Repo>) -> T) -> T {
@@ -316,15 +278,11 @@ fn with_repos<T>(f: impl FnOnce(&mut Vec<Repo>) -> T) -> T {
     }
 }
 
-/// The user's repositories and what each last fetch found.
 #[must_use]
 pub fn list() -> Vec<Repo> {
     with_repos(|repos| repos.clone())
 }
 
-/// Adds the repository `input` names once its index loads and lists a
-/// plugin, so a wrong address is never saved. It downloads the index, so
-/// call it off Discord's UI thread. Returns its index URL.
 pub fn add(input: &str) -> Result<String, RepoError> {
     let url = index_url(input)?;
     let path = home_file(LIST_FILE).ok_or(RepoError::NotStarted)?;
@@ -337,8 +295,6 @@ pub fn add(input: &str) -> Result<String, RepoError> {
         return Err(RepoError::Empty(label(&url)));
     }
     with_repos(|repos| {
-        // Another add of the same address may have finished while this one
-        // downloaded.
         if added(repos) {
             return Err(RepoError::Duplicate(label(&url)));
         }
@@ -359,7 +315,6 @@ pub fn add(input: &str) -> Result<String, RepoError> {
     Ok(url)
 }
 
-/// Removes repository `url`. Plugins installed from it stay, without updates.
 pub fn remove(url: &str) -> Result<(), RepoError> {
     let path = home_file(LIST_FILE).ok_or(RepoError::NotStarted)?;
     with_repos(|repos| {
@@ -377,7 +332,6 @@ pub fn remove(url: &str) -> Result<(), RepoError> {
     Ok(())
 }
 
-/// Fetches repository `url`'s index in the background.
 fn fetch(url: &str) {
     let set = |url: &str, state: Fetch| {
         with_repos(|repos| {
@@ -401,8 +355,6 @@ fn fetch(url: &str) {
     });
 }
 
-/// Fetches every repository not fetched yet, or with `again` every one not
-/// on its way.
 pub fn fetch_all(again: bool) {
     let due = with_repos(|repos| {
         repos
@@ -420,7 +372,6 @@ pub fn fetch_all(again: bool) {
     }
 }
 
-/// Plugin `name` as repository `repo` last listed it.
 #[must_use]
 pub fn find(repo: &str, name: &str) -> Option<Listed> {
     with_repos(|repos| {
@@ -434,10 +385,8 @@ pub fn find(repo: &str, name: &str) -> Option<Listed> {
     })
 }
 
-/// Each plugin installed from a repository, with that repository's index.
 pub type Sources = BTreeMap<String, String>;
 
-/// Read from `plugin-sources.json` once the runtime started.
 static SOURCES: Mutex<Option<Sources>> = Mutex::new(None);
 
 fn sources_lock() -> Option<(MutexGuard<'static, Option<Sources>>, PathBuf)> {
@@ -449,7 +398,6 @@ fn sources_lock() -> Option<(MutexGuard<'static, Option<Sources>>, PathBuf)> {
     Some((guard, path))
 }
 
-/// The repository each plugin installed from one came from.
 #[must_use]
 pub fn sources() -> Sources {
     sources_lock()
@@ -457,7 +405,6 @@ pub fn sources() -> Sources {
         .unwrap_or_default()
 }
 
-/// Records that plugin `name` came from `repo`, or from no repository.
 pub(crate) fn record(name: &str, repo: Option<&str>) {
     let Some((mut guard, path)) = sources_lock() else {
         return;
@@ -479,7 +426,6 @@ pub fn sha256(bytes: &[u8]) -> String {
     crate::hex(&sha2::Sha256::digest(bytes))
 }
 
-/// Downloads `download` and checks it against its SHA-256, when known.
 pub fn fetch_verified(download: &Download) -> Result<Vec<u8>, crate::Error> {
     let bytes = crate::fetch::get(&download.url)?;
     if let Some(expected) = &download.sha256 {
@@ -495,8 +441,6 @@ pub fn fetch_verified(download: &Download) -> Result<Vec<u8>, crate::Error> {
     Ok(bytes)
 }
 
-/// Installs plugin `name` from repository `repo` through the same checks as
-/// any other install, and remembers the repository for its updates.
 pub fn install(
     repo: &str,
     name: &str,
@@ -506,19 +450,13 @@ pub fn install(
     crate::add(name.to_owned(), bytes, &download.url, Some(repo))
 }
 
-/// A newer copy of a plugin installed from a repository.
 pub(crate) struct Newer {
     pub name: String,
-    /// With the SHA-256 of what this check downloaded, so the update installs
-    /// those bytes or nothing.
     pub download: Download,
     pub crc: u32,
     pub wasm: bool,
 }
 
-/// What the repositories in `installed` (plugin, repository) list newer than
-/// the running copies. A repository the user removed, or that does not
-/// answer, offers nothing.
 pub(crate) fn updates(installed: &[(String, String)]) -> Vec<Newer> {
     let added = with_repos(|repos| {
         repos

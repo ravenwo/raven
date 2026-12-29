@@ -1,5 +1,3 @@
-//! `phoenix.bridge`, raw calls into Phoenix's host modules.
-
 use std::str::FromStr;
 
 use rquickjs::{
@@ -13,7 +11,6 @@ use rquickjs::{
 
 use crate::js::wire::js_to_wire;
 
-/// `phoenix.bridge`, raw access to Phoenix's host modules (`GuestHost.invoke`).
 pub fn bridge_object<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
    let obj = Object::new(ctx.clone())?;
    obj.set(

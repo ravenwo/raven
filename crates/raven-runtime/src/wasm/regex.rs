@@ -1,5 +1,3 @@
-//! The `regex` interface: JavaScript regular expressions through regress.
-
 use regress::{Flags, Match, Regex};
 use wasmtime::component::Resource;
 
@@ -8,8 +6,6 @@ use crate::wasm::{
     bindings::raven::plugin::regex::{Found, Host, HostPattern, PatternFlags, Span},
 };
 
-/// The longest result a replacement may build, since `$'` and `` $` `` can
-/// grow it quadratically in host code no epoch deadline stops.
 const REPLACED_MAX: usize = 16 << 20;
 
 pub struct Pattern {
@@ -105,8 +101,6 @@ impl HostPattern for Guest {
     }
 }
 
-/// `replacement` with its `$` forms filled from `found`, per ECMA-262
-/// `GetSubstitution`, or `None` once it passes `max` bytes.
 fn substitute(text: &str, found: &Match, replacement: &str, max: usize) -> Option<String> {
     let groups = found.captures.len();
     let group = |index: usize| found.group(index).map_or("", |range| &text[range]);

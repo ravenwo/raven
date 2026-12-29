@@ -1,5 +1,3 @@
-//! `appearance`: themes and fonts, through the platform.
-
 use std::time::Duration;
 
 use wasmtime::component::{Accessor, HasSelf, Resource};
@@ -14,7 +12,6 @@ use crate::{
     },
 };
 
-/// Colors or fonts a plugin set, taken back when it drops them.
 pub struct Look(u64);
 
 impl Drop for Look {

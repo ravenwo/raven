@@ -13,9 +13,6 @@ mod channel;
 
 use channel::{CHANNELS as CHANNEL_ROOTS, STANDALONE as STANDALONE_ROOT};
 
-/// Any Phoenix build version works: Raven finds what it needs by pattern
-/// scanning, so a new Discord build needs no allowlist entry. Only a dotted
-/// numeric version of 2 to 4 parts, not all zero, is a Phoenix build.
 fn valid_build_version(value: &str) -> bool {
     let parts = value.split('.').collect::<Vec<_>>();
     (2..=4).contains(&parts.len())
@@ -187,9 +184,6 @@ fn uninstall_from_installer() -> Result<String, String> {
     Ok("Raven was uninstalled. Phoenix and its plugin data were preserved.".to_owned())
 }
 
-// The binary target decides the role, not the file name. Browsers save a
-// second download as "RavenInstaller (1).exe"; a renamed copy must still open
-// the installer window.
 #[cfg(feature = "installer")]
 fn is_installer_binary(bin_name: &str) -> bool {
     bin_name == "RavenInstaller"
@@ -499,8 +493,6 @@ fn run() -> Result<(), String> {
         set_phoenix_launcher_environment(&install.executable)?;
         let home = raven_home(&install.executable)?;
         if env::var_os("RAVEN_HOME").is_none() {
-            // The runtime, launcher commands, and staged module bundle share
-            // Phoenix's Raven data folder.
             unsafe { env::set_var("RAVEN_HOME", &home) };
         }
         let dll = env::current_exe()
@@ -546,8 +538,6 @@ fn start_plain(executable: &Path, arguments: &[OsString]) -> Result<(), String> 
     })
 }
 
-/// Discord's root `Discord.exe`, which hands off to a `phoenix-<version>`
-/// build, or the executable itself for the standalone Discord Phoenix app.
 fn phoenix_launcher_path(executable: &Path) -> Result<PathBuf, String> {
     let root = executable
         .parent()
@@ -584,12 +574,10 @@ unsafe extern "system" {
 #[cfg(feature = "bootstrap")]
 fn wait_for_pid_exit(pid: u32) {
     const SYNCHRONIZE: u32 = 0x0010_0000;
-    // SAFETY: valid process ID from `--wait-pid`, handle closed before return.
     let handle = unsafe { OpenProcess(SYNCHRONIZE, 0, pid) };
     if handle.is_null() {
         return;
     }
-    // SAFETY: `handle` is a valid SYNCHRONIZE process handle.
     unsafe {
         WaitForSingleObject(handle, 10_000);
         CloseHandle(handle);
@@ -664,7 +652,6 @@ fn run_bootstrap(args: &[String]) -> Result<(), String> {
 
     let home = raven_home(&install.executable)?;
     if env::var_os("RAVEN_HOME").is_none() {
-        // The injected runtime reads the same plugin settings and storage.
         unsafe { env::set_var("RAVEN_HOME", &home) };
     }
 
@@ -897,7 +884,6 @@ fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     raw.strip_prefix(r"\\?\").map(PathBuf::from).unwrap_or(path)
 }
 
-/// One `key=value` line of Raven's install record, `%LOCALAPPDATA%\Raven\install.conf`.
 fn install_record(root: &Path, key: &str) -> Option<String> {
     let prefix = format!("{key}=");
     fs::read_to_string(root.join("install.conf"))
@@ -960,8 +946,6 @@ fn configure_phoenix_distribution(root: &Path, executable: &Path) -> Result<(), 
     fs::create_dir_all(&backup_dir)
         .map_err(|error| format!("could not create Raven's launcher backup: {error}"))?;
 
-    // A backup belongs to the Discord install it was taken from: when Raven is
-    // reinstalled for another root, back up that root's settings instead.
     if state_path.exists()
         && install_record(root, "phoenix-root")
             .is_some_and(|recorded| Path::new(&recorded) != install_root)
@@ -1030,8 +1014,6 @@ fn restore_phoenix_distribution(root: &Path) -> Result<(), String> {
             ));
         }
     };
-    // The install Raven was configured for. Records written before
-    // `phoenix-root=` only ever pointed at Stable's `Discord` folder.
     let settings = match install_record(root, "phoenix-root") {
         Some(recorded) => PathBuf::from(recorded).join("launcher_settings.toml"),
         None => env::var_os("LOCALAPPDATA")
@@ -1174,8 +1156,6 @@ fn sync_embedded_plugins(destination: &Path, previous: Option<&Path>) -> Result<
     Ok(())
 }
 
-/// Writes the bundled themes into `destination` (a version's own copy); a file
-/// that is already there is kept.
 fn install_themes(destination: &Path, bundled: &[(&str, &[u8])]) -> Result<(), String> {
     fs::create_dir_all(destination)
         .map_err(|error| format!("could not create Raven's themes folder: {error}"))?;
@@ -1189,10 +1169,6 @@ fn install_themes(destination: &Path, bundled: &[(&str, &[u8])]) -> Result<(), S
     Ok(())
 }
 
-/// Copies the bundled themes into Raven's themes folder, where the runtime
-/// lists them in Raven Settings -> Themes. A missing theme is written; a file
-/// the user changed is kept; a copy that still matches the previous bundled
-/// theme is updated to the new one.
 fn sync_themes(
     destination: &Path,
     bundled: &[(&str, &[u8])],
@@ -1609,12 +1585,9 @@ struct PhoenixInstall {
     executable: PathBuf,
 }
 
-/// One installed Phoenix executable found on this computer.
 struct Candidate {
     build: String,
     executable: PathBuf,
-    /// Channel builds sit in `phoenix-<version>` and carry
-    /// `discord-packaging.json`; the standalone app does not.
     packaged: bool,
 }
 
@@ -1625,9 +1598,6 @@ fn local_app_data() -> Result<PathBuf, String> {
         .ok_or_else(|| "LOCALAPPDATA is not set; install Discord for this Windows user".to_owned())
 }
 
-/// Every Phoenix build installed under `local`, newest first: the
-/// `phoenix-<version>` folders of each Discord channel, and the standalone
-/// Discord Phoenix app.
 fn collect_installs(local: &Path) -> Vec<Candidate> {
     let mut installs = Vec::new();
     for channel in CHANNEL_ROOTS {
@@ -1682,9 +1652,6 @@ fn verify_candidate(candidate: &Candidate) -> Result<(), String> {
     Ok(())
 }
 
-/// The newest installed Phoenix build Raven can load into. Any build version is
-/// used; a build that fails its checks is skipped in favour of the next one, so
-/// a half-finished Discord update does not stop Raven.
 fn find_phoenix_install() -> Result<PhoenixInstall, String> {
     let local = local_app_data()?;
     let candidates = collect_installs(&local);
@@ -1714,8 +1681,6 @@ fn find_phoenix_install() -> Result<PhoenixInstall, String> {
         .unwrap_or_else(|| "no installed Discord Phoenix build could be verified".to_owned()))
 }
 
-/// The newest installed Phoenix executable, checked or not: the fallback for
-/// starting Discord when Raven cannot load.
 fn find_newest_phoenix() -> Result<PathBuf, String> {
     let local = local_app_data()?;
     collect_installs(&local)
@@ -2003,7 +1968,6 @@ mod tests {
             .iter()
             .map(|candidate| candidate.build.as_str())
             .collect::<Vec<_>>();
-        // The standalone app's fixture has no version resource, so it is skipped.
         assert_eq!(found, ["2.0.103000", "2.0.102900", "2.0.102170"]);
         assert!(installs.iter().all(|candidate| candidate.packaged));
         fs::remove_dir_all(&local).expect("remove build fixture");
@@ -2044,28 +2008,22 @@ mod tests {
         let new: &[(&str, &[u8])] = &[("liquid-glass.theme.css", b"new bundled theme")];
         let file = |dir: &std::path::Path| dir.join("liquid-glass.theme.css");
 
-        // The version folder gets the bundled theme.
         install_themes(&version_themes, new).expect("install version themes");
         assert_eq!(fs::read(file(&version_themes)).expect("version theme"), b"new bundled theme");
 
-        // Fresh install: the theme lands in Raven's themes folder.
         sync_themes(&themes, new, None).expect("install theme");
         assert_eq!(fs::read(file(&themes)).expect("theme file"), b"new bundled theme");
 
-        // An older bundled copy is updated to the new one.
         fs::create_dir_all(&previous).expect("create previous themes folder");
         fs::write(file(&previous), old[0].1).expect("write previous bundled theme");
         fs::write(file(&themes), old[0].1).expect("write old bundled theme");
         sync_themes(&themes, new, Some(&previous)).expect("update bundled theme");
         assert_eq!(fs::read(file(&themes)).expect("theme file"), b"new bundled theme");
 
-        // A theme the user changed is kept as it is.
         fs::write(file(&themes), b"my own edits").expect("write user theme");
         sync_themes(&themes, new, Some(&previous)).expect("keep user theme");
         assert_eq!(fs::read(file(&themes)).expect("theme file"), b"my own edits");
 
-        // A deleted theme comes back, and a copy without a previous bundled
-        // theme (an install made before themes shipped) is left alone.
         fs::remove_file(file(&themes)).expect("remove theme");
         sync_themes(&themes, new, None).expect("restore theme");
         assert_eq!(fs::read(file(&themes)).expect("theme file"), b"new bundled theme");

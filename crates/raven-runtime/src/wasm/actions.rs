@@ -1,6 +1,3 @@
-//! `ui.add-message-action` and `ui.choose`: wasm plugins' rows in the
-//! message long-press menu, and pickers.
-
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicU64, Ordering},
@@ -32,7 +29,6 @@ struct Registration {
 
 static REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
 
-/// A plugin's row, which it takes down when dropped.
 pub struct Action(WasmAction);
 
 impl Drop for Action {
@@ -53,7 +49,6 @@ impl ui::HostAction for Guest {
 
 static GIF_REGISTRATIONS: Mutex<Vec<Registration>> = Mutex::new(Vec::new());
 
-/// A plugin's row in the GIF picker's menu, which it takes down when dropped.
 pub struct GifAction(WasmGifAction);
 
 impl Drop for GifAction {
@@ -73,8 +68,6 @@ impl ui::HostGifAction for Guest {
 }
 
 impl Guest {
-    /// `choice` for the platform, refused when its icon is on a host the
-    /// plugin has no grant for.
     fn choice(&self, choice: ui::Choice) -> Result<ChoiceSpec, ui::UiError> {
         if choice
             .icon
@@ -129,8 +122,6 @@ impl Guest {
         self.register_action(tag, MenuTarget::Message, action)
     }
 
-    /// A row in one of the menus about a single thing, which only Desktop
-    /// draws. It shares the message row's registry and `Action` resource.
     pub(crate) fn add_menu_row(
         &mut self,
         tag: u32,
@@ -180,8 +171,6 @@ impl<T: Send> ui::HostWithStore<T> for HasSelf<Guest> {
         message: Option<String>,
         options: Vec<ui::Choice>,
     ) -> Option<u32> {
-        // A blocking hook holds up the thread that would draw the chooser, and
-        // can't outlast its deadline waiting on the user anyway.
         let (blocking, options) = accessor.with(|mut access| {
             let guest = access.get();
             (guest.blocking, guest.choices(options))
@@ -192,7 +181,6 @@ impl<T: Send> ui::HostWithStore<T> for HasSelf<Guest> {
         let options = options.ok()?;
         let platform = crate::platform()?;
         let (tx, rx) = oneshot::channel();
-        // The platform waits on the user, so it waits on its own thread.
         std::thread::Builder::new()
             .name("raven-wasm-choose".to_owned())
             .spawn(move || {
@@ -208,7 +196,6 @@ impl<T: Send> ui::HostWithStore<T> for HasSelf<Guest> {
     }
 }
 
-/// The session and `tag` of action `id`.
 fn registered(id: u64) -> Option<(Arc<Session>, u32)> {
     lock(&REGISTRATIONS)
         .iter()
@@ -226,8 +213,6 @@ struct Tap {
 
 static TAPS: Mutex<Vec<Tap>> = Mutex::new(Vec::new());
 
-/// Holds the list while it turns the platform's double taps on, so a last
-/// removal racing a first addition can't leave them off.
 pub(crate) fn add_tap(
     id: u64,
     session: Weak<Session>,
@@ -308,8 +293,6 @@ struct VoiceJoin {
 
 static VOICE_JOINS: Mutex<Vec<VoiceJoin>> = Mutex::new(Vec::new());
 
-/// Holds the list while it turns the platform's voice join hook on, so a last
-/// removal racing a first addition can't leave it off.
 pub(crate) fn add_voice_join(id: u64, session: Weak<Session>, tag: u32) -> Result<(), ui::UiError> {
     let platform = crate::platform().ok_or(ui::UiError::NotOnThisPlatform)?;
     let mut hooks = lock(&VOICE_JOINS);
@@ -361,8 +344,6 @@ fn lease_of(message: &str) -> Lease {
     Lease::new(&Doc::shared(parsed), false)
 }
 
-/// Whether action `id` shows on `message`, and `None` when the plugin could
-/// not be asked, which a caller redrawing the row wants to tell from a no.
 #[must_use]
 pub fn asked(id: u64, message: &str) -> Option<bool> {
     let (session, tag) = registered(id)?;
@@ -390,7 +371,6 @@ const fn from_wit(target: ui::MenuTarget) -> MenuTarget {
     }
 }
 
-/// `target` as the guest spells it.
 const fn to_wit(target: MenuTarget) -> Option<ui::MenuTarget> {
     match target {
         MenuTarget::User => Some(ui::MenuTarget::User),
@@ -400,7 +380,6 @@ const fn to_wit(target: MenuTarget) -> Option<ui::MenuTarget> {
     }
 }
 
-/// The same for a menu row, `None` when the plugin could not be asked.
 #[must_use]
 pub fn menu_asked(id: u64, target: MenuTarget, on: u64) -> Option<bool> {
     let (session, tag) = registered(id)?;
@@ -415,8 +394,6 @@ pub fn menu_asked(id: u64, target: MenuTarget, on: u64) -> Option<bool> {
     })
 }
 
-/// The rows of menu row `id`'s submenu for the thing the menu is on, as the
-/// plugin labels them now, and `None` when it could not be asked.
 #[must_use]
 pub fn menu_children(id: u64, target: MenuTarget, on: u64) -> Option<Vec<ChoiceSpec>> {
     let (session, tag) = registered(id)?;

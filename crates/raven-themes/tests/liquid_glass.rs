@@ -1,5 +1,3 @@
-//! The Liquid Glass theme shipped in `themes/liquid-glass.theme.css`.
-
 use raven_themes::{ThemeMode, ThemeSpec};
 
 const CSS: &str = include_str!("../../../themes/liquid-glass.theme.css");
@@ -15,7 +13,6 @@ fn header_describes_the_theme() {
     assert_eq!(spec.meta.author.as_deref(), Some("Raven"));
     assert_eq!(spec.meta.version.as_deref(), Some("1.0.0"));
     assert!(spec.meta.description.is_some());
-    // No @mode: the theme follows Discord's dark and light appearance.
     assert_eq!(spec.meta.mode, None);
     assert!(!spec.has_shader);
 }
@@ -40,7 +37,6 @@ fn resolves_glass_palettes_in_both_modes() {
     assert!(dark_bg.r < 40 && dark_bg.a == 255, "dark backdrop: {dark_bg:?}");
     assert!(light_bg.r > 200 && light_bg.a == 255, "light backdrop: {light_bg:?}");
 
-    // Surfaces above the backdrop are translucent glass.
     for palette in [&dark, &light] {
         let panel = palette
             .tokens
@@ -50,7 +46,6 @@ fn resolves_glass_palettes_in_both_modes() {
             panel.a < 255 && panel.a > 150,
             "translucent glass: {panel:?}"
         );
-        // The lowest background stays opaque so nothing clears to the window.
         let lowest = palette
             .tokens
             .get("background-base-lowest")

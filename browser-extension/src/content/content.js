@@ -1,6 +1,3 @@
-// Raven Web content script: keeps one <style> element in Discord's page in
-// sync with the theme the background worker built.
-
 (() => {
   const STYLE_ID = "raven-web-theme";
   const api = globalThis.browser ?? globalThis.chrome;
@@ -36,6 +33,5 @@
         .catch(() => {});
     }
   } catch {
-    // The extension was reloaded while this page stayed open.
   }
 })();

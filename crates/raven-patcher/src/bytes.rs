@@ -1,11 +1,7 @@
-//! Bounds-checked little-endian reads, since every input is downloaded.
-
 use std::ops::Range;
 
 use crate::Error;
 
-/// `value` as a little-endian u32, the width APK formats give sizes and
-/// offsets.
 pub fn le32(value: usize) -> Result<[u8; 4], Error> {
    u32::try_from(value)
       .map(u32::to_le_bytes)

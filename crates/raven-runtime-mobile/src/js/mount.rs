@@ -1,5 +1,3 @@
-//! `phoenix.ui.mount`, subtrees plugins build and attach to the view tree.
-
 use raven_runtime::js::Engine;
 use rquickjs::{
    CatchResultExt,
@@ -20,7 +18,6 @@ use crate::{
    patches,
 };
 
-/// Runs callback `index` on raw JS-mounted subtree `mount`.
 pub fn mount_callback(engine: &Engine, mount: u32, index: u32) {
    engine.with(|ctx| {
       let Some((plugin, handler)) = ctx.userdata::<Mobile<'_>>().and_then(|registry| {
@@ -37,7 +34,6 @@ pub fn mount_callback(engine: &Engine, mount: u32, index: u32) {
    });
 }
 
-/// Drops callbacks for an unmounted raw JS subtree.
 pub fn mount_closed(engine: &Engine, mount: u32) {
    engine.with(|ctx| {
       if let Some(registry) = ctx.userdata::<Mobile<'_>>() {
@@ -134,8 +130,6 @@ fn parse_mount_node<'js>(
          )]
          let idx = handlers.len() as u32;
          handlers.push(cb);
-         // Automatically wire `on: ["press"]` if the caller didn't add it
-         // manually.
          let has_press = props.iter().any(|(k, v)| {
             *k == raven_ui_mobile::Prop::ON
                && matches!(v, raven_wire::Value::Arr(arr) if arr.iter().any(|x| x.as_str() == Some("press")))

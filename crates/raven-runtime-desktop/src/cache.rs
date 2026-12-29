@@ -1,6 +1,3 @@
-//! Bounded insertion-order caches for desktop render workers. Hits remain
-//! read-only so render threads can share a read lock.
-
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     sync::mpsc,
@@ -31,8 +28,6 @@ impl<V> BoundedCache<V> {
         self.entries.contains_key(&key)
     }
 
-    /// A worker may only publish a result if the entry it started from still
-    /// exists and has not been replaced. Clearing does not reset revisions.
     pub fn revision(&self, key: u64) -> Option<u64> {
         self.entries.get(&key).map(|(revision, _)| *revision)
     }
@@ -53,7 +48,6 @@ impl<V> BoundedCache<V> {
         None
     }
 
-    /// Publish a result without changing the render's revision.
     pub fn replace_at(&mut self, key: u64, revision: u64, value: V) -> Option<V> {
         let (current, old) = self.entries.get_mut(&key)?;
         if *current != revision {
@@ -74,7 +68,6 @@ impl<V> BoundedCache<V> {
     }
 }
 
-/// Bound each drain so a busy producer cannot indefinitely delay rendering.
 pub fn batch(first: u64, rx: &mpsc::Receiver<u64>) -> Vec<u64> {
     const MAX_BATCH: usize = 256;
     let mut batch = vec![first];

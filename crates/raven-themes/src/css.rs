@@ -1,6 +1,3 @@
-//! `.theme.css` metadata, selector-scoped custom properties, and recursive
-//! `var(--name, fallback)` resolution.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -10,7 +7,6 @@ use crate::{
     read::{Statement, bare, comments, declarations, split_once, statements},
 };
 
-/// Whether a theme or block targets Discord's dark or light mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
@@ -18,8 +14,6 @@ pub enum ThemeMode {
     Light,
 }
 
-/// Header metadata extracted from leading `/* ... */` comments in `.theme.css`
-/// or from a JSON manifest.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeMeta {
     #[serde(default)]
@@ -34,13 +28,10 @@ pub struct ThemeMeta {
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<ThemeMode>,
-    /// The settings its `@param` tags give.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<Param>,
 }
 
-/// Raw custom properties extracted from a `.theme.css` stylesheet, split by
-/// `:root` vs `.theme-dark` vs `.theme-light` selector blocks.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ParsedCss {
     pub meta: ThemeMeta,
@@ -65,8 +56,6 @@ impl Scope {
     }
 }
 
-/// Returns whether a single simple selector token is a global/root or Discord
-/// theme scope token (rejecting component selectors like `.sidebar`).
 fn is_global_token(token: &str) -> bool {
     matches!(
         token,
@@ -84,16 +73,11 @@ fn is_global_token(token: &str) -> bool {
     )
 }
 
-/// Splits a compound selector (like `:root.theme-dark` or `html.theme-light`)
-/// into its constituent simple tokens and classifies its scope, or returns
-/// `None` if it targets a component (such as `.sidebar` or `.chat`).
 fn classify_single_selector(selector: &str) -> Option<Scope> {
     let trimmed = selector.trim();
     if trimmed.is_empty() {
         return None;
     }
-    // Reject combinators (`>`, `+`, `~`, or descendant whitespace) unless every
-    // segment is itself a global root/theme wrapper (e.g. `html body.theme-dark`).
     let mut has_dark = false;
     let mut has_light = false;
     let mut any_token = false;
@@ -101,7 +85,6 @@ fn classify_single_selector(selector: &str) -> Option<Scope> {
         if matches!(part, ">" | "+" | "~") {
             return None;
         }
-        // Split compound tokens at `.`, `#`, `:` boundaries.
         let lower = part.to_ascii_lowercase();
         let mut start = 0usize;
         let bytes = lower.as_bytes();
@@ -134,8 +117,6 @@ fn classify_single_selector(selector: &str) -> Option<Scope> {
     }
 }
 
-/// The scope of a block the token reader takes, one whose every selector is
-/// a global or theme scope.
 pub(crate) fn global_scope(selector_list: &str) -> Option<Scope> {
     selector_list
         .split(',')
@@ -144,8 +125,6 @@ pub(crate) fn global_scope(selector_list: &str) -> Option<Scope> {
         .flatten()
 }
 
-/// Classifies a comma-separated selector list by unioning the scopes of all
-/// global/theme selectors in the list (skipping component-only rules).
 fn classify_selector(selector_list: &str) -> Option<Scope> {
     let mut want_dark = false;
     let mut want_light = false;
@@ -167,8 +146,6 @@ fn classify_selector(selector_list: &str) -> Option<Scope> {
         (false, false) => None,
     }
 }
-/// Strips `/* ... */` comments while reading `@name`, `@description`,
-/// `@author`, `@version`, `@source`, `@mode` and `@param` tags.
 fn strip_comments_and_meta(css: &str) -> (String, ThemeMeta) {
     let mut clean = String::with_capacity(css.len());
     let mut meta = ThemeMeta::default();
@@ -224,7 +201,6 @@ fn strip_comments_and_meta(css: &str) -> (String, ThemeMeta) {
     (clean, meta)
 }
 
-/// Extracts `--name: value` declarations from a single declaration block body.
 fn parse_declarations(body: &str, out: &mut BTreeMap<String, String>) {
     for (name, raw_val) in declarations(body, 0).filter_map(|declaration| declaration.said.ok()) {
         if !name.starts_with("--") || name.contains([' ', '\t', '\r', '\n', '{', '}', '(', ')']) {
@@ -237,7 +213,6 @@ fn parse_declarations(body: &str, out: &mut BTreeMap<String, String>) {
     }
 }
 
-/// `value` without a trailing `!important` outside quotes and parentheses.
 pub(crate) fn strip_important(value: &str) -> &str {
     let value = value.trim();
     bare(value)
@@ -247,8 +222,6 @@ pub(crate) fn strip_important(value: &str) -> &str {
         .map_or(value, |(bang, _)| value[..bang].trim())
 }
 
-/// The mode of an `@media` that asks for one color scheme and nothing else,
-/// which would apply it in that mode whatever else it asks.
 pub(crate) fn classify_media(selector: &str) -> Option<Scope> {
     let query = selector.to_ascii_lowercase();
     let query = query
@@ -263,9 +236,6 @@ pub(crate) fn classify_media(selector: &str) -> Option<Scope> {
 
 pub(crate) const MAX_MEDIA_DEPTH: usize = 8;
 
-/// Whether `css` declares a `@shader background` block outside comments.
-/// Strings and nested blocks aren't told apart, which only matters for a
-/// sheet quoting that text.
 #[must_use]
 pub fn has_background_shader(css: &str) -> bool {
     let (clean, _) = strip_comments_and_meta(css);
@@ -279,7 +249,6 @@ pub fn has_background_shader(css: &str) -> bool {
     })
 }
 
-/// Parses `.theme.css` into header metadata and scoped custom property maps.
 #[must_use]
 pub fn parse_css(css: &str) -> ParsedCss {
     let (clean, meta) = strip_comments_and_meta(css);
@@ -289,7 +258,6 @@ pub fn parse_css(css: &str) -> ParsedCss {
     };
     let found_block = parse_blocks(&clean, 0, None, &mut parsed);
 
-    // Support bare `--var: val;` quick-css snippets without a selector block.
     if !found_block {
         parse_declarations(&clean, &mut parsed.root);
     }
@@ -313,8 +281,6 @@ fn parse_blocks(
         };
         found_block = true;
 
-        // Honor `@media (prefers-color-scheme: dark|light)` up to `MAX_MEDIA_DEPTH`
-        // without re-stripping comments, and skip other at-rules.
         if selector.starts_with('@') {
             if depth < MAX_MEDIA_DEPTH
                 && body.contains('{')
@@ -357,7 +323,6 @@ fn parse_blocks(
 const MAX_VAR_DEPTH: usize = 16;
 const MAX_VAR_BYTES: usize = 16_384;
 
-/// Finds the first ASCII-case-insensitive `var(` call in `s`.
 fn find_var_call(s: &str) -> Option<usize> {
     let bytes = s.as_bytes();
     bytes
@@ -365,12 +330,8 @@ fn find_var_call(s: &str) -> Option<usize> {
         .position(|w| w.eq_ignore_ascii_case(b"var("))
 }
 
-/// Why a `var()` has no value.
 enum Unread {
     Why(String),
-    /// More than `MAX_VAR_DEPTH` variables deep from where it was read, which
-    /// a read from nearer the top may not be, so it is not kept and takes no
-    /// fallback.
     Deep,
 }
 
@@ -383,15 +344,10 @@ impl Unread {
     }
 }
 
-/// A mode's variables with `var()` put in, as CSS reads them: one that refers
-/// to itself or to one without a value has none, so `var()` takes its
-/// fallback.
 pub(crate) struct Vars<'a> {
     raw: &'a BTreeMap<String, String>,
     read: BTreeMap<String, Result<String, String>>,
-    /// The least number of variables above it each was too deep under.
     deep: BTreeMap<String, usize>,
-    /// The variables being read, each for the one before it.
     open: Vec<String>,
 }
 
@@ -405,7 +361,6 @@ impl<'a> Vars<'a> {
         }
     }
 
-    /// `text` with each `var(--name, fallback)` put in.
     pub(crate) fn expand(&mut self, text: &str) -> Result<String, String> {
         self.text(text, 0).map_err(Unread::why)
     }
@@ -451,7 +406,6 @@ impl<'a> Vars<'a> {
         }
     }
 
-    /// `text`, inside `nest` fallbacks.
     fn text(&mut self, text: &str, nest: usize) -> Result<String, Unread> {
         if nest == MAX_VAR_DEPTH {
             return Err(Unread::Why(Unread::Deep.why()));
@@ -482,7 +436,6 @@ impl<'a> Vars<'a> {
     }
 }
 
-/// Resolves every custom property in `vars`, one without a value as empty.
 #[must_use]
 pub fn resolve_all_vars(vars: &BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut resolver = Vars::new(vars);

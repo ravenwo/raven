@@ -1,19 +1,3 @@
-//! Every GPUI view's render closure, by the view's type.
-//!
-//! GPUI's cached view helper (`gpui-pre/src/view.rs`, the one function
-//! asserting "a cached view is entity-backed") takes the view's render closure
-//! as a `&mut dyn FnMut(&mut Window, &mut App) -> AnyElement`, its last
-//! argument, built in code generic over the cached type `T`. The closure's
-//! `call_mut` is where the element comes from: it updates the `Entity<V>` or
-//! renders the component in place, and returns the finished `AnyElement`
-//! through the return slot.
-//!
-//! The same generic code hands `type_name::<T>()` to the placeholder GPUI
-//! draws in its other branch, in the function calling the helper or in that
-//! function's callers. A closure whose `call_mut` updates the entity names
-//! `V` a second time through `Entity::update`, which every such closure must
-//! agree with.
-
 use std::collections::HashMap;
 
 use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
@@ -26,55 +10,30 @@ use crate::{
     },
 };
 
-/// What `type_name::<Entity<V>>()` opens with.
 const ENTITY: &str = "gpui::app::entity_map::Entity<";
 
-/// How far past the stack pointer at a call its stack arguments reach.
 const OUTGOING: isize = 0x100;
 
-/// How long a wrapper around `Entity::update` runs.
 const WRAPPER: usize = 0x200;
 
-/// A view's render closure.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ViewEntry {
-    /// `type_name::<V>()` for an entity, like
-    /// `discord_desktop::ui::user_panel_view::PanelView`, or the cached
-    /// component's own type name.
     pub name: String,
-    /// Whether the closure renders an `Entity<V>` rather than a component.
     pub entity: bool,
-    /// The closure's `call_mut`, `fn(out: *mut AnyElement, closure: *mut u8,
-    /// window, cx) -> *mut AnyElement`, which writes the element to the return
-    /// slot and returns the slot.
     pub render: usize,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Views {
-    /// The cached view helper taking the render closure.
     pub cached: usize,
-    /// How many calls it has. A closure pushed from memory is in neither
-    /// `entries` nor `unnamed`.
     pub calls: usize,
-    /// The placeholder taking `type_name::<T>()` as `(ptr, len)` past the
-    /// return slot.
     pub placeholder: usize,
-    /// `Entity::update`, taking `type_name::<V>()` as its third and fourth
-    /// arguments.
     pub update: usize,
-    /// Named render closures, sorted by name. A type cached from two places has
-    /// two.
     pub entries: Vec<ViewEntry>,
-    /// How many entity views' closures update the entity they are built for,
-    /// which every one that updates one must.
     pub checked: usize,
-    /// Render closures no single name reaches, or more than one.
     pub unnamed: Vec<usize>,
 }
 
-/// `(callee, string)` for each call in `func` passing a string `(ptr, len)`
-/// in registers `ptr` and `len`.
 fn named_calls<'a>(
     ix: &'a Index<'_>,
     func: &Func<'_>,
@@ -103,8 +62,6 @@ fn named_calls<'a>(
     found
 }
 
-/// A Rust type path like `a::b::Type<..>`, which picks the callee taking type
-/// names. Its other strings are type names too, `<impl ..>` spaces and all.
 fn type_path(text: &str) -> bool {
     let plain = text.split('<').next().unwrap_or_default();
     plain.contains("::")
@@ -115,7 +72,6 @@ fn type_path(text: &str) -> bool {
             .is_some_and(|last| last.starts_with(|c: char| c.is_ascii_uppercase()))
 }
 
-/// The callee most `calls` hand a type path.
 fn commonest<'a>(calls: impl IntoIterator<Item = &'a (usize, &'a str)>) -> Option<usize> {
     let mut tally = HashMap::<usize, usize>::new();
     for &(callee, text) in calls {
@@ -129,7 +85,6 @@ fn commonest<'a>(calls: impl IntoIterator<Item = &'a (usize, &'a str)>) -> Optio
         .map(|(callee, _)| callee)
 }
 
-/// The distinct strings `calls` hand `callee`.
 fn passed<'a>(calls: Option<&Vec<(usize, &'a str)>>, callee: usize) -> Vec<&'a str> {
     let mut names = calls
         .into_iter()
@@ -142,19 +97,12 @@ fn passed<'a>(calls: Option<&Vec<(usize, &'a str)>>, callee: usize) -> Vec<&'a s
     names
 }
 
-/// A call to the cached view helper and the `call_mut` of the closure it
-/// passes.
 struct Site<'ix> {
     func: Func<'ix>,
-    /// Where the closure's vtable sits past the stack pointer at the call.
     slot: isize,
     call: usize,
 }
 
-/// The `&mut dyn FnMut` vtable passed last on the stack at each call to
-/// `cached`, `[drop, size, align, call_once, call_mut]`. `call_once` calls
-/// `call_mut` on Windows, inlines it on Linux, and is folded into it when the
-/// two compile alike.
 fn sites<'ix>(ix: &'ix Index<'ix>, cached: usize) -> Vec<Site<'ix>> {
     let width = ix.image.pointer_width;
     let word = |at: usize, slot: usize| ix.image.read_usize(at + slot * width);
@@ -217,7 +165,6 @@ fn sites<'ix>(ix: &'ix Index<'ix>, cached: usize) -> Vec<Site<'ix>> {
         .collect()
 }
 
-/// The register an x86 `push` stores, which [`Op`] leaves unread.
 fn pushed(ix: &Index<'_>, step: &Step) -> Option<Reg> {
     let code = ix.image.read(step.at, usize::from(step.len))?;
     let insn = Decoder::new(64, code, DecoderOptions::NONE).decode();
@@ -231,7 +178,6 @@ pub fn views(ix: &Index<'_>) -> Found<Views> {
         .literal(b"a cached view is entity-backed")
         .one("cached view helper")?;
     let mut sites = sites(ix, cached.start);
-    // Every call passes the closure in the same argument.
     let mut slots = HashMap::<isize, usize>::new();
     for site in &sites {
         *slots.entry(site.slot).or_default() += 1;
@@ -242,8 +188,6 @@ pub fn views(ix: &Index<'_>) -> Found<Views> {
         .ok_or_else(|| format!("no render closure passed to {cached:?}"))?;
     sites.retain(|site| site.slot == slot);
 
-    // The placeholder's name, from the function calling the helper or else its
-    // callers, where the generic code calling it was inlined.
     let named = |func: &Func<'_>| named_calls(ix, func, ix.isa.slot_arg(0), ix.isa.slot_arg(1));
     let mut own = HashMap::<usize, Vec<(usize, &str)>>::new();
     let mut outer = HashMap::<usize, Vec<(usize, &str)>>::new();
@@ -257,8 +201,6 @@ pub fn views(ix: &Index<'_>) -> Found<Views> {
     let placeholder = commonest(own.values().chain(outer.values()).flatten())
         .ok_or("no type name passed near the closures")?;
 
-    // The entity update, in the closure or in a short wrapper it calls (all of
-    // them on Linux).
     let mut updates = HashMap::<usize, Vec<(usize, &str)>>::new();
     let named_update = |func: &Func<'_>| named_calls(ix, func, ix.isa.arg(2), ix.isa.arg(3));
     for site in &sites {
@@ -294,7 +236,6 @@ pub fn views(ix: &Index<'_>) -> Found<Views> {
         let view = built
             .strip_prefix(ENTITY)
             .and_then(|inner| inner.strip_suffix('>'));
-        // A component renders in place and may update entities of its own.
         if let Some(view) = view
             && let updated = passed(updates.get(&site.call), update)
             && !updated.is_empty()
@@ -313,8 +254,6 @@ pub fn views(ix: &Index<'_>) -> Found<Views> {
             render: site.call,
         });
     }
-    // Identical closures fold into one function: hooking it would patch every
-    // type it renders, so it names none of them.
     entries.sort_unstable_by(|a, b| a.render.cmp(&b.render).then(a.name.cmp(&b.name)));
     entries.dedup_by(|a, b| a.render == b.render && a.name == b.name);
     let mut folded = entries

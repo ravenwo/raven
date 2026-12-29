@@ -1,5 +1,3 @@
-//! `phoenix.commands`, send interceptors and emoji and sticker picks.
-
 use std::cell::RefCell;
 
 use raven_runtime::{
@@ -41,7 +39,6 @@ use crate::{
    },
 };
 
-/// Whether a JS plugin registered the slash command `name`.
 pub fn has_command(engine: &Engine, name: &str) -> bool {
    engine.with(|ctx| {
       ctx.userdata::<Mobile<'_>>().is_some_and(|registry| {
@@ -53,8 +50,6 @@ pub fn has_command(engine: &Engine, name: &str) -> bool {
    })
 }
 
-/// Runs the slash command `text` names, if any, then every send
-/// interceptor.
 pub fn submit(engine: &Engine, text: &str, context: &UiContext) -> Sent {
    engine.with(|ctx| {
       let (Some(core), Some(registry)) =
@@ -135,8 +130,6 @@ pub fn submit(engine: &Engine, text: &str, context: &UiContext) -> Sent {
    })
 }
 
-/// Runs the plugin command `name` with its parsed input, returning the text it
-/// sends, or `None` when it sends nothing.
 fn run_command<'js>(
    ctx: &Ctx<'js>,
    argument: &Object<'js>,
@@ -181,15 +174,12 @@ fn run_command<'js>(
    outgoing.filter(|outgoing| !outgoing.is_empty())
 }
 
-/// Asks the `onEmojiPick` handlers about a press on custom emoji `id` in
-/// the picker. Returns the text the first one puts in the message box.
 pub fn pick_emoji(engine: &Engine, id: &str, context: &UiContext) -> Option<String> {
    ask(engine, Picker::Emoji, id, context, |result| {
       result.as_string().and_then(|text| text.to_string().ok())
    })
 }
 
-/// Whether an `onStickerPick` handler took the press on sticker `id`.
 pub fn pick_sticker(engine: &Engine, id: &str, context: &UiContext) -> bool {
    ask(engine, Picker::Sticker, id, context, |result| {
       result.as_bool().filter(|taken| *taken)
@@ -197,7 +187,6 @@ pub fn pick_sticker(engine: &Engine, id: &str, context: &UiContext) -> bool {
    .is_some()
 }
 
-/// The first answer of `picker`'s handlers that `answer` takes.
 #[expect(
    clippy::needless_collect,
    reason = "the registry borrow must drop before the handlers run"
@@ -234,7 +223,6 @@ fn ask<T>(
    })
 }
 
-/// `phoenix.ui`, `phoenix.commands` and `phoenix.messages.onSend`.
 pub fn patch_api<'js>(
    ctx: &Ctx<'js>,
    plugin: &str,
@@ -277,7 +265,6 @@ pub fn patch_api<'js>(
    api.set("commands", commands_object(ctx, plugin)?)
 }
 
-/// `phoenix.commands`, slash commands typed in the message box.
 fn commands_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>> {
    let commands = Object::new(ctx.clone())?;
    let owner = plugin.to_owned();

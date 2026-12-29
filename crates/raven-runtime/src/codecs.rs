@@ -1,7 +1,3 @@
-//! Stream codec preferences, applied to the codec list a voice connection
-//! advertises. They only reorder, reprioritize and stop encoding codecs the
-//! client already offers.
-
 use std::{
     collections::BTreeMap,
     str::FromStr,
@@ -59,18 +55,13 @@ impl FromStr for Preferences {
     }
 }
 
-/// Held preferences by hold id. The newest one applies.
 static HELD: Mutex<BTreeMap<u64, Preferences>> = Mutex::new(BTreeMap::new());
-/// Set once the platform hooked the codec list.
 static READY: AtomicBool = AtomicBool::new(false);
 
-/// Called by a platform once it rewrites the codec list through [`select`].
 pub fn ready() {
     READY.store(true, Ordering::Release);
 }
 
-/// # Errors
-/// Returns `NotFoundInThisBuild` until the platform hooked the codec list.
 pub fn take(preferences: Preferences) -> Result<Holding, UiRefusal> {
     if !READY.load(Ordering::Acquire) {
         return Err(UiRefusal::NotFoundInThisBuild);
@@ -92,8 +83,6 @@ pub fn release(id: u64) {
         .remove(&id);
 }
 
-/// The codecs to advertise in place of `advertised` under the newest held
-/// preferences, or `None` to leave the list as it is.
 #[must_use]
 pub fn select(advertised: &[Codec<'_>]) -> Option<Vec<Pick>> {
     let preferences = HELD
@@ -104,20 +93,15 @@ pub fn select(advertised: &[Codec<'_>]) -> Option<Vec<Pick>> {
     preferences.select(advertised)
 }
 
-/// One codec of the client's own list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Codec<'a> {
     pub name: &'a str,
-    /// `"audio"` or `"video"`.
     pub kind: &'a str,
     pub encode: Option<bool>,
     pub decode: Option<bool>,
-    /// Lower is preferred.
     pub priority: u32,
 }
 
-/// A slot of the list to advertise: advertised codec `index`, with `priority`
-/// and `encode` in place of its own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pick {
     pub index: usize,
@@ -127,7 +111,6 @@ pub struct Pick {
 
 impl Codec<'_> {
     fn sends(&self, kind: &str) -> bool {
-        // Repair formats, comfort noise and DTMF accompany the selected encoder.
         const AUXILIARY: &[&str] = &[
             "rtx",
             "red",
@@ -166,7 +149,6 @@ fn prefer(
     {
         return false;
     }
-    // Disabling an encoder must not remove the matching decoder or its RTX mapping.
     if force {
         entries.retain_mut(|(_, entry)| {
             if !entry.sends(kind) || rank(entry) < 2 {

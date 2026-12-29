@@ -1,7 +1,3 @@
-//! The host side of `raven:plugin/entities`: typed views into a payload the
-//! host parsed once. A view is a path into the shared document, so fields a
-//! plugin never names pass through as Discord sent them.
-
 use std::{
     borrow::Cow,
     ops::{BitAnd, BitOr},
@@ -21,8 +17,6 @@ use crate::wasm::{
     },
 };
 
-/// A payload as the guests see it, parsed once and shared down the chain of
-/// handlers.
 pub struct Doc {
     pub parsed: Json,
     pub changed: bool,
@@ -38,8 +32,6 @@ impl Doc {
     }
 }
 
-/// One handler call's hold on a document. Views it handed out stop editing
-/// once the call returns.
 #[derive(Clone)]
 pub struct Lease {
     doc: Arc<Mutex<Doc>>,
@@ -85,7 +77,6 @@ pub enum Step {
     Index(usize),
 }
 
-/// Every `entities` and `json` resource: a path into a leased document.
 #[derive(Clone)]
 pub struct Entity {
     lease: Lease,
@@ -112,7 +103,6 @@ fn walk_mut<'json>(mut json: &'json mut Json, path: &[Step]) -> Option<&'json mu
     Some(json)
 }
 
-/// Discord sends ids as strings, and some clients send them as numbers.
 #[must_use]
 pub fn snowflake(json: &Json) -> Option<u64> {
     match json {
@@ -137,7 +127,6 @@ impl Entity {
         self.at(path)
     }
 
-    /// The child at `step`, when the document has one there.
     #[must_use]
     pub fn existing(&self, step: Step) -> Option<Self> {
         let child = self.child(step);
@@ -165,13 +154,11 @@ impl Entity {
         self.read(|json| json.get(key)?.as_u64()).unwrap_or(0)
     }
 
-    /// The object at `key`, when there is one.
     fn object(&self, key: &'static str) -> Option<Self> {
         self.read(|json| json.get(key)?.is_object().then_some(()))
             .map(|()| self.child(Step::Key(Cow::Borrowed(key))))
     }
 
-    /// Each object in the array at `key`, followed by `then`.
     fn each(&self, key: &'static str, then: &[Step]) -> Vec<Self> {
         let count = self
             .read(|json| json.get(key)?.as_array().map(Vec::len))
@@ -191,8 +178,6 @@ impl Entity {
         self.edit_value(|json| json.as_object_mut().map(edit))
     }
 
-    /// Edits the value this entity points at. `edit` returning None leaves the
-    /// document unchanged and reads as too late, like a vanished path.
     pub fn edit_value<R>(&self, edit: impl FnOnce(&mut Json) -> Option<R>) -> Result<R, EditError> {
         if !self.lease.writable {
             return Err(EditError::ReadOnly);
@@ -202,8 +187,6 @@ impl Entity {
             .doc
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        // Under the lock, so once a hook's lease ends and its caller holds the
-        // document, no late edit from that hook lands in it.
         if !self.lease.live.load(Ordering::Acquire) {
             return Err(EditError::TooLate);
         }
@@ -215,13 +198,11 @@ impl Entity {
         Ok(edited)
     }
 
-    /// The JSON this entity points at.
     #[must_use]
     pub fn to_json(&self) -> Option<String> {
         self.read(|json| Some(json.to_string()))
     }
 
-    /// A writable copy in a document of its own, never too late to edit.
     fn detach(&self) -> Option<Self> {
         let copy = self.read(|json| Some(json.clone()))?;
         Some(Lease::new(&Doc::shared(copy), true).root())
@@ -233,9 +214,6 @@ impl Entity {
         })
     }
 
-    /// The messages a REST body holds: the body itself, each in a list, each
-    /// in search results' nested lists (each tab's, for `search/tabs`), or each
-    /// in pins' `items`.
     #[must_use]
     pub fn messages(&self) -> Vec<Self> {
         let shape = self.read(|json| {
@@ -329,11 +307,9 @@ impl Entity {
 }
 
 enum Shape {
-    /// A list, with each item's length when the item is itself a list.
     List(Vec<Option<usize>>),
     Search(Vec<Option<usize>>),
     Pins,
-    /// `search/tabs`: each tab's name and its `messages` like [`Shape::Search`].
     Tabs(Vec<(String, Vec<Option<usize>>)>),
     One,
     None,
@@ -344,7 +320,6 @@ impl Guest {
         self.table.get(entity).ok()
     }
 
-    /// Hands `entities` to the guest, dropping any the table refuses.
     pub fn give(&mut self, entities: Vec<Entity>) -> Vec<Resource<Entity>> {
         entities
             .into_iter()
@@ -535,7 +510,6 @@ fn decode_flags<F: Copy + BitOr<Output = F>>(raw: u64, none: F, bits: &[(F, u64)
         .fold(none, |flags, &(flag, _)| flags | flag)
 }
 
-/// `raw` with the named bits replaced by `flags`, keeping bits without a name.
 fn encode_flags<F: Copy + PartialEq + BitAnd<Output = F>>(
     flags: F,
     raw: u64,
@@ -849,12 +823,9 @@ impl entities::HostMessage for Guest {
     }
 }
 
-/// A request or response body, with its bytes for shapes the views miss.
 pub struct Body {
     pub root: Entity,
-    /// Shared with the hooks before and after this one.
     pub bytes: Arc<Vec<u8>>,
-    /// Whether `bytes` parsed as JSON.
     pub json: bool,
 }
 
@@ -892,7 +863,6 @@ impl entities::HostBody for Guest {
     }
 }
 
-/// The channels a gateway event carries, by its dispatch name.
 #[must_use]
 pub fn channels(root: &Entity, name: &str) -> Vec<Entity> {
     match name {
@@ -917,7 +887,6 @@ pub fn channels(root: &Entity, name: &str) -> Vec<Entity> {
     }
 }
 
-/// A `sticker_items` entry, whose id Discord sends as a string.
 fn sticker_item(item: &Json) -> Option<StickerItem> {
     let format = match item.get("format_type")?.as_u64()? {
         1 => StickerFormat::Png,

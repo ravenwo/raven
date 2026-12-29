@@ -1,6 +1,3 @@
-//! Desktop User Settings: page 24, the sidebar and page changes the runtime
-//! adds Raven's entry with, and the client's optimistic message delete.
-
 use std::collections::HashMap;
 
 use raven_hook::{arm64::Insn, image::Format};
@@ -21,31 +18,14 @@ use crate::{
     one, only,
 };
 
-/// Page 24's sidebar name `Phoenix` (or `Phoenix Dev`) and its id, both
-/// relabeled in place.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SettingsLabel {
     pub name: usize,
-    /// The id literal the code loads, `DESKTOP_PHOENIX`, `DESKTOP_PHOENIX_DEV`
-    /// or `PHOENIX`.
     pub id: usize,
-    /// The `PHOENIX` that ends the id.
     pub suffix: usize,
-    /// `fn(page) -> Text` through the return slot, every page's translated
-    /// name.
     pub func: usize,
 }
 
-/// The page-name function: it loads an id holding `PHOENIX`, a `Phoenix`
-/// name, and Language & Time's id.
-///
-/// COFF and Mach-O builds pack them as `PhoenixDESKTOP_PHOENIX`, ELF
-/// builds place them apart, and Linux builds after 2233 drop `DESKTOP_`.
-/// Development builds (2.0.100825) name the page `Phoenix Dev`, id
-/// `DESKTOP_PHOENIX_DEV`, while Windows and macOS System page names carry a
-/// plain `PhoenixPHOENIX` that only lacks Language & Time. Stable 2.0.101321
-/// names both a `Phoenix` page and the last gated one, `Phoenix Dev`, which
-/// is the page the visibility guard shows.
 pub fn settings_label(ix: &Index<'_>) -> Found<SettingsLabel> {
     const NAME: &[u8] = b"Phoenix";
     const DEV: &[u8] = b" Dev";
@@ -93,39 +73,30 @@ pub fn settings_label(ix: &Index<'_>) -> Found<SettingsLabel> {
     })
 }
 
-/// Whether the byte at `at` carries on a sentence, as in 2.0.3's Phoenix page
-/// blurb "Phoenix is the Discord app rebuilt in Rust", which its page body
-/// loads beside `DESKTOP_PHOENIX`.
 fn continues_prose(ix: &Index<'_>, at: usize) -> bool {
     ix.image
         .read(at, 1)
         .is_some_and(|byte| byte[0] == b' ' || byte[0].is_ascii_lowercase())
 }
 
-/// A `cmp page - 9, span` that sends pages outside 9 to `9 + span` to
-/// "visible".
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct VisibilityGuard {
     pub cmp: usize,
     pub len: u8,
-    /// 15 up to 2.0.100825, 16 on 2.0.101321, which added a page before it.
     pub span: u8,
 }
 
 impl VisibilityGuard {
-    /// The last flag-gated page, Phoenix's own, which the lowered guard shows.
     #[must_use]
     pub const fn page(&self) -> u8 {
         FIRST_GATED + self.span
     }
 
-    /// The x86-64 `cmp r32, imm8` immediate byte.
     #[must_use]
     pub const fn imm8(&self) -> usize {
         self.cmp + self.len as usize - 1
     }
 
-    /// The arm64 guard's `cmp wN, #span`, with `span - 1`.
     #[must_use]
     pub const fn lowered(&self, cmp: u32) -> u32 {
         (cmp & !(0xFFF << 10)) | ((self.span as u32 - 1) << 10)
@@ -134,19 +105,10 @@ impl VisibilityGuard {
 
 const FIRST_GATED: u8 = 9;
 
-/// Every copy of `is_page_visible`'s page-range guard, which the runtime
-/// lowers so the last gated page is always shown.
-///
-/// Pages 9 to `9 + span` switch on flags through a jump table and the rest
-/// are visible, so each copy has `page - 9`, a compare with the span, a
-/// branch, and soon after the table's address. Builds before 2.0.3 open with
-/// it; 2.0.3 first tests a new flag and handles a few pages, about 20
-/// instructions in.
 pub fn settings_visibility(ix: &Index<'_>) -> Found<Vec<VisibilityGuard>> {
     const HEAD: usize = 32;
     const OPENS: usize = 24;
     const TABLE: usize = 8;
-    // macOS's `push rbp; mov rbp, rsp`.
     const FRAME: usize = 2;
     const SPANS: std::ops::RangeInclusive<u64> = 12..=24;
 
@@ -161,7 +123,6 @@ pub fn settings_visibility(ix: &Index<'_>) -> Found<Vec<VisibilityGuard>> {
             let table = head[at + 2..head.len().min(at + 2 + TABLE)]
                 .iter()
                 .any(|step| matches!(step.op, Op::Addr { .. }));
-            // arm64 2.0.3 sets a flag between the subtract and the compare.
             let subtracted = (at.saturating_sub(2)..at).rev().any(|from| {
                 subtracts(ix, &head[from]) == Some((reg, u64::from(FIRST_GATED)))
                     && head[from + 1..at]
@@ -177,7 +138,6 @@ pub fn settings_visibility(ix: &Index<'_>) -> Found<Vec<VisibilityGuard>> {
             )
         })
     };
-    // A compare with a span among the first instructions rejects nearly every function cheaply.
     let found = ix
         .heads(FRAME + OPENS, |head| {
             head[x86_frame(ix, head)..]
@@ -203,20 +163,12 @@ pub fn settings_visibility(ix: &Index<'_>) -> Found<Vec<VisibilityGuard>> {
     }
 }
 
-/// `is_page_visible` compiled as a tree of compares, as arm64 2.0.101557
-/// builds it, and the branches that make its last gated page always visible.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct VisibilityTree {
     pub page: u8,
     pub patches: Vec<CodePatch>,
 }
 
-/// [`VisibilityTree`] where [`settings_visibility`] finds no range guard.
-///
-/// The function compares the page with each gated page and returns a flag
-/// for those, else `true` from a `mov w, #1` block. The last gated page is
-/// the highest compared, and each `cmp page, #last; b.ne visible` becomes a
-/// `b visible`, so it no longer reaches its flag.
 pub fn settings_visibility_tree(ix: &Index<'_>) -> Found<VisibilityTree> {
     const OPENS: usize = 8;
     const MOST: usize = 0x200;
@@ -241,7 +193,6 @@ pub fn settings_visibility_tree(ix: &Index<'_>) -> Found<VisibilityTree> {
             pages.sort_unstable();
             pages.dedup();
             let &last = pages.last().filter(|_| pages.len() >= GATED)?;
-            // The visible block sets the result to 1 and joins the return.
             let visible = |target: usize| {
                 steps
                     .iter()
@@ -283,8 +234,6 @@ pub fn settings_visibility_tree(ix: &Index<'_>) -> Found<VisibilityTree> {
     })
 }
 
-/// `(dst, imm)` for `dst = src - imm` in 32 bits: `lea r32, [r - imm]` or
-/// `sub w, w, #imm`.
 fn subtracts(ix: &Index<'_>, step: &Step) -> Option<(Reg, u64)> {
     match step.native {
         #[cfg(desktop_locators)]
@@ -310,8 +259,6 @@ fn subtracts(ix: &Index<'_>, step: &Step) -> Option<(Reg, u64)> {
     }
 }
 
-/// `host::section`, which renders a settings page, and the offset of the
-/// active page byte in the state it renders.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Section {
     pub func: usize,
@@ -319,22 +266,12 @@ pub struct Section {
     pub args: SectionArgs,
 }
 
-/// How `host::section`'s arguments arrive at [`Section::func`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SectionArgs {
-    /// `fn(sret, state, data, vtable, window, cx)`.
     Direct,
-    /// `fn(sret, span: u16, &(state, data, vtable, window, cx))`, the render
-    /// inlined into the profiler span's closure.
     Packed,
 }
 
-/// The one function that loads both the Privacy and Notifications pages'
-/// loading ids, and the page byte it reads first.
-///
-/// The byte is read off `self` or a copy of it, at an offset a page byte sits
-/// at. 2.0.100825 dropped `account-loading`, which this used to find it by
-/// alone.
 pub fn settings_section(ix: &Index<'_>) -> Found<Section> {
     const HEAD: usize = 96;
 
@@ -348,17 +285,13 @@ pub fn settings_section(ix: &Index<'_>) -> Found<Section> {
         load(b"privacy-loading").and(&load(b"accessibility-loading"))
     }
     .one("settings page loading ids load")?;
-    // The hidden return pointer takes the first argument register on x86-64
-    // and x8 on arm64, so `self` arrives second or first.
     let this = ix.isa.slot_arg(0).ok_or("no self register")?;
-    // 2.0.100825 Linux spills `self` and reloads it before the read.
     let steps = &func.flat_steps()[..];
     let head = &steps[..steps.len().min(HEAD)];
     let page_load = |entry: Reg, from: usize| {
         let mut page_offset = None;
         flow::follow(ix.isa, &head[from..], entry, |step, holds| {
             match step.op {
-                // Build 2383 compares the byte in place.
                 Op::Load {
                     base,
                     offset,
@@ -408,38 +341,20 @@ pub fn settings_section(ix: &Index<'_>) -> Found<Section> {
     })
 }
 
-/// The User Settings sidebar's entry list, which Raven's row joins.
-///
-/// The sidebar render (the one loader of Log Out's `us-logout` id) moves each
-/// entry into a `Vec` through one push. Log Out's row comes from its own
-/// constructor right before its push, the last one.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SidebarRows {
-    /// The render, with [`settings_section`]'s arguments.
     pub sidebar: usize,
     pub sidebar_args: Option<usize>,
-    /// `fn(page: u8) -> u8`, the page whose row is selected for the active one
-    /// (a subpage's parent). The render only compares its result with its rows'
-    /// pages.
     pub selected: usize,
-    /// The pointer the render calls `selected` through, on Linux, where
-    /// `selected` is too short for an entry hook.
     pub selected_via: Option<usize>,
-    /// The render's call of `selected`, which macOS rewrites, calling it
-    /// directly with no room for an entry hook.
     pub selected_call: usize,
     pub push: VecPush,
-    /// `fn(out, id_ptr, id_len, &SharedString, icon: u16, selected: bool,
-    /// danger: bool, &closure)`, boxing the closure with Log Out's click.
     pub row: usize,
-    /// Log Out's click vtable, stored at `click_offset` after the box.
     pub click_vtable: usize,
     pub click_offset: usize,
-    /// Mana's gear icon, Raven's.
     pub gear: u16,
 }
 
-/// Native category constructor, Experience descriptor, and separator tag.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SidebarGroup {
     pub heading: usize,
@@ -447,16 +362,11 @@ pub struct SidebarGroup {
     pub kind: usize,
     pub separator: u32,
     pub icons: [u16; 5],
-    /// Where an inlined push keeps the `Vec`, as an offset from the entry the
-    /// category constructor fills. `len` is read again after the constructor
-    /// returns, so its hook can append before the category goes in.
     pub list: Option<isize>,
 }
 
 pub fn settings_sidebar_group(ix: &Index<'_>, rows: &SidebarRows) -> Found<SidebarGroup> {
     let sidebar = ix.func(rows.sidebar)?;
-    // arm64 pushes the separator through an outlined stub that sets up the
-    // push's arguments.
     let steps = sidebar.flat_steps();
     let (at, last) = category_descriptor(&steps, ix, b"USER_SETTINGS_UTILITY_SECTION")?;
     let (_, first) = category_descriptor(&steps, ix, b"USER_SETTINGS_USER_SECTION")?;
@@ -542,11 +452,6 @@ pub fn settings_sidebar_group(ix: &Index<'_>, rows: &SidebarRows) -> Found<Sideb
     })
 }
 
-/// `(entry, list)`, the frame slots of the entry every category constructor
-/// call fills and of the `Vec` the inlined push right after appends it to,
-/// reading `len` only once the constructor returns. The runtime appends at
-/// that offset from any entry the constructor fills, so the sidebar must be
-/// its only caller.
 fn inline_list(
     ix: &Index<'_>,
     sidebar: &Func<'_>,
@@ -608,14 +513,8 @@ fn category_kind(ix: &Index<'_>, addr: usize, key: &[u8]) -> Option<usize> {
     (kind <= 1 && len == key.len() && ix.image.read(text, len) == Some(key)).then_some(kind)
 }
 
-/// The sidebar render, its steps, and Log Out's row constructor and push.
-///
-/// 2.0.100825 also loads `us-logout` in a two-call id formatter, so the render
-/// is the one loader that builds a row and pushes it through a push it runs
-/// for every entry.
 fn sidebar_render<'ix>(ix: &'ix Index<'ix>) -> Found<(Func<'ix>, Vec<Step>, usize, usize)> {
     const ID: &[u8] = b"us-logout";
-    // Pages, headers, separators and Log Out all go through the push.
     const PUSHES: usize = 3;
 
     let decode = |sidebar: &Func<'ix>| -> Found<(Vec<Step>, usize, usize)> {
@@ -664,9 +563,6 @@ pub fn settings_sidebar_rows(ix: &Index<'_>, page_offset: usize) -> Found<Sideba
     let (sidebar, steps, row, push) = sidebar_render(ix)?;
     let push = VecPush::decode(ix, push)?;
     let entry_size = push.size();
-    // Flattened, and on arm64 ELF and PE builds the store may trail the
-    // address by a few steps (an outlined stub's moves, or stores scheduled
-    // between, 7 of them on Windows 2.0.101557).
     let row_steps = ix.func(row)?.flat_steps();
     let reach = if ix.isa == crate::index::Isa::Aarch64 && ix.image.function_starts.is_none() {
         8
@@ -697,11 +593,7 @@ pub fn settings_sidebar_rows(ix: &Index<'_>, page_offset: usize) -> Found<Sideba
         ));
     }
     let page = isize::try_from(page_offset).map_err(|err| err.to_string())?;
-    // Windows stores a drop flag between the load and the call, Linux doesn't.
-    // Linux may widen the load to the page's whole dword, straight into the
-    // first argument.
     let first = ix.isa.arg(0);
-    // Windows arm64 addresses the drop flag in its large frame with two adds.
     let gap = if ix.isa == crate::index::Isa::Aarch64 && ix.image.format == Format::Pe {
         5
     } else {
@@ -729,8 +621,6 @@ pub fn settings_sidebar_rows(ix: &Index<'_>, page_offset: usize) -> Found<Sideba
                 })
         })
         .collect::<Vec<_>>();
-    // macOS x86-64 2.0.101557 also maps the page through a lookup table for
-    // another use, where the selected-page map only compares.
     if selected.len() > 1 {
         selected.retain(|&(map, ..)| {
             ix.func(map).is_ok_and(|func| {
@@ -757,33 +647,16 @@ pub fn settings_sidebar_rows(ix: &Index<'_>, page_offset: usize) -> Found<Sideba
     })
 }
 
-/// What the settings pane's title names the active page with.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SettingsTitle {
-    /// The page-name function, `fn(page) -> Text` through the return slot,
-    /// [`SettingsLabel::func`].
     pub name: usize,
-    /// `fn(key, key_len, hash, &Default) -> Text` through the return slot,
-    /// which the page-name function ends in. `Default` is the English text,
-    /// `{ptr, len, 1, 0}`.
     pub translate: usize,
-    /// The pane header's render, `fn(state, ..) -> Header` through the return
-    /// slot on Windows and macOS, a closure Linux inlines it into, or the
-    /// title helper ([`SettingsTitle::takes_page`]).
     pub header: usize,
-    /// The header's call of the page-name function for the title.
     pub call: usize,
-    /// Which argument holds the settings state the header reads the active
-    /// page from: the first on macOS before 2498, else the second, after a
-    /// closure slot the header takes.
     pub state_arg: usize,
-    /// Whether `header` is 2.0.100825's title helper, `fn(page) -> Titles`
-    /// through the return slot, whose `state_arg` is the page itself.
     pub takes_page: bool,
 }
 
-/// `row(out, id, id_len, label, icon, selected, danger, closure) -> out`, as
-/// the runtime's `RowFn` calls it.
 const ROW: Abi = Abi::sret(&[
     Arg::Ptr,
     Arg::Scalar,
@@ -794,29 +667,14 @@ const ROW: Abi = Abi::sret(&[
     Arg::Ptr,
 ]);
 
-/// `translate(out, key, key_len, hash, default) -> out`, as the runtime's
-/// `TranslateFn` calls it.
 const TRANSLATE: Abi = Abi::sret(&[Arg::Ptr, Arg::Scalar, Arg::Scalar, Arg::Ptr]);
 
-/// The page-name function, the translate call each page's case shares (right
-/// after the key's hash is loaded), and the header that names the active
-/// page.
-///
-/// The header is the one caller besides the sidebar that reads the active
-/// page byte as it opens. It names the page's parent, then the page, so its
-/// last call of the page-name function is the title's. 2.0.100825 moved both
-/// names into a helper the header passes the page byte, which [`title_helper`]
-/// finds instead.
 pub fn settings_title(ix: &Index<'_>, page_offset: usize) -> Found<SettingsTitle> {
     const SETUP: usize = 8;
-    // macOS opens the header with outlined saves, and Windows arm64 with a
-    // stack probe, before the page read.
     const STATE_HEAD: usize = 64;
 
     let name = ix.func(settings_label(ix)?.func)?;
     let hash = ix.isa.slot_arg(2).ok_or("no hash register")?;
-    // 2.0.101321's macOS build loads the key, hash and English default in
-    // outlined stubs, so a stub can be the last call after the hash.
     let steps = name.flat_steps();
     let translate = steps
         .iter()
@@ -841,13 +699,11 @@ pub fn settings_title(ix: &Index<'_>, page_offset: usize) -> Found<SettingsTitle
 
     let sidebar = sidebar_render(ix)?.0.start;
     let page = isize::try_from(page_offset).map_err(|err| err.to_string())?;
-    // Windows arm64 spills more registers before the read.
     let head = if ix.isa == crate::index::Isa::Aarch64 && ix.image.format == Format::Pe {
         64
     } else {
         40
     };
-    // ELF builds call it through a pointer slot.
     let through = ix
         .image
         .pointers_to(name.start)
@@ -914,16 +770,11 @@ pub fn settings_title(ix: &Index<'_>, page_offset: usize) -> Found<SettingsTitle
     })
 }
 
-/// The title helper and the argument its page arrives in: the caller of the
-/// page-name function that names two pages, a parent it looks up and then
-/// the page it was passed, still in the page argument at the second call.
 fn title_helper<'ix>(
     ix: &'ix Index<'ix>,
     name: usize,
     callers: &[Func<'ix>],
 ) -> Found<(Func<'ix>, usize)> {
-    // The page follows the return slot, which x86-64 passes first and arm64
-    // in x8.
     let page = ix.isa.slot_arg(0).ok_or("no page register")?;
     let arg = (0..4)
         .find(|&arg| ix.isa.arg(arg) == Some(page))
@@ -945,11 +796,6 @@ fn title_helper<'ix>(
     Ok((ix.func(only(helpers, "settings title helper")?)?, arg))
 }
 
-/// A Mana icon's number, by its name in a table of every icon's name, in
-/// order. Windows has the enum's `Debug` tables (each name's length, then a
-/// pointer to each); Linux has an array of records that start with the name's
-/// pointer and length. Names may share bytes with other strings, so Log Out's
-/// `DoorExit` finds the table by a pointer to it that sits in one.
 fn mana_icon(ix: &Index<'_>, name: &str) -> Found<u16> {
     const ANCHOR: &[u8] = b"DoorExit";
     const LONGEST: usize = 64;
@@ -974,8 +820,6 @@ fn mana_icon(ix: &Index<'_>, name: &str) -> Found<u16> {
         }
         (start, end)
     };
-    // Record tables are `(ptr, len)` pairs the index already holds; only
-    // Windows' split tables need the whole-image scans.
     let records = ix
         .strs()
         .iter()
@@ -985,7 +829,6 @@ fn mana_icon(ix: &Index<'_>, name: &str) -> Found<u16> {
         .flat_map(|anchor| ix.text(anchor))
         .flat_map(|at| image.pointers_to(at));
     for slot in records.chain(anywhere) {
-        // Windows: a run of pointers right after a run of as many lengths.
         let (start, end) = run(slot, width, &points);
         let count = (end - start) / width;
         if let Some(lengths) = start.checked_sub(count * width) {
@@ -999,7 +842,6 @@ fn mana_icon(ix: &Index<'_>, name: &str) -> Found<u16> {
                 return u16::try_from(index).map_err(|err| err.to_string());
             }
         }
-        // Linux: `(ptr, len, ..)` records a fixed stride apart.
         let record = |at: usize| {
             points(at)
                 && image
@@ -1028,7 +870,6 @@ fn mana_icon(ix: &Index<'_>, name: &str) -> Found<u16> {
     Err(format!("no Mana icon named {name}"))
 }
 
-/// The pointer an x86 `call [rip + slot]` goes through.
 fn call_slot(ix: &Index<'_>, step: &Step) -> Option<usize> {
     match step.native {
         #[cfg(desktop_locators)]
@@ -1043,8 +884,6 @@ fn call_slot(ix: &Index<'_>, step: &Step) -> Option<usize> {
     }
 }
 
-/// The index of `name` among `count` names, if the one at `found` is the
-/// `DoorExit` that found them and there are enough to be every icon.
 fn named<'a>(
     count: usize,
     found: usize,
@@ -1061,19 +900,8 @@ fn named<'a>(
     (0..count).find(|&index| name_of(index) == Some(name.as_bytes()))
 }
 
-/// Settings' page-changed handler, `fn(state, cx)`.
-///
-/// It is one of the functions that can panic in
-/// `nav/settings/user/host/load.rs`, reads the page byte early, and at least
-/// three page setters call it right after storing it.
-///
-/// Before 2.0.100825 the setters a sidebar row runs stored and called it
-/// unconditionally, so clicking the page already shown called it too.
 pub fn settings_page_changed(ix: &Index<'_>, page_offset: usize) -> Found<usize> {
-    // The read is instruction 20 on Win64, after the frame and two field loads,
-    // and 46 on newer Linux x64 builds.
     const HEAD: usize = 64;
-    // Setters run one or two calls between the store and the handler's call.
     const REACH: usize = 16;
     const SETTERS: usize = 3;
 
@@ -1113,31 +941,18 @@ pub fn settings_page_changed(ix: &Index<'_>, page_offset: usize) -> Found<usize>
     one("settings page-changed handler", &found)
 }
 
-/// Discord's page setter and the select a sidebar row runs before it.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct PageSelect {
-    /// `fn(state: &mut HostState, page: u8, cx: &mut Context<HostState>)`,
-    /// which stores the page and runs the page-changed handler.
     pub setter: usize,
-    /// `fn(state, page: u8, cx) -> u8`, which every row click runs with its
-    /// page, the one already shown too, and whose answer decides whether its
-    /// caller runs `setter`.
     pub select: usize,
 }
 
-/// Discord's page setter and the select its callers gate it on.
-///
-/// The setter is the one caller of the page-changed handler (`changed`) that
-/// stores its second argument into its first at the page offset and that a
-/// select gates. The select is the last call before a call of the setter,
-/// followed by a compare and a branch.
 pub fn settings_page_select(
     ix: &Index<'_>,
     page_offset: usize,
     changed: usize,
 ) -> Found<PageSelect> {
     const HEAD: usize = 160;
-    // The select's call, compare and branch, and the setter's arguments.
     const REACH: usize = 12;
 
     let offset = isize::try_from(page_offset).map_err(|err| err.to_string())?;
@@ -1170,8 +985,6 @@ pub fn settings_page_select(
         .collect::<Vec<_>>();
     setters.sort_unstable();
     setters.dedup();
-    // 2498 has a second setter, which stores the page and runs the handler
-    // alone, and nothing gates it on a select.
     let mut gated = Vec::new();
     for setter in setters {
         let selects = page_selects(ix, setter, REACH)?;
@@ -1187,8 +1000,6 @@ pub fn settings_page_select(
     })
 }
 
-/// The calls `setter`'s callers make right before calling it, within `reach`
-/// steps, whose answer they compare and branch on.
 fn page_selects(ix: &Index<'_>, setter: usize, reach: usize) -> Found<Vec<usize>> {
     let mut selects = Vec::new();
     for caller in ix.func(setter)?.callers().iter() {
@@ -1206,8 +1017,6 @@ fn page_selects(ix: &Index<'_>, setter: usize, reach: usize) -> Found<Vec<usize>
             else {
                 continue;
             };
-            // The answer is copied or narrowed (arm64's `and w, w0, #0xff`)
-            // before the compare, so any compare after the call counts.
             let compared = steps[call + 1..at]
                 .iter()
                 .any(|step| matches!(step.op, Op::Cmp { .. }));
@@ -1222,27 +1031,17 @@ fn page_selects(ix: &Index<'_>, setter: usize, reach: usize) -> Found<Vec<usize>
     Ok(selects)
 }
 
-/// The client's own message deletes, found from the `MESSAGE_DELETE` handler.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct OptimisticDelete {
-    /// The one other caller of callees only the handler and it call.
     pub sibling: usize,
     pub sibling_ids: DeleteIds,
-    /// Whether only the dismissal of ephemeral messages runs the sibling, as
-    /// on 2498 and 2.0.100825, which delete your own message through pending
-    /// actions ([`super::pending`]).
     pub sibling_ephemeral: bool,
-    /// `Store::delete_message`, which the message menu runs, and its copies
-    /// for other message maps, sorted.
     pub deletes: Vec<usize>,
     pub deletes_ids: DeleteIds,
     pub deletes_ephemeral: bool,
 }
 
 impl OptimisticDelete {
-    /// The deletes to hook and their ids, the platform's `preferred` role
-    /// first: the ones that take a message id and that more than the
-    /// dismissal of ephemeral messages runs.
     #[must_use]
     pub fn hooked(&self, sibling_first: bool) -> Option<(Vec<usize>, DeleteIds)> {
         let sibling = (vec![self.sibling], self.sibling_ids, self.sibling_ephemeral);
@@ -1263,8 +1062,6 @@ impl OptimisticDelete {
     }
 }
 
-/// Whether every caller of `func` is the dismissal of ephemeral messages,
-/// which loads its refusal for other messages.
 fn dismisses_ephemeral(ix: &Index<'_>, func: usize) -> bool {
     const REFUSAL: &[u8] = b"not an ephemeral message";
     let refuses = |caller: &Func<'_>| {
@@ -1279,22 +1076,14 @@ fn dismisses_ephemeral(ix: &Index<'_>, func: usize) -> bool {
     })
 }
 
-/// Where a delete takes the channel and message ids.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DeleteIds {
-    /// `(store, ids: &[&u64; 2], meta) -> bool`.
     Array,
-    /// `&channel` and `&message` in integer arguments `channel` and `message`,
-    /// counted the x86-64 way: with `sret` the return slot comes first, on
-    /// arm64 too, where it arrives in `x8`. `(store, keys, key_count, &channel,
-    /// &message, meta) -> bool` from build 2383, and `(sret, store, keys,
-    /// key_count, _, _, &channel, &message, meta)` from 2.0.100825.
     Args {
         channel: u8,
         message: u8,
         sret: bool,
     },
-    /// No message id, as the delete of a channel's unsent messages takes.
     NoMessage,
 }
 
@@ -1305,7 +1094,6 @@ impl DeleteIds {
     }
 }
 
-/// Whether `step` reads a register `holds` matches.
 fn reads(step: &Step, holds: &dyn Fn(Reg) -> bool) -> bool {
     match step.op {
         Op::Load { base, .. }
@@ -1329,9 +1117,6 @@ fn reads(step: &Step, holds: &dyn Fn(Reg) -> bool) -> bool {
     }
 }
 
-/// [`DeleteIds`] from the integer arguments `func` reads. The last is the
-/// lock's metadata, the two before it the ids when it loads a word through
-/// both, and the three-argument form never reads a fourth.
 fn delete_ids(ix: &Index<'_>, func: &Func<'_>) -> DeleteIds {
     const MOST: usize = 16;
     let steps = super::framed_steps(func);
@@ -1389,7 +1174,6 @@ fn delete_ids(ix: &Index<'_>, func: &Func<'_>) -> DeleteIds {
     let (Some(channel), Some(message)) = (meta.checked_sub(2), meta.checked_sub(1)) else {
         return DeleteIds::NoMessage;
     };
-    // arm64's slot in `x8` is no argument register, so it shifts the rest.
     let shift = usize::from(sret && ix.isa == crate::index::Isa::Aarch64);
     match (u8::try_from(channel + shift), u8::try_from(message + shift)) {
         (Ok(channel_at), Ok(message_at)) if derefs[channel] && derefs[message] => DeleteIds::Args {
@@ -1401,19 +1185,8 @@ fn delete_ids(ix: &Index<'_>, func: &Func<'_>) -> DeleteIds {
     }
 }
 
-/// `Store::delete_message` and its sibling, from the `MESSAGE_DELETE` handler.
-///
-/// A sibling shares at least 3 callees with the handler, one of them called
-/// by nothing else. The delete takes the sibling's lock, its first call, and
-/// then removes through the handler's map delete, the shared callee with the
-/// fewest callers beyond two, some time after the call the sibling makes
-/// right before it (2383 calls more in between). Other siblings exist, and
-/// only the store's has such a delete. A copy makes the same calls but one,
-/// its map's removal (every build seen has one).
 pub fn optimistic_delete<'ix>(ix: &'ix Index<'ix>, handler: Func<'ix>) -> Found<OptimisticDelete> {
     const SHARED: usize = 3;
-    // The map deletes have under 10 call sites on every build seen, allocators
-    // and drops hundreds of thousands, whose caller sets cost 110 ms on macOS.
     const MANY: usize = 64;
 
     let mut shared = handler.calls();
@@ -1456,9 +1229,6 @@ pub fn optimistic_delete<'ix>(ix: &'ix Index<'ix>, handler: Func<'ix>) -> Found<
             .collect::<Vec<_>>();
         removes.sort_by_key(|(remove, callers)| (callers.len(), *remove));
         removes.dedup_by_key(|(remove, _)| *remove);
-        // macOS x86-64 2.0.101557 has the sibling call another shared callee
-        // with fewer callers that the delete doesn't, so the last tier tries the
-        // next ones too.
         removes.truncate(if any_remove { removes.len() } else { 1 });
         removes.into_iter().find_map(|(remove, callers)| {
             let until = |calls: &[usize]| calls.iter().position(|&callee| callee == remove);
@@ -1491,8 +1261,6 @@ pub fn optimistic_delete<'ix>(ix: &'ix Index<'ix>, handler: Func<'ix>) -> Found<
         );
     }
     if found.is_empty() {
-        // 100825 on macOS calls the removal straight from the handler, the
-        // store's delete and the channel's, so each finds the other beside it.
         found = found_in(&paired_siblings(handler.start, &parents), false);
         found.retain(|&(sibling, _)| {
             ix.func(sibling)
@@ -1500,8 +1268,6 @@ pub fn optimistic_delete<'ix>(ix: &'ix Index<'ix>, handler: Func<'ix>) -> Found<
         });
     }
     if found.is_empty() {
-        // macOS x86-64 2.0.101557's sibling calls only two of the shared
-        // callees, so only one delete beside a sibling taking the message counts.
         found = found_in(&wider_siblings(handler.start, &parents, &siblings, 2), true);
         lone_deletes(ix, &mut found);
     }
@@ -1526,8 +1292,6 @@ pub fn optimistic_delete<'ix>(ix: &'ix Index<'ix>, handler: Func<'ix>) -> Found<
     })
 }
 
-/// `delete` and its copies, the callers of its rarest callee that make the
-/// same calls but one, sorted.
 fn copies(ix: &Index<'_>, delete: &Func<'_>) -> Found<Vec<usize>> {
     let calls = delete.calls();
     let anchor = calls
@@ -1555,9 +1319,6 @@ fn copies(ix: &Index<'_>, delete: &Func<'_>) -> Found<Vec<usize>> {
     Ok(deletes)
 }
 
-/// Keeps the siblings taking the message with one delete beside them, past
-/// the pairs that each find the other as their delete, as two of the store's
-/// other siblings do. The store's delete is no sibling of its own.
 fn lone_deletes(ix: &Index<'_>, found: &mut Vec<(usize, Vec<usize>)>) {
     found.retain(|(sibling, deletes)| {
         deletes.len() == 1
@@ -1577,8 +1338,6 @@ fn lone_deletes(ix: &Index<'_>, found: &mut Vec<(usize, Vec<usize>)>) {
     found.retain(|(sibling, _)| !mutual.contains(sibling));
 }
 
-/// Callers of at least `least` of the handler's shared callees, past `siblings`.
-/// Newer builds call the once-unique callee from elsewhere too.
 fn wider_siblings(
     handler: usize,
     parents: &HashMap<usize, Funcs<'_>>,
@@ -1600,8 +1359,6 @@ fn wider_siblings(
     wider
 }
 
-/// The two other callers of each of the handler's callees that only three
-/// functions call.
 fn paired_siblings(handler: usize, parents: &HashMap<usize, Funcs<'_>>) -> Vec<usize> {
     let mut paired = parents
         .values()
@@ -1618,20 +1375,12 @@ fn paired_siblings(handler: usize, parents: &HashMap<usize, Funcs<'_>>) -> Vec<u
     paired
 }
 
-/// [`optimistic_delete`] from the gateway registry's `MESSAGE_DELETE` entry.
 pub fn optimistic_delete_of<'ix>(ix: &'ix Index<'ix>) -> Found<OptimisticDelete> {
     let registry = ix.registry()?;
     let id = registry.id("MESSAGE_DELETE").ok_or("no MESSAGE_DELETE")?;
     optimistic_delete(ix, ix.func(registry.entry(id).handler)?)
 }
 
-/// Discord's generic user-setting setter, `fn(sret, client, key, key_len, value)` in
-/// `ops/settings.rs`.
-///
-/// It is the `ops/settings.rs` function with several callers that calls one helper
-/// dozens of times: each dotted-key branch validates its value and calls the same
-/// apply helper. The result is an 0x80-byte `Result` whose error enum leaves
-/// `0xFFFFFFFF` as the niche encoding of `Ok(())`.
 pub fn user_settings_set(ix: &Index<'_>) -> Found<usize> {
     const CALLERS: usize = 2;
     const REPEATS: usize = 20;
@@ -1662,13 +1411,6 @@ pub fn user_settings_set_legacy(ix: &Index<'_>) -> Found<usize> {
     Ok(setter)
 }
 
-/// The Settings layer's render, `fn(sret: *mut AnyElement, layer, window, cx)`.
-///
-/// The one function that loads both its `layer-trap-` focus-trap id and
-/// `settings-layer`, or on 2.0.101557 macOS x64 the `settings-layer` loader
-/// calling the focus trap's builder. It draws above
-/// `Workspace::render_overlays`, so plugin modals opened over Settings go
-/// inside it.
 pub fn settings_layer(ix: &Index<'_>) -> Found<usize> {
     const LAYER: &[u8] = b"settings-layer";
     const TRAP: &[u8] = b"layer-trap-";

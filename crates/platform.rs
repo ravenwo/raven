@@ -1,6 +1,3 @@
-//! Target groups the desktop crates gate on, emitted as cfgs by their build
-//! scripts since `cfg` has no aliases.
-
 use std::env;
 
 pub fn aliases() {

@@ -1,55 +1,21 @@
-//! Phoenix's pending message actions, which delete your own message on 2498
-//! and 2.0.100825.
-//!
-//! Deleting a message from the menu first records a pending delete
-//! (`libdiscord.pending_message_actions`, kept across restarts), which takes
-//! the row off the screen right away, then sends the request and, once the
-//! server confirms it, removes the message from the store. Neither step goes
-//! through the gateway registry, so the runtime hooks both to keep a message a
-//! plugin's `MESSAGE_DELETE` hook keeps.
-
 use crate::{
     Found,
     index::{Func, Index},
 };
 
 const KEY: &[u8] = b"libdiscord.pending_message_actions";
-/// What the save logs. Its load logs nothing of the kind.
 const SAVE: &[u8] = b"pending message actions";
-/// The routes every call to [`PendingDelete::record`] builds its request from.
 const ENDPOINTS: &str = "http/src/endpoints.rs";
-/// The client's message operations, which remove a deleted message.
 const MESSAGES: &str = "client/src/ops/messages.rs";
-/// The startup replay of actions a previous run left pending.
 const REFUSED: &[u8] = b"a pending message edit or delete was refused";
 
-/// The two functions a delete of your own message runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PendingDelete {
-    /// `fn(store, channel: u64, message: u64, action: *mut Action) -> (tag,
-    /// id)`, Rust's pair return in the first two return registers. It owns
-    /// `*action`, whose first word is `-1` for a delete, and returns tag `0`
-    /// when it recorded nothing, which every caller handles.
     pub record: usize,
-    /// `fn(store, channel: u64, message: u64)`, which takes a confirmed
-    /// delete's message out of the store. The startup replay calls it too.
     pub remove: usize,
-    /// A copy of `remove` only the startup replay calls (macOS x86-64
-    /// 2.0.101557), with `remove`'s signature.
     pub replay_remove: Option<usize>,
 }
 
-/// Locates [`PendingDelete`].
-///
-/// The action list's load and save are the two functions that name its
-/// storage key, directly or through a stored `&str` (Windows), the save also
-/// naming the list in its log. `record` is the one function calling both that
-/// calls no other such function (the others resolve actions by id through a
-/// shared helper), whose callers build a request from `http/src/endpoints.rs`
-/// (all but one async body on macOS from 2.0.101056) and none of which is
-/// such a function. `remove` is the one function that can panic in
-/// `client/src/ops/messages.rs` and has two callers, the startup replay and a
-/// function a caller of `record` calls.
 pub fn pending_delete(ix: &Index<'_>) -> Found<PendingDelete> {
     let keyed = key_users(ix);
     let save = keyed
@@ -77,7 +43,6 @@ pub fn pending_delete(ix: &Index<'_>) -> Found<PendingDelete> {
     let [load] = load[..] else {
         return Err(format!("pending actions load matched {} times", load.len()));
     };
-    // Linux arm64 calls through outlined stubs.
     let both = load.flat_callers().and(&save.flat_callers());
     let starts = both.iter().map(|func| func.start).collect::<Vec<_>>();
     let routed = ix
@@ -162,10 +127,6 @@ pub fn pending_delete(ix: &Index<'_>) -> Found<PendingDelete> {
     })
 }
 
-/// The removal where its confirm wrapper is inlined (macOS x86-64
-/// 2.0.101557): its callers are the startup replay, functions in the record's
-/// flow and the confirm paths, which that flow doesn't reach. The replay's
-/// other message operations are called only from the replay and that flow.
 fn wrapped_removes(
     ix: &Index<'_>,
     replay: &Func<'_>,
@@ -227,9 +188,6 @@ fn confirmed_removes(
     removes
 }
 
-/// The replayed `messages.rs` function only the replay calls whose calls are
-/// `remove`'s with at most one left out, a second copy of the removal, or
-/// `None` when no function is.
 fn replay_copy(
     ix: &Index<'_>,
     replay: &Func<'_>,
@@ -265,9 +223,6 @@ fn replay_copy(
     }
 }
 
-/// The functions that load the storage key's first byte or a stored `&str` of
-/// it. macOS pools the storage keys, so loads of the key before it fall
-/// within a literal's reach of this one.
 fn key_users<'ix>(ix: &'ix Index<'ix>) -> Vec<Func<'ix>> {
     let mut found = Vec::new();
     for hit in ix.text(KEY) {
@@ -283,7 +238,6 @@ fn key_users<'ix>(ix: &'ix Index<'ix>) -> Vec<Func<'ix>> {
     found
 }
 
-/// Whether `func` loads the literal holding `needle`.
 fn names(ix: &Index<'_>, func: &Func<'_>, needle: &[u8]) -> bool {
     ix.literal(needle)
         .iter()

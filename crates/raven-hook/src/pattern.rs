@@ -2,11 +2,6 @@ use std::fmt;
 
 use memchr::memmem;
 
-/// A byte-pattern signature such as `"48 8B ?? ?? 89"`. `??` and `?` match
-/// any byte.
-///
-/// Patterns are checked when the constant is evaluated, so a typo fails the
-/// build.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Pattern(&'static str);
 
@@ -55,8 +50,6 @@ impl Pattern {
         Self(source)
     }
 
-    /// A pattern typed at runtime, like in the debug shell. Each one leaks its
-    /// text, which the debug tools can afford.
     #[must_use]
     pub fn leak(source: String) -> Option<Self> {
         valid(&source).then(|| Self(Box::leak(source.into_boxed_str())))
@@ -72,9 +65,6 @@ impl Pattern {
             .collect()
     }
 
-    /// Offsets in `haystack` where the whole pattern matches. The longest
-    /// literal run is located with `memmem`, then each candidate is checked byte
-    /// by byte.
     #[must_use]
     pub fn find_in(self, haystack: &[u8]) -> Vec<usize> {
         let tokens = self.tokens();

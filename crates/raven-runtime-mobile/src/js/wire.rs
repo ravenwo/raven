@@ -1,5 +1,3 @@
-//! Conversions between JS values and Phoenix's tagged wire values.
-
 use std::str::FromStr;
 
 use rquickjs::{

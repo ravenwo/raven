@@ -15,7 +15,6 @@ const ERROR_IO_PENDING: u32 = 997;
 const WAIT_OBJECT_0: u32 = 0;
 const WRITE_WAIT: Duration = Duration::from_secs(5);
 
-/// `OVERLAPPED`, for reads and writes that can be cancelled on a deadline.
 #[repr(C)]
 struct Overlapped {
     internal: usize,
@@ -97,7 +96,6 @@ pub struct Pipe {
 
 impl Drop for Pipe {
     fn drop(&mut self) {
-        // SAFETY: both handles are owned by this Pipe and closed once.
         unsafe {
             CancelIoEx(self.handle, ptr::null());
             CloseHandle(self.event);
@@ -108,17 +106,14 @@ impl Drop for Pipe {
 
 impl Pipe {
     fn new(handle: isize) -> Option<Self> {
-        // SAFETY: null attributes and name ask for an unnamed manual-reset event.
         let event = unsafe { CreateEventW(ptr::null(), 1, 0, ptr::null()) };
         if event == 0 || event == INVALID_HANDLE {
-            // SAFETY: `handle` is an open handle this function was given.
             unsafe { CloseHandle(handle) };
             return None;
         }
         Some(Self { handle, event })
     }
 
-    /// The first `discord-ipc-N` pipe this process serves, if any.
     pub fn ours() -> Option<Self> {
         let me = std::process::id();
         (0..SLOTS).find_map(|slot| {
@@ -126,7 +121,6 @@ impl Pipe {
                 .encode_utf16()
                 .chain(Some(0))
                 .collect::<Vec<_>>();
-            // SAFETY: `name` is a NUL-terminated wide string that outlives the call.
             let handle = unsafe {
                 CreateFileW(
                     name.as_ptr(),
@@ -143,15 +137,11 @@ impl Pipe {
             }
             let pipe = Self::new(handle)?;
             let mut server = 0;
-            // SAFETY: `handle` is an open pipe handle that `pipe` closes on drop.
             let known = unsafe { GetNamedPipeServerProcessId(pipe.handle, &raw mut server) } != 0;
             (known && server == me).then_some(pipe)
         })
     }
 
-    /// Waits for an overlapped operation `started` to finish within `wait_ms`.
-    /// A timeout or failure cancels it and waits for it to end, so the event
-    /// and handle can be reused or closed safely.
     fn complete(&self, overlapped: &mut Overlapped, started: i32, wait_ms: u32) -> Option<usize> {
         let mut done = 0_u32;
         let finished = started != 0
@@ -160,12 +150,9 @@ impl Pipe {
                     && WaitForSingleObject(self.event, wait_ms) == WAIT_OBJECT_0
             };
         if finished {
-            // SAFETY: `overlapped` is this operation's struct and `done` is writable.
             let ok = unsafe { GetOverlappedResult(self.handle, overlapped, &raw mut done, 0) };
             return (ok != 0).then_some(done as usize);
         }
-        // SAFETY: cancelling an operation that already failed is a no-op, and
-        // waiting after the cancel reaps it.
         unsafe {
             CancelIoEx(self.handle, overlapped);
             GetOverlappedResult(self.handle, overlapped, &raw mut done, 1);
@@ -183,8 +170,6 @@ impl Pipe {
                 return false;
             }
             let mut overlapped = Overlapped::new(self.event);
-            // SAFETY: `rest` outlives the call, and the operation is finished,
-            // cancelled or reaped before `overlapped` is dropped.
             let started = unsafe {
                 ResetEvent(self.event);
                 WriteFile(
@@ -205,7 +190,6 @@ impl Pipe {
 
     fn available(&self) -> Option<usize> {
         let mut available = 0;
-        // SAFETY: `self.handle` is an open pipe handle and `available` is writable.
         let ok = unsafe {
             PeekNamedPipe(
                 self.handle,
@@ -239,8 +223,6 @@ impl Pipe {
             }
             let rest = &mut out[at..];
             let mut overlapped = Overlapped::new(self.event);
-            // SAFETY: `rest` is valid for writes, and the operation is
-            // finished, cancelled or reaped before `overlapped` is dropped.
             let started = unsafe {
                 ResetEvent(self.event);
                 ReadFile(
@@ -303,7 +285,6 @@ mod tests {
         while at < bytes.len() {
             let rest = &bytes[at..];
             let mut written = 0;
-            // SAFETY: `rest` is readable and `written` is writable.
             let ok = unsafe {
                 WriteFile(
                     handle,
@@ -326,7 +307,6 @@ mod tests {
         while at < out.len() {
             let rest = &mut out[at..];
             let mut read = 0;
-            // SAFETY: `rest` is writable and `read` is writable.
             let ok = unsafe {
                 ReadFile(
                     handle,
@@ -357,15 +337,12 @@ mod tests {
         Some((op, serde_json::from_slice(&body).unwrap_or(Json::Null)))
     }
 
-    /// Creates a byte-mode `discord-ipc-N` pipe on a free slot, served by this
-    /// process like Discord's own.
     fn create_pipe() -> Option<isize> {
         (0..SLOTS).rev().find_map(|slot| {
             let name = format!(r"\\.\pipe\discord-ipc-{slot}")
                 .encode_utf16()
                 .chain(Some(0))
                 .collect::<Vec<_>>();
-            // SAFETY: `name` is NUL-terminated and outlives the call.
             let handle = unsafe {
                 CreateNamedPipeW(
                     name.as_ptr(),
@@ -383,22 +360,17 @@ mod tests {
     }
 
     fn accept(handle: isize) -> bool {
-        // SAFETY: `handle` is a listening pipe handle.
         let ok = unsafe { ConnectNamedPipe(handle, ptr::null_mut()) };
-        // SAFETY: reads the error of the failed call above.
         ok != 0 || unsafe { GetLastError() } == ERROR_PIPE_CONNECTED
     }
 
     fn close(handle: isize) {
-        // SAFETY: `handle` is this test's pipe handle and is closed once.
         unsafe {
             DisconnectNamedPipe(handle);
             CloseHandle(handle);
         }
     }
 
-    /// Serves two sessions: one accepted activity that is then cleared, and
-    /// one application Discord refuses.
     fn serve(ready: impl Fn(), worked: mpsc::Sender<bool>) {
         let result = (|| -> Option<()> {
             let handle = create_pipe()?;
@@ -456,8 +428,6 @@ mod tests {
             ) {
                 return None;
             }
-            // Wait until the client has read the refusal before disconnecting,
-            // which would discard anything it left unread.
             unsafe { FlushFileBuffers(handle) };
             close(handle);
             Some(())

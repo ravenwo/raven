@@ -1,6 +1,3 @@
-//! `raven.discord.onRequest` and `onResponse`, hooks on Phoenix's own API
-//! traffic.
-
 use std::sync::{Arc, Mutex, PoisonError, mpsc::Sender};
 
 use rquickjs::{CatchResultExt, Ctx, Exception, Function, Object, Value};
@@ -12,8 +9,6 @@ use crate::{
 };
 
 impl Engine {
-    /// Runs matching `raven.discord.onRequest` hooks (sync or async) on an
-    /// outgoing Discord API request, settling their action on `verdict`.
     pub fn intercept_request(
         &self,
         matched: &[u64],
@@ -33,8 +28,6 @@ impl Engine {
         self.with(|ctx| run_request_chain(&ctx, chain));
     }
 
-    /// Runs matching `raven.discord.onResponse` hooks (sync or async) on an
-    /// incoming Discord API reply, sending the final body through `done`.
     pub fn intercept_response(
         &self,
         matched: Vec<u64>,
@@ -71,8 +64,6 @@ fn body_refused(ctx: &Ctx<'_>, plugin: &str, before: &[u8], after: &[u8]) -> boo
     before != after && rewrite_refused(ctx, plugin, "onResponse", &scan(before), &scan(after))
 }
 
-/// Extracts a replacement body from `{ body: string | object }` returned by
-/// `onRequest` / `onResponse`.
 fn extract_hook_body<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> Option<Vec<u8>> {
     let obj = value.as_object()?;
     let new_body = obj.get::<_, Value<'js>>("body").ok()?;
@@ -89,9 +80,6 @@ fn extract_hook_body<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> Option<Vec<u8>>
         .map(String::into_bytes)
 }
 
-/// Extracts a replacement status from `{ status: number }` returned by
-/// `onResponse`: lets a hook turn a Discord 404 into a 200 with a body of its
-/// own. Out-of-range values leave the reply's status alone.
 fn extract_hook_status(value: &Value<'_>) -> Option<i32> {
     let status = value
         .as_object()?
@@ -101,10 +89,6 @@ fn extract_hook_status(value: &Value<'_>) -> Option<i32> {
     (100..=599).contains(&status).then_some(status)
 }
 
-/// Extracts `{ response: { status?, body? } }` returned by `onRequest`, which
-/// answers the request without sending it. A body that fails to serialize
-/// (a throwing getter, a cycle) refuses the response, so it never reads as an
-/// empty 200.
 fn extract_hook_response<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -136,8 +120,6 @@ fn extract_hook_response<'js>(
     Some((status, body))
 }
 
-/// What the rest of a request chain needs. Dropping it settles the body as
-/// the hooks so far left it.
 struct RequestChain {
     remaining: Vec<u64>,
     method: String,
@@ -158,8 +140,6 @@ impl Drop for RequestChain {
 }
 
 impl RequestChain {
-    /// Applies one hook's result, and returns `false` when it dropped the
-    /// request.
     fn apply<'js>(&mut self, ctx: &Ctx<'js>, plugin: &str, result: &Value<'js>) -> bool {
         if result.as_bool() == Some(false) {
             self.verdict.settle(discord::RequestAction::Drop);
@@ -181,7 +161,6 @@ impl RequestChain {
     }
 }
 
-/// Chains matching `onRequest` hooks like [`run_response_chain`].
 fn run_request_chain<'js>(ctx: &Ctx<'js>, mut chain: RequestChain) {
     while !chain.remaining.is_empty() {
         let hook_id = chain.remaining.remove(0);
@@ -248,8 +227,6 @@ fn run_request_chain<'js>(ctx: &Ctx<'js>, mut chain: RequestChain) {
     }
 }
 
-/// What the rest of a response chain needs. A promise's fulfil and reject
-/// handlers share one, and whichever runs first takes it.
 struct Pending {
     remaining: Vec<u64>,
     method: String,
@@ -263,9 +240,6 @@ fn take_pending<T>(shared: &Mutex<Option<T>>) -> Option<T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner).take()
 }
 
-/// Chains matching `onResponse` hooks sequentially, supporting both synchronous
-/// and Promise-returning handlers without blocking Phoenix's `wasm-guest`
-/// thread.
 fn run_response_chain<'js>(ctx: &Ctx<'js>, mut pending: Pending) {
     while !pending.remaining.is_empty() {
         let hook_id = pending.remaining.remove(0);
@@ -339,8 +313,6 @@ fn run_response_chain<'js>(ctx: &Ctx<'js>, mut pending: Pending) {
         })();
         if let Err(err) = attach.catch(ctx) {
             log::error!("[{plugin}] onResponse promise: {err}");
-            // Dropping the sender causes `run_response_hooks` to deliver the
-            // original frame.
             drop(take_pending(&shared));
         }
         return;

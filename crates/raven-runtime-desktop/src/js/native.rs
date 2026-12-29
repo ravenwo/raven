@@ -1,11 +1,3 @@
-//! `raven.native`, for reversing Discord from the debug console: pattern
-//! scans, string and code cross references, disassembly, fault-free memory
-//! reads, and live hooks that log each call's arguments to `/events`.
-//!
-//! Only the console's `phoenix` gets it, never a plugin's. Addresses inside
-//! Discord.exe print as RVAs like `+0x6fc5220`, the same numbers `sigscan`
-//! prints at the file's base, and either form is accepted back.
-
 use raven_hook::{image::Image, pattern::Pattern, x86};
 use rquickjs::{Ctx, Exception, Function, Object, Value, function::Opt};
 use serde::Serialize;
@@ -25,7 +17,6 @@ fn base() -> usize {
     image().map_or(0, Os::image_base)
 }
 
-/// `+rva` inside Discord.exe, else the absolute address.
 fn place(addr: usize) -> String {
     let inside =
         image().is_some_and(|image| image.segments.iter().any(|segment| segment.contains(addr)));
@@ -36,8 +27,6 @@ fn place(addr: usize) -> String {
     }
 }
 
-/// Reads `+rva`, an absolute hex address, or a number. Hex below the image
-/// base is an RVA too.
 fn parse(ctx: &Ctx<'_>, value: &Value<'_>) -> rquickjs::Result<usize> {
     let bad = || Exception::throw_type(ctx, "an address is a number, \"0x…\" or \"+0x…\" (an RVA)");
     if let Some(number) = value.as_number() {
@@ -98,7 +87,6 @@ impl From<&x86::CodeRef> for Site {
     }
 }
 
-/// Code references targeting `addr`, using x86-64 or arm64 decoding.
 fn code_refs(image: &Image<'_>, addr: usize, literal: bool) -> Vec<Site> {
     if X86_CODE {
         let refs = if literal {
@@ -127,7 +115,6 @@ fn code_refs(image: &Image<'_>, addr: usize, literal: bool) -> Vec<Site> {
         .collect()
 }
 
-/// The console's `raven.native`.
 #[expect(clippy::too_many_lines, reason = "one setter per method, each short")]
 pub fn object<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
     let native = Object::new(ctx.clone())?;
@@ -292,8 +279,6 @@ pub fn object<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
     Ok(native)
 }
 
-/// `raven.native.hook`, on `raven_hook`'s `observe` stubs, which save the
-/// argument registers.
 #[cfg(any(
     x86_desktop,
     target_os = "macos",
@@ -322,22 +307,17 @@ mod observe {
     const MAX_HOOKS: usize = 32;
     const PEEK: usize = 16;
 
-    /// A native event for the debug event log.
     #[derive(Serialize)]
     #[serde(tag = "source", rename_all = "camelCase")]
     enum Trace {
-        /// A call into a function `raven.native.hook` observes.
         Native(Hit),
     }
 
-    /// One call into a hooked function, as `/events` shows it.
     #[derive(Serialize)]
     pub struct Hit {
         hook: usize,
         at: String,
-        /// The first four integer argument registers.
         args: [String; 4],
-        /// The first bytes behind each argument that points at readable memory.
         peek: [Option<String>; 4],
         caller: String,
         thread: u32,
@@ -365,8 +345,6 @@ mod observe {
     }; MAX_HOOKS];
     static OBSERVED: Mutex<[Option<Observed>; MAX_HOOKS]> = Mutex::new([const { None }; MAX_HOOKS]);
 
-    /// Observes the function at `addr`, logging its first `limit` calls.
-    /// Returns the hook's id.
     pub fn hook(image: &Image<'static>, addr: usize, limit: u64) -> Result<usize, String> {
         let mut observed = OBSERVED.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(id) = observed
@@ -383,8 +361,6 @@ mod observe {
         slot.addr.store(addr, Ordering::Relaxed);
         slot.hits.store(0, Ordering::Relaxed);
         slot.limit.store(limit, Ordering::Relaxed);
-        // SAFETY: the debug console's user picks a function start. A wrong pick
-        // can crash Discord, which a reversing tool accepts.
         let hook = unsafe { observe(image, addr, on_hit, id) }.map_err(|err| err.to_string())?;
         observed[id] = Some(hook);
         drop(observed);
@@ -399,7 +375,6 @@ mod observe {
         };
         drop(observed);
         SLOTS[id].limit.store(0, Ordering::Relaxed);
-        // SAFETY: as for `hook`.
         unsafe { hook.remove() }.map_err(|err| err.to_string())?;
         Ok(true)
     }
@@ -424,8 +399,6 @@ mod observe {
         thread_local! {
            static BUSY: Cell<bool> = const { Cell::new(false) };
         }
-        // Recording allocates and locks, which can reach the hooked function
-        // again.
         if BUSY.try_with(|busy| busy.replace(true)).unwrap_or(true) {
             return;
         }
@@ -459,7 +432,6 @@ mod observe {
     }
 }
 
-/// `raven.native.hook` where `raven_hook` has no `observe` stub.
 #[cfg(not(any(
     x86_desktop,
     target_os = "macos",

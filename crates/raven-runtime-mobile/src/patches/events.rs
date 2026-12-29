@@ -1,5 +1,3 @@
-//! Java-to-Rust view events: presses on plugin nodes, page events and sends.
-
 use std::sync::atomic::Ordering;
 
 use raven_runtime::PageEvent;
@@ -43,7 +41,6 @@ use crate::{
    },
 };
 
-/// Registers a raw view event hook (`phoenix.ui.onEvent`).
 pub fn add_event_hook(id: u64, plugin: String, event: Key, intercept: bool) {
    ACTIVE.store(true, Ordering::Release);
    patches().event_hooks.push(EventHookMeta {
@@ -58,8 +55,6 @@ pub fn remove_event_hook(id: u64) {
    patches().event_hooks.retain(|hook| hook.id != id);
 }
 
-/// Injects a raw view event (`phoenix.ui.dispatch`) straight to Phoenix's Rust
-/// guest.
 pub fn dispatch_event(node: i32, event: Key, payload: &Value) -> bool {
    let frame = encode_view_event(node, event, payload);
    patches().resent.push(frame.clone());
@@ -81,8 +76,6 @@ const LAYOUT: Key = Prop::named("layout").key();
 const LONG_PRESS: Key = Prop::named("longPress").key();
 
 impl Patches {
-   /// Takes presses on plugin nodes, long presses, and sends out of a
-   /// Java-to-Rust dispatch.
    pub fn filter(&mut self, frame: &[u8]) -> Action {
       let Ok(items) = decode_dispatch(frame) else {
          return Action::Pass;
@@ -137,7 +130,6 @@ impl Patches {
          && mentions::on()
          && let Some(press) = self.mention_press(node, payload)
       {
-         // The lookup waits on Discord, which the worker must not.
          std::thread::spawn(move || mentions::open(&press, &raw));
          return true;
       }
@@ -148,7 +140,6 @@ impl Patches {
          return true;
       }
       if PAGE_EVENTS.contains(&event) && self.beyond_rust(node, payload) {
-         // About a plugin page, which Rust does not know.
          return true;
       }
       if event == Prop::PRESS.key()
@@ -345,7 +336,6 @@ impl Patches {
       }
    }
 
-   /// Takes typing, sends and heights from a plugin page.
    fn page_event(&mut self, node: i32, handler: &Handler, event: Key, payload: &Value) {
       let slot = self.slots.iter().find(|slot| slot.all.contains(&node));
       match *handler {
@@ -429,8 +419,6 @@ impl Patches {
       }
    }
 
-   /// The composer input when `event` on `node` sends a message and a plugin
-   /// wants to see it first.
    fn sending(&self, node: i32, event: Key) -> Option<i32> {
       if self.commands.is_empty()
          && self.interceptors == 0
@@ -444,7 +432,6 @@ impl Patches {
       (submit || send).then_some(input)
    }
 
-   /// The message id in row `index` of list `node`.
    fn row_message(&self, node: i32, index: i32) -> Option<String> {
       let row = self.mirror.row(node, index)?;
       let hit = self
@@ -453,8 +440,6 @@ impl Patches {
       message_id(self.mirror.accessibility_id(hit)?).map(str::to_owned)
    }
 
-   /// The message in row `index` of list `node`. A row without a message id
-   /// is placed by the nearest row that has one, counting message rows only.
    pub fn row_place(&self, node: i32, index: i32) -> Option<Place> {
       const NEAR_ROWS: i32 = 12;
       if let Some(id) = self.row_message(node, index) {

@@ -1,13 +1,3 @@
-//! Element rules: the CSS rules of a `.theme.css` that name Discord's elements.
-//!
-//! Their selectors name elements by the IDs on their path, and the desktop
-//! runtime applies them as each element is laid out or painted.
-//! `docs/element-rules.md` is the language.
-//!
-//! A mistake costs what it costs in CSS: the declaration, rule or at-rule is
-//! left out and named with its line in [`Elements::problems`], and the rest
-//! loads.
-
 pub mod props;
 pub mod rules;
 pub mod selector;
@@ -25,7 +15,6 @@ use crate::{
     read::{Lines, Said, Statement, blank_comments, declarations, list, statements},
 };
 
-/// The element rules of one mode, ready to apply.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sheet {
     pub rules: Vec<Rule>,
@@ -33,28 +22,19 @@ pub struct Sheet {
 }
 
 impl Sheet {
-    /// How many rules a sheet may have, one for each selector and each a
-    /// color derives: some fifty times what Midnight and system24 have.
     const MOST: usize = 4096;
-    /// How many properties its rules may hold together, each block's once.
     const MOST_PROPS: usize = 1 << 16;
-    /// How many problems a sheet reports.
     const MOST_PROBLEMS: usize = 100;
 }
 
-/// A theme's element rules: those in effect in each mode, read as the tokens
-/// are (the sheet's own and those inside that mode's blocks, with that
-/// mode's variables), and the at-rules that hold in both.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Elements {
     pub dark: Sheet,
     pub light: Sheet,
     pub faces: Vec<Face>,
-    /// What reading left out in either mode, once each.
     pub problems: Vec<Problem>,
 }
 
-/// An `@font-face`: the family a name stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Face {
     pub family: String,
@@ -64,16 +44,12 @@ pub struct Face {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Src {
-    /// `url("fonts/x.ttf")`, relative to the themes folder.
     Url(String),
-    /// `local("Figtree")`: a family already there.
     Local(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Problem {
-    /// Which of [`ThemeSpec::source`] it is in: 0 the theme's own, then what
-    /// was merged onto it, such as Quick CSS.
     pub text: usize,
     pub line: usize,
     pub why: String,
@@ -86,8 +62,6 @@ impl fmt::Display for Problem {
 }
 
 impl Elements {
-    /// The element rules of `texts`, read in turn as one sheet, with the
-    /// variables of `spec`, whose tokens the token reader read from them.
     pub(crate) fn parse(texts: &[String], spec: &ThemeSpec) -> Self {
         let read = |mode| {
             let vars = spec.vars(mode);
@@ -140,16 +114,12 @@ impl Elements {
     }
 }
 
-/// Reads statements into one mode's sheet, the at-rules of both, and what
-/// it leaves out.
 struct Reader<'a> {
     vars: Vars<'a>,
     mode: ThemeMode,
-    /// The number of the text being read, and its lines.
     text: usize,
     lines: Lines,
     rules: Vec<Rule>,
-    /// The rules with those a color will derive.
     count: usize,
     props: usize,
     faces: Vec<Face>,
@@ -179,8 +149,6 @@ impl Reader<'_> {
         }
     }
 
-    /// The statements of `text`, at byte `base`, inside `depth` blocks of a
-    /// mode (`.theme-dark`, `@media (prefers-color-scheme: dark)`).
     fn read(&mut self, text: &str, base: usize, depth: usize) {
         let (found, unclosed) = statements(text, base);
         if let Some(at) = unclosed {
@@ -237,7 +205,6 @@ impl Reader<'_> {
         }
     }
 
-    /// An `@font-face`. A descriptor that cannot be read is left out alone.
     fn face(&mut self, body: &str, base: usize, at: usize) -> Result<(), String> {
         let (mut family, mut src) = (None, None);
         for Said { at, said } in declarations(body, base) {
@@ -276,9 +243,6 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// One rule per selector of the list, sharing the block's properties. A
-    /// list one of whose selectors cannot be read is left out whole, and a
-    /// declaration that does nothing on one of them is reported once.
     fn rule(&mut self, head: &str, body: &str, base: usize) -> Result<(), String> {
         let over = || {
             format!(
@@ -393,7 +357,6 @@ mod tests {
         ThemeSpec::parse_css(&format!(":root {{ --accent: #46aec5; }}\n{css}")).elements()
     }
 
-    /// The selectors of `sheet`'s rules, written as `texts`.
     fn ends(sheet: &Sheet, texts: &[&str]) {
         let want = texts
             .iter()
@@ -469,7 +432,6 @@ mod tests {
         ends(&scoped.dark, &["#a"]);
     }
 
-    /// `var()` is read as the token reader reads it, within its bounds.
     #[test]
     fn var_is_expanded_within_the_token_readers_bounds() {
         let deep = format!("{}#fff{}", "var(--n, ".repeat(200_000), ")".repeat(200_000));
@@ -519,8 +481,6 @@ mod tests {
         );
     }
 
-    /// A descriptor that cannot be read is left out, not the face; a face
-    /// without its src is.
     #[test]
     fn a_bad_descriptor_leaves_out_only_itself() {
         let found = read(
@@ -536,8 +496,6 @@ mod tests {
         assert_eq!(lines, [2, 3, 3], "{:?}", found.problems);
     }
 
-    /// Element rules follow the token reader's blocks of a mode, with that
-    /// mode's variables; what it skips is reported once.
     #[test]
     fn rules_inside_a_mode_apply_in_that_mode() {
         let elements = ThemeSpec::parse_css(
@@ -563,9 +521,6 @@ mod tests {
         assert!(problems[1].why.contains("inside a mode"));
     }
 
-    /// Quick CSS reads on after the theme, as one sheet: its variables win
-    /// in the theme's rules, the theme's are its own too, its rules come last,
-    /// and each keeps its own problems.
     #[test]
     fn quick_css_reads_on_after_the_theme() {
         let theme =
@@ -590,8 +545,6 @@ mod tests {
         assert_eq!(*both.dark.rules[1].props, [panel]);
     }
 
-    /// Both readers skip what is nested where it cannot be, and what follows
-    /// it stays.
     #[test]
     fn a_nested_block_is_skipped_whole() {
         let spec = ThemeSpec::parse_css(
@@ -605,7 +558,6 @@ mod tests {
         );
     }
 
-    /// What both readers read after `css`: a token and a rule.
     fn read_after(css: &str) -> (bool, usize) {
         let spec = ThemeSpec::parse_css(&format!("{css}\n:root {{ --last: #fff; }}\n#last {{ }}"));
         let last = Selector::parse("#last").expect("selector");
@@ -616,9 +568,6 @@ mod tests {
         )
     }
 
-    /// A comment starts neither in a string nor in an address, a shader's line
-    /// comments hold anything, and what does not close on its line spoils only
-    /// itself.
     #[test]
     fn a_comment_string_or_address_spoils_only_itself() {
         let shaders = ["don't", "if (x) {", "}", ":(", "/*", "\""]
@@ -636,8 +585,6 @@ mod tests {
         }
     }
 
-    /// Each start that closes nowhere looks no further than the first did, so a
-    /// file of them takes no longer than any other.
     #[test]
     fn what_never_closes_is_looked_for_once() {
         for open in ["url(", "\"\\", "'\\"] {
@@ -667,8 +614,6 @@ mod tests {
         }
     }
 
-    /// How deep a variable is counted from where it is read, so one too deep
-    /// under another is read whole on its own.
     #[test]
     fn a_variable_too_deep_under_another_is_read_on_its_own() {
         let chain = (0..16)
@@ -738,9 +683,6 @@ mod tests {
         assert_eq!(derived.dark.rules.len(), Sheet::MOST);
     }
 
-    /// A list's selectors share its properties, and a declaration one of them
-    /// refuses is reported once, so a long list of a long block costs no more
-    /// than the two.
     #[test]
     fn a_list_reads_its_block_once() {
         let list = "#a::text, ".repeat(2000);
@@ -768,7 +710,6 @@ mod tests {
         );
     }
 
-    /// A rule reads a `@param` as a token does, with what is picked for it.
     #[test]
     fn reads_params_with_what_is_picked() {
         let theme = ThemeSpec::parse_css(
@@ -784,9 +725,6 @@ mod tests {
         assert_eq!(ink(&picked), Prop::Background(Color::rgb(0, 0xFF, 0)));
     }
 
-    /// `docs/element-rules.md` against the reader: each example in its
-    /// tables is read as the table says, a selector with an empty block, a
-    /// declaration in a rule or an added rectangle, an at-rule as it stands.
     #[test]
     fn every_example_of_the_reference_is_read_as_it_says() {
         let parse = |css: &str| ThemeSpec::parse_css(css).elements();

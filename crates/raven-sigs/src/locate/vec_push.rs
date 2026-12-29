@@ -1,6 +1,3 @@
-//! `Vec<T>::push`, which builders call up to 2.0.101321 and inline from
-//! 2.0.101557 as a call of `RawVec::grow_one` when full and a copy.
-
 #[cfg(desktop_locators)]
 use crate::{
     index::{
@@ -10,14 +7,9 @@ use crate::{
     locate::{ARG, copies, regs_of, seeded_steps},
 };
 
-/// How a builder appends one `size`-byte item to a `Vec<T>`, laid out `[cap,
-/// ptr, len]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum VecPush {
-    /// `fn(&mut Vec<T>, &mut T)`, moving the item in.
     Function { push: usize, size: usize },
-    /// `fn(&mut Vec<T>)`, growing a full `Vec` by one. The builder then copies
-    /// the item to `ptr + len * size` and steps `len` itself.
     Inline { grow: usize, size: usize },
 }
 
@@ -29,7 +21,6 @@ impl VecPush {
         }
     }
 
-    /// The function a builder calls for each item.
     #[must_use]
     pub const fn callee(self) -> usize {
         match self {
@@ -38,9 +29,6 @@ impl VecPush {
         }
     }
 
-    /// What `callee`, the function a builder calls next to each item, appends
-    /// with: `grow_one` itself when it decodes as one, else a push whose size is
-    /// its copy's or that of the `grow_one` it calls first.
     #[cfg(desktop_locators)]
     pub fn decode(ix: &Index<'_>, callee: usize) -> crate::Found<Self> {
         if let Some(size) = grow_one(ix, callee) {
@@ -57,9 +45,6 @@ impl VecPush {
     }
 }
 
-/// The item size of `RawVec::grow_one(&mut RawVec)`, which loads `cap` from
-/// the struct's first word and calls the generic grow with `(raw, cap, 1,
-/// align, size)`, the size on the stack on Win64.
 #[cfg(desktop_locators)]
 fn grow_one(ix: &Index<'_>, func: usize) -> Option<usize> {
     const SMALL: usize = 0x80;
@@ -84,8 +69,6 @@ fn grow_one(ix: &Index<'_>, func: usize) -> Option<usize> {
     }
 }
 
-/// The fifth Win64 argument, the last word stored to `[sp + 0x20]` before
-/// the call.
 #[cfg(desktop_locators)]
 fn win64_fifth(steps: &[Step], regs: &[Regs], sp: Val) -> Option<Val> {
     let Val::Stack(sp) = sp else {
@@ -108,8 +91,6 @@ fn win64_fifth(steps: &[Step], regs: &[Regs], sp: Val) -> Option<Val> {
     })
 }
 
-/// One inlined push in a builder: the step indices in its flat steps of the
-/// `len` load and the `grow_one` call, and the `Vec`'s stack slot.
 #[cfg(desktop_locators)]
 #[derive(Clone, Copy, Debug)]
 pub struct InlineSite {
@@ -118,11 +99,6 @@ pub struct InlineSite {
     pub vec: isize,
 }
 
-/// Each inlined push of `grow` in `func` whose `Vec` sits in the frame.
-///
-/// The call takes the `Vec`'s slot, and `len` is loaded from it right before
-/// and stored back one higher right after. `len` read from memory again after
-/// any call is what lets a hook append there.
 #[cfg(desktop_locators)]
 pub fn inline_sites(ix: &Index<'_>, func: &Func<'_>, grow: usize) -> Vec<InlineSite> {
     const BEFORE: usize = 8;

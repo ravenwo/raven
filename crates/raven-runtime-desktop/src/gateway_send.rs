@@ -1,7 +1,3 @@
-// hooks libdiscord_gateway's SocketSink::start_send vtable slot for
-// raven.gateway.onSend, and its streams' poll_next to hand the gateway the
-// events plugins enqueue
-
 use std::{
     collections::VecDeque,
     ffi::c_void,
@@ -34,7 +30,6 @@ struct RawWsMessage {
     payload: RawVec,
 }
 
-// sret in arg 0, self in arg 1, indirect WsMessage* in arg 2 on both Win64 and SysV
 type StartSendFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut RawWsMessage) -> *mut c_void;
 
 struct Installed {
@@ -46,22 +41,14 @@ struct Installed {
 
 static INSTALLED: OnceLock<Installed> = OnceLock::new();
 
-// out (Poll<Option<WsMessage>>, sret), self, &mut Context
 type PollNextFn = unsafe extern "C" fn(*mut RawWsMessage, *mut c_void, *mut c_void) -> *mut c_void;
 
 const POLL_NEXT_DETOURS: [PollNextFn; 2] = [poll_next_detour::<0>, poll_next_detour::<1>];
 static POLL_NEXT: [OnceLock<PollNextFn>; 2] = [OnceLock::new(), OnceLock::new()];
 
-// heartbeat acks wake each gateway stream about every 41 s, so one quiet for
-// longer is closed
 const STREAM_IDLE: Duration = Duration::from_secs(120);
 
-/// A frame for each stream open when it was queued. Desktop opens a gateway
-/// per signed-in account, and nothing here tells which account a frame is
-/// for, so every one gets it, and the others ignore a nonce they never sent.
 struct Frame {
-    /// A frame queued while no socket is open must not land on the next one's
-    /// handshake, nor outlive its queue entry in `raven_runtime::gateway`.
     expires: Instant,
     text: String,
     streams: Vec<usize>,
@@ -71,8 +58,6 @@ struct Stream {
     at: usize,
     polled: Instant,
     waker: Waker,
-    /// Set when the last poll returned an injected frame so the next poll yields
-    /// to the real socket instead of starving it.
     injected_last: bool,
 }
 
@@ -95,7 +80,6 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
             return;
         }
     };
-    // located first, since the start_send swap hides the SocketSink
     let recv = crate::located::get("gateway::recv", || gateway::recv(ix));
 
     let (start_send_addr, detour_addr) = if crate::X86_CODE {
@@ -112,8 +96,6 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
     };
 
     let (host_alloc, host_dealloc) = host_allocator();
-    // SAFETY: start_send_addr is the verified SocketSink::start_send entry (or
-    // its arm64 sret_caller thunk).
     let start_send = unsafe { std::mem::transmute::<usize, StartSendFn>(start_send_addr) };
     let _ = INSTALLED.set(Installed {
         start_send,
@@ -127,7 +109,6 @@ pub fn install(image: &Image<'static>, ix: &LazyIndex<'_>) {
         .iter()
         .map(|&slot| (slot, detour_addr))
         .collect::<Vec<_>>();
-    // SAFETY: each slot is a verified .rdata vtable slot holding start_send_fn.
     match unsafe { image.swap_words(&writes) } {
         Ok(_) => log::info!(
             "gateway send: hooked {} SocketSink::start_send slots",
@@ -173,13 +154,9 @@ fn install_recv(image: &Image<'static>, located: Found<GatewayRecv>, can_alloc: 
             log::warn!("gateway receive: no memory for arm64 sret thunks");
             return;
         };
-        // SAFETY: poll_next is a verified dyn Stream poll_next entry (or its
-        // arm64 sret_caller thunk).
         let _ = original.set(unsafe { std::mem::transmute::<usize, PollNextFn>(poll_next) });
         writes.extend(stream.slots.iter().map(|&slot| (slot, detour)));
     }
-    // SAFETY: each slot is a verified vtable slot holding its stream's
-    // poll_next.
     match unsafe { image.swap_words(&writes) } {
         Ok(_) => {
             log::info!(
@@ -191,9 +168,6 @@ fn install_recv(image: &Image<'static>, located: Found<GatewayRecv>, can_alloc: 
     }
 }
 
-/// Hands each open gateway a dispatch frame for `event` with `data` as its
-/// `d`, until `expires`. It carries no sequence number, so heartbeats and
-/// resumes keep Discord's.
 pub fn inject_raw(event: &str, data: &str, expires: Instant) {
     if POLL_NEXT[0].get().is_none() {
         return;
@@ -288,7 +262,6 @@ unsafe extern "C" fn poll_next_detour<const STREAM: usize>(
         .expect("poll_next_detour only runs after POLL_NEXT is set");
 
     let injected = panic::catch_unwind(AssertUnwindSafe(|| {
-        // SAFETY: cx is the poll's &mut Context, whose first word is its &Waker.
         let waker = unsafe { &**cx.cast::<*const Waker>() };
         let at = this.addr();
         let yield_to_real = {
@@ -312,8 +285,6 @@ unsafe extern "C" fn poll_next_detour<const STREAM: usize>(
         let Some(frame) = frame else {
             return false;
         };
-        // SAFETY: out is the caller's Poll<Option<WsMessage>> slot, and
-        // Ready(Some(Text)) shares WsMessage's layout.
         let written = unsafe { write_host_text(out, frame.as_bytes()) };
         if written {
             let mut streams = STREAMS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -331,7 +302,6 @@ unsafe extern "C" fn poll_next_detour<const STREAM: usize>(
     if injected {
         return out.cast();
     }
-    // SAFETY: forwards to the stream's original poll_next.
     unsafe { original(out, this, cx) }
 }
 
@@ -339,15 +309,11 @@ unsafe fn write_host_text(out: *mut RawWsMessage, text: &[u8]) -> bool {
     let Some(alloc) = INSTALLED.get().and_then(|installed| installed.host_alloc) else {
         return false;
     };
-    // SAFETY: host __rust_alloc(len, 1), freed by the gateway when it drops
-    // the String.
     let ptr = unsafe { alloc(text.len(), 1) };
     if ptr.is_null() {
         return false;
     }
-    // SAFETY: freshly allocated buffer of text.len() bytes.
     unsafe { ptr::copy_nonoverlapping(text.as_ptr(), ptr, text.len()) };
-    // SAFETY: out is writable for a WsMessage.
     unsafe {
         out.write(RawWsMessage {
             tag: WS_MESSAGE_TEXT_TAG,
@@ -373,7 +339,6 @@ unsafe extern "C" fn start_send_detour(
     let mut dropped = false;
     if !item.is_null()
         && panic::catch_unwind(AssertUnwindSafe(|| {
-            // SAFETY: item is an owned WsMessage passed indirectly to start_send.
             let msg = unsafe { &mut *item };
             if msg.tag != WS_MESSAGE_TEXT_TAG
                 || msg.payload.ptr.is_null()
@@ -383,7 +348,6 @@ unsafe extern "C" fn start_send_detour(
             {
                 return;
             }
-            // SAFETY: msg.payload is a valid host String for msg.payload.len bytes.
             let bytes = unsafe { slice::from_raw_parts(msg.payload.ptr, msg.payload.len) };
             let Ok(text) = str::from_utf8(bytes) else {
                 return;
@@ -394,12 +358,10 @@ unsafe extern "C" fn start_send_detour(
             match observe_send(text) {
                 SendAction::Pass => {}
                 SendAction::Drop => {
-                    // SAFETY: msg.payload is owned by start_send and will not be forwarded.
                     unsafe { free_host_vec(&mut msg.payload, installed) };
                     dropped = true;
                 }
                 SendAction::Replace(new_json) => {
-                    // SAFETY: msg.payload is an owned host String.
                     unsafe {
                         replace_host_string(&mut msg.payload, new_json.as_bytes(), installed)
                     };
@@ -413,13 +375,11 @@ unsafe extern "C" fn start_send_detour(
 
     if dropped {
         if !sret.is_null() {
-            // SAFETY: sret points to caller's Result<(), WsError>; writing ok_tag constructs Ok(()).
             unsafe { sret.cast::<u64>().write(installed.ok_tag) };
         }
         return sret;
     }
 
-    // SAFETY: forwards to original SocketSink::start_send with the original or rewritten message.
     unsafe { (installed.start_send)(sret, this, item) }
 }
 
@@ -428,7 +388,6 @@ unsafe fn free_host_vec(vec: &mut RawVec, installed: &Installed) {
         && !vec.ptr.is_null()
         && let Some(dealloc) = installed.host_dealloc
     {
-        // SAFETY: buffer came from host's global allocator with align 1.
         unsafe { dealloc(vec.ptr, vec.cap, 1) };
     }
     vec.cap = 0;
@@ -438,7 +397,6 @@ unsafe fn free_host_vec(vec: &mut RawVec, installed: &Installed) {
 
 unsafe fn replace_host_string(vec: &mut RawVec, new_bytes: &[u8], installed: &Installed) {
     if new_bytes.len() <= vec.cap && !vec.ptr.is_null() {
-        // SAFETY: existing host allocation has enough capacity.
         unsafe { ptr::copy_nonoverlapping(new_bytes.as_ptr(), vec.ptr, new_bytes.len()) };
         vec.len = new_bytes.len();
         return;
@@ -448,15 +406,12 @@ unsafe fn replace_host_string(vec: &mut RawVec, new_bytes: &[u8], installed: &In
         return;
     };
     let new_len = new_bytes.len();
-    // SAFETY: host __rust_alloc(new_len, 1).
     let new_ptr = unsafe { alloc(new_len, 1) };
     if new_ptr.is_null() {
         return;
     }
-    // SAFETY: freshly allocated buffer of new_len bytes.
     unsafe { ptr::copy_nonoverlapping(new_bytes.as_ptr(), new_ptr, new_len) };
     if vec.cap > 0 && !vec.ptr.is_null() {
-        // SAFETY: frees old host buffer with matching align 1.
         unsafe { dealloc(vec.ptr, vec.cap, 1) };
     }
     vec.cap = new_len;

@@ -1,6 +1,3 @@
-//! Mana's `FieldState` and the hosted `TextInput` and `TextArea` built on it,
-//! which plugin modals use for URL entry and code editing.
-
 use std::collections::{HashMap, HashSet};
 
 use iced_x86::Mnemonic;
@@ -47,8 +44,6 @@ pub struct TextFields {
 }
 
 impl TextFields {
-    /// `self`, once each function the runtime calls still takes what it
-    /// passes.
     fn checked(self, ix: &Index<'_>) -> Found<Self> {
         let set_value = match self.set_value_arg {
             ValueArg::Borrowed => Abi::plain(&[Ptr, Ptr, Ptr, Ptr]),
@@ -69,15 +64,10 @@ impl TextFields {
     }
 }
 
-/// How `FieldState::set_value` takes the `&String` it sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ValueArg {
-    /// `(field, value: &String, window, cx)`.
     Borrowed,
-    /// `(field, value: &String, cx)`: 101056 dropped the window.
     Windowless,
-    /// `(field, data, len, window, cx)`: Windows arm64 2498 passes the
-    /// string's data and length in place of the reference.
     Promoted,
 }
 
@@ -87,22 +77,16 @@ pub struct FieldLayout {
     pub text_input_entity: usize,
     pub text_area_size: usize,
     pub text_area_entity: usize,
-    /// `TextArea`'s `min_rows: Option<u8>`, `max_rows` 2 bytes on.
     pub text_area_rows: Option<usize>,
     pub placeholders: Placeholders,
     pub pending_value: usize,
-    /// `App`'s `EntityMap`.
     pub app_entities: usize,
-    /// The `Weak` inside a `WeakEntity`, what `weak_drop` takes a pointer to.
     pub weak_ptr: usize,
 }
 
-/// Where a field's placeholder `Option<SharedString>` lives.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub enum Placeholders {
-    /// The two slots in `FieldState`.
     Field([usize; 2]),
-    /// The slots in the hosted `TextInput` and `TextArea`, from build 2383.
     Elements { text_input: usize, text_area: usize },
 }
 
@@ -123,9 +107,6 @@ struct SetValue {
     update_entity_dyn: usize,
 }
 
-/// Every function naming `RichTextState` forms one set: `text_get` is the
-/// member most others call, and `set_value` the one calling
-/// `SharedString::from` and then `text_get`.
 pub fn text_fields(ix: &Index<'_>) -> Found<TextFields> {
     let (ctor_single, ctor_multi, inner, slots) = field_state_new(ix)?;
     let single = cx_new(ix, ctor_single, inner, "cx.new(FieldState::new)")?;
@@ -180,8 +161,6 @@ pub fn text_fields(ix: &Index<'_>) -> Found<TextFields> {
     let (text_input_new, text_input_entity) = hosted_new(text_input_size, "hosted TextInput::new")?;
     let (text_area_new, text_area_entity) = hosted_new(text_area_size, "hosted TextArea::new")?;
 
-    // `TextArea::new` sets `min_rows` and `max_rows` to `None` as the one pair
-    // of zero byte stores 2 bytes apart.
     let zeroed = ix
         .func(text_area_new)?
         .steps()
@@ -232,15 +211,7 @@ pub fn text_fields(ix: &Index<'_>) -> Found<TextFields> {
     .checked(ix)
 }
 
-/// `FieldState::new(out, a, b)` and `new_multiline`, thunks forwarding to
-/// `inner(out, multiline, a, b)`, that inner function, and the three
-/// `Option<SharedString>` slots it (or a callee holding its tail) last clears.
-/// macOS x86-64 from 2.0.101557 first builds a value from `a` and `b`, in a
-/// call that holds the slots, and then calls `inner(out, &value, multiline,
-/// a, b)`.
 fn field_state_new(ix: &Index<'_>) -> Found<(usize, usize, usize, [usize; 3])> {
-    // macOS opens with `push rbp; mov rbp, rsp; push rbx; push rax`, and the
-    // 2.0.101557 shape reaches its second call at step 21.
     const THUNK: usize = 24;
     let isa = ix.isa;
     let (Some(from_a), Some(from_b)) = (isa.slot_arg(0), isa.slot_arg(1)) else {
@@ -248,7 +219,6 @@ fn field_state_new(ix: &Index<'_>) -> Found<(usize, usize, usize, [usize; 3])> {
     };
     let layouts = [1, 2].map(|at| (isa.arg(at), isa.arg(at + 1), isa.arg(at + 2)));
     let thunk = |head: &[Step]| -> Option<(bool, usize, Option<usize>)> {
-        // Each register's original argument and constant, if it holds either.
         let mut regs: [(Option<Reg>, Option<u64>); 32] =
             std::array::from_fn(|reg| (Reg::try_from(reg).ok(), None));
         let forget = |regs: &mut [(Option<Reg>, Option<u64>); 32], mask: u32| {
@@ -343,10 +313,6 @@ fn field_state_new(ix: &Index<'_>) -> Found<(usize, usize, usize, [usize; 3])> {
     only(pairs, "FieldState::new thunks")
 }
 
-/// `(base, offset)` of each `0xFF` byte store, an `Option<SharedString>`'s
-/// `None`, at a field off a register other than the stack pointer. A store
-/// through a register holding a field's address counts at that field, and
-/// one through any other pointer (unwind paths repeat them) at none.
 fn none_stores(ix: &Index<'_>, steps: &[Step]) -> Vec<(Reg, usize)> {
     let sp = ix.isa.sp();
     let mut fields = [None::<(Reg, isize)>; 32];
@@ -388,16 +354,8 @@ fn none_stores(ix: &Index<'_>, steps: &[Step]) -> Vec<(Reg, usize)> {
     found
 }
 
-/// The `cx.new(app, window)` builder calling `ctor` or `inner`. It bumps
-/// `app`'s pending updates as it opens, never reads a third argument (the
-/// runtime can't call closures capturing one), clones and downgrades the
-/// entity in the third and first calls before the constructor, and drops the
-/// weak handle right after. The one making the fewest calls sets no props.
 fn cx_new(ix: &Index<'_>, ctor: usize, inner: usize, name: &str) -> Found<CxNew> {
     const HEAD: usize = 24;
-    // x86 builders run to 0x211 bytes before their first `ret`, macOS arm64
-    // ones to 0x19c on 2.0.101557. Windows arm64 ones are measured whole, 0x1a0
-    // bytes, addressing their locals through a copy of `sp`.
     let pe_arm64 = ix.isa == Isa::Aarch64 && ix.image.format == Format::Pe;
     let most = match ix.isa {
         Isa::Aarch64 if pe_arm64 => 0x200,
@@ -482,9 +440,6 @@ fn cx_new(ix: &Index<'_>, ctor: usize, inner: usize, name: &str) -> Found<CxNew>
         .ok_or_else(|| format!("{name} not found"))
 }
 
-/// Whether `steps`, or the small function their first call reaches (Linux
-/// arm64), add one to a counter at `[app + 0x100..]`: x86's `inc qword ptr`,
-/// or a load, add and store back.
 pub(crate) fn bumps(ix: &Index<'_>, steps: &[Step], app: Reg) -> bool {
     const COUNTER: isize = 0x100;
     let increments = |steps: &[Step]| {
@@ -537,8 +492,6 @@ pub(crate) fn bumps(ix: &Index<'_>, steps: &[Step], app: Reg) -> bool {
             .is_some_and(|callee| callee.size() <= 12 * 4 && increments(&callee.steps()))
 }
 
-/// The `Weak` offset `entity_downgrade` loads off its argument and compares
-/// with the dangling `usize::MAX` before bumping the weak count.
 fn weak_offset(ix: &Index<'_>, entity_downgrade: usize) -> Option<usize> {
     const HEAD: usize = 8;
     const CHECK: usize = 5;
@@ -559,7 +512,6 @@ fn weak_offset(ix: &Index<'_>, entity_downgrade: usize) -> Option<usize> {
          .take(CHECK)
          .take_while(|next| next.writes & 1 << reg == 0)
          .any(|next| {
-            // arm64 tests with `cmn x, #1`, a compare with `u64::MAX` too.
             matches!(next.op, Op::Cmp { reg: tested, value } if tested == reg && value == u64::MAX)
          });
         let weak = usize::try_from(offset).ok()?;
@@ -567,10 +519,6 @@ fn weak_offset(ix: &Index<'_>, entity_downgrade: usize) -> Option<usize> {
     })
 }
 
-/// The member of `rich` that at least three, and twice as many as the
-/// runner-up, other members call, among those opening like `text_get`. From
-/// build 101557 a getter of another state comes close, so without a clear
-/// winner it is the one candidate `set_value` calls as it reads the old text.
 fn pick_text_get(
     ix: &Index<'_>,
     rich: &[Func<'_>],
@@ -608,9 +556,6 @@ fn pick_text_get(
     })
 }
 
-/// `(entities, EntityMap::get)` when `func` opens like `text_get(out, field,
-/// app)`: it keeps the return slot in a callee-saved register and calls
-/// `EntityMap::get(app + entities, id)` next.
 fn entity_map_call(ix: &Index<'_>, func: usize) -> Option<(usize, usize)> {
     const HEAD: usize = 16;
     const CALL: usize = 4;
@@ -642,12 +587,6 @@ fn entity_map_call(ix: &Index<'_>, func: usize) -> Option<(usize, usize)> {
     })
 }
 
-/// The member of `rich` whose calls start `[SharedString::from, text_get]`,
-/// that clears one `Option<SharedString>` and updates the `RichTextState`
-/// entity by type name, its length in the fourth argument. Its
-/// `Arc<str>::drop_slow` follows a count release (x86 `lock dec`, the arm64
-/// acquire fence after it), or ends the tail jumps of an outlined drop,
-/// whose second hop can keep its fence in an outlined stub of its own.
 fn pick_set_value(
     ix: &Index<'_>,
     rich: &[Func<'_>],
@@ -662,8 +601,6 @@ fn pick_set_value(
         Native::Thumb(_) => false,
     };
     let tail = |func: usize, flat: bool| -> Option<(Vec<Step>, usize)> {
-        // An `Arc` decrement through an outline-atomics helper needs a frame,
-        // 0x44 bytes.
         let most = if flat { 0x60 } else { 0x20 };
         let func = ix.func(func).ok().filter(|func| func.size() <= most)?;
         let steps = if flat {
@@ -677,7 +614,6 @@ fn pick_set_value(
         })?;
         Some((steps, target))
     };
-    // macOS x86-64 from 2.0.101557 decrements in the first helper.
     let outlined_drop = |drop: usize| {
         let (steps, target) = tail(drop, false)?;
         if steps.iter().any(releases) {
@@ -731,8 +667,6 @@ fn pick_set_value(
             ));
         }
     }
-    // ELF can keep two copies from different codegen units, one with its drops
-    // outlined, each calling its own `Arc<str>::drop_slow`.
     found.sort_by_key(|&(outlined, _)| outlined);
     let &(_, first) = found
         .first()
@@ -749,16 +683,7 @@ fn pick_set_value(
     Ok(first)
 }
 
-/// How `set_value` takes its value, as the runtime calls it, from how it
-/// reads it before its first call, and the app it reads through the `Context`
-/// its last argument points to, which a callee-saved register keeps across
-/// that call.
-///
-/// [`ValueArg::Borrowed`] reads the data and length 8 and 16 bytes into its
-/// second argument. [`ValueArg::Promoted`] hands its second and third
-/// arguments, the data and length, straight to its first call.
 fn value_arg(ix: &Index<'_>, func: &Func<'_>) -> Option<ValueArg> {
-    /// The reads come within the opening instructions.
     const HEAD: usize = 32;
     let steps = func.flat_steps();
     let steps = &steps[..steps.len().min(HEAD)];
@@ -776,7 +701,6 @@ fn value_arg(ix: &Index<'_>, func: &Func<'_>) -> Option<ValueArg> {
         holds(cx, base)
     };
 
-    // The value and `cx`.
     let reads_string = |cx: Reg| {
         let (mut data, mut len, mut app) = (false, false, false);
         track_args(
@@ -814,7 +738,6 @@ fn value_arg(ix: &Index<'_>, func: &Func<'_>) -> Option<ValueArg> {
         return Some(ValueArg::Windowless);
     }
 
-    // The data, the length and `cx`.
     let promoted = [ix.isa.arg(1)?, ix.isa.arg(2)?, ix.isa.arg(4)?];
     let (first, second) = (ix.isa.arg(0)?, ix.isa.arg(1)?);
     let (mut called, mut passed, mut app) = (false, false, false);
@@ -828,9 +751,6 @@ fn value_arg(ix: &Index<'_>, func: &Func<'_>) -> Option<ValueArg> {
     (passed && app).then_some(ValueArg::Promoted)
 }
 
-/// Runs `visit` on each of `steps` with, for each of `args`, the registers
-/// still holding its value at entry: moves copy it, and writes and calls
-/// clobber it.
 fn track_args<const N: usize>(
     ix: &Index<'_>,
     steps: &[Step],
@@ -857,9 +777,6 @@ fn track_args<const N: usize>(
     }
 }
 
-/// `<T as IntoElement>::into_any_element`, the one small loader of the name
-/// `T` that copies `T` once (its size in the third argument right before a
-/// `memcpy` call, through the GOT on Linux), and that size.
 pub(crate) fn into_any(ix: &Index<'_>, hosted: &str) -> Found<(usize, usize)> {
     let len = ix.isa.arg(2).ok_or("no third argument register")?;
     let found = super::hosted_type(ix, hosted)
@@ -876,7 +793,6 @@ pub(crate) fn into_any(ix: &Index<'_>, hosted: &str) -> Found<(usize, usize)> {
                         return None;
                     };
                     let size = usize::try_from(value).ok()?;
-                    // arm64 2.0.101321 sets up two more registers before the copy.
                     let copies = steps[at + 1..].iter().take(3).any(calls);
                     (reg == len && copies && (0x40..0x2000).contains(&size)).then_some(size)
                 })
@@ -896,11 +812,6 @@ pub(crate) fn into_any(ix: &Index<'_>, hosted: &str) -> Found<(usize, usize)> {
     Ok((func, size))
 }
 
-/// `FieldState`'s two placeholder slots besides `pending_value` among the
-/// `slots` `FieldState::new` clears, or else the hosted elements' own.
-///
-/// Build 2383 moved them onto the elements, so `FieldState::new` clears
-/// `pending_value` alone and `slots` are a callee's.
 fn placeholders(
     ix: &Index<'_>,
     slots: [usize; 3],
@@ -932,19 +843,8 @@ fn placeholders(
     })
 }
 
-/// The `Option<SharedString>` a hosted element of `size` bytes shows while
-/// empty.
-///
-/// It is the slot of the builder Discord most often hands a translated
-/// `*_PLACEHOLDER` key. A builder is a small function that drops the old value
-/// at `self + slot` and copies the `size`-byte element out (label, description
-/// and error builders look the same and take other keys). Its size runs to its
-/// first return or tail call, past which macOS keeps its landing pads. Each
-/// `*_LABEL` key the builder takes counts against it, since some fields hand
-/// the description builder a placeholder key.
 fn placeholder_slot(ix: &Index<'_>, size: usize) -> Option<usize> {
     const KEYS: [(&[u8], isize); 2] = [(b"_PLACEHOLDER", 1), (b"_LABEL", -1)];
-    // The translate call, then the builder taking its result.
     const CALLS: usize = 3;
     const BUILDER: usize = 0x100;
     const SHARED_STRING: usize = 0x18;
@@ -994,7 +894,6 @@ fn placeholder_slot(ix: &Index<'_>, size: usize) -> Option<usize> {
     let mut seen = HashSet::new();
     for (text, vote) in KEYS {
         for hit in ix.text(text) {
-            // The key is the closest loaded literal, as in `Index::literal`.
             let loads = ix.loads_of(hit.saturating_sub(0x100)..hit + 1);
             let Some(key) = loads.iter().map(|&(_, target)| target).max() else {
                 continue;
@@ -1030,10 +929,6 @@ fn placeholder_slot(ix: &Index<'_>, size: usize) -> Option<usize> {
     .ok()
 }
 
-/// `(func, entity, extent)` for each small function that opens by cloning an
-/// entity into its return slot, straight to `slot + entity` or through a
-/// stack temporary that vector stores move in. `extent` is how far its
-/// stores through the slot reach.
 fn hosted_news(ix: &Index<'_>, entity_clone: usize) -> Vec<(usize, usize, usize)> {
     const SETUP: usize = 3;
     let (Some(slot), sp) = (ix.isa.slot(), ix.isa.sp()) else {
@@ -1044,7 +939,6 @@ fn hosted_news(ix: &Index<'_>, entity_clone: usize) -> Vec<(usize, usize, usize)
             Native::X86(
                 Mnemonic::Movups | Mnemonic::Movaps | Mnemonic::Movdqu | Mnemonic::Movdqa,
             ) => x86_memory(ix, step),
-            // `stp q, q, [base, #imm]` and `str q, [base, #imm]`.
             Native::Arm64(Insn::Other(word)) => {
                 let base = Reg::try_from((word >> 5) & 31).ok()?;
                 if word & 0xFFC0_0000 == 0xAD00_0000 {
@@ -1102,15 +996,11 @@ fn hosted_news(ix: &Index<'_>, entity_clone: usize) -> Vec<(usize, usize, usize)
         .collect()
 }
 
-/// How far the stores through the slot reach: through registers in `holders`
-/// and pointers into the slot (`slot + offset`), which arm64 makes for stores
-/// past its immediate reach.
 fn slot_extent(
     steps: &[Step],
     holders: &[u32],
     vector_store: impl Fn(&Step) -> Option<(Reg, isize, usize)>,
 ) -> Option<usize> {
-    // `str s`/`str d`, which arm64 also fills fields with.
     let scalar_store = |step: &Step| -> Option<(Reg, isize, usize)> {
         let Native::Arm64(Insn::Other(word)) = step.native else {
             return None;
@@ -1172,7 +1062,6 @@ const fn callee(step: &Step) -> Option<usize> {
     }
 }
 
-/// Drops the steps from the first `ret` on, past which ELF keeps landing pads.
 fn truncate_at_ret(steps: &mut Vec<Step>) {
     if let Some(ret) = steps.iter().position(|step| step.op == Op::Ret) {
         steps.truncate(ret);

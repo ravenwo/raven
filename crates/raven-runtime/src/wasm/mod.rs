@@ -1,17 +1,3 @@
-//! Wasm component plugins, run by wasmtime beside the `QuickJS` engine.
-//!
-//! - Each running plugin is a [`Session`] owning one `Store`. Blocking hooks
-//!   (gateway rewrites, send interceptors) lock it and call into the guest on
-//!   the caller's thread, since a hop to another thread costs up to 1.8 ms on
-//!   phones against 2.4 µs for a direct call.
-//! - One executor thread drives every plugin's async exports (`init`,
-//!   after-hooks, button presses), holding a store only while its guest code
-//!   runs.
-//! - A trap leaves the guest's memory in an unknown state, so the store is
-//!   dropped, which unregisters everything it held, and the plugin restarts
-//!   after a backoff.
-//! - Grants are the WIT interfaces the component imports.
-
 pub mod actions;
 pub mod appearance;
 mod bindings;
@@ -55,18 +41,12 @@ use crate::{
     permissions::{Permission, Permissions},
 };
 
-/// Ids the wasm host hands out for registries it shares with the JS engine
-/// carry this bit, so callers route them without a lookup.
 pub const OWNED: u64 = 1 << 63;
 
-/// Thread CPU time instantiation may use.
 const INSTANTIATE_BUDGET: Duration = Duration::from_secs(5);
 
-/// Threads that compile plugins at once on a cold start, at most, which
-/// bounds its peak memory: the 39 bundled plugins peak at 87 MB on 8.
 const COMPILERS: usize = 8;
 
-/// Restarts after a trap, in order. A plugin that traps once more stays off.
 const BACKOFF: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(5),
@@ -83,8 +63,6 @@ pub enum WasmError {
     Manifest { name: String },
     #[error("{name}: needs Raven {min} or newer")]
     TooOld { name: String, min: String },
-    /// The plugin imports a function or type this host lacks: one added after
-    /// this Raven, or one removed since the plugin was built.
     #[error("{name}: built for another Raven, check for updates ({detail})")]
     Outdated { name: String, detail: String },
     #[error("{name}: {message}")]
@@ -93,7 +71,6 @@ pub enum WasmError {
     NotStarted,
 }
 
-/// The `raven:manifest` custom section `raven_sdk::plugin!` writes.
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct Manifest {
@@ -110,13 +87,11 @@ struct Manifest {
 }
 
 impl Manifest {
-    /// Whether the plugin starts, by the user's choice or else its default.
     fn starts(&self, toggled: Option<bool>) -> bool {
         toggled.unwrap_or_else(|| self.enabled != Some(false))
     }
 }
 
-/// One interface a plugin may import, and the grant that allows it.
 const GRANTED: [(&str, Option<Permission>); 24] = [
     ("types", None),
     ("entities", None),
@@ -144,31 +119,21 @@ const GRANTED: [(&str, Option<Permission>); 24] = [
     ("settings-handler", None),
 ];
 
-/// What a guest's store holds: the host side of every resource it created.
 pub struct Guest {
     plugin: Arc<Shared>,
-    /// The session that owns this store, which registrations hold.
     session: Weak<Session>,
     table: ResourceTable,
-    /// What each held switch holds, by setting key.
     holds: BTreeMap<String, imports::Held>,
-    /// The shortcuts the platform listens for, by setting key.
     keys: BTreeMap<String, imports::KeyHold>,
     gif_handler: bool,
     voice_handler: bool,
     blocking: bool,
-    /// Time the guest has run since its tasks last all waited on the host,
-    /// for the async budget. Time queued behind other plugins doesn't count.
     burst: Duration,
-    /// The thread CPU time when the running call started, and how much of it
-    /// the call may use.
     cpu_at: Duration,
     allowed: Duration,
-    /// Why `init` refused, which the executor turns into the failed state.
     refused: Option<String>,
 }
 
-/// A plugin's state that outlives its store across restarts.
 pub struct Shared {
     name: String,
     permissions: Arc<Permissions>,
@@ -181,8 +146,6 @@ pub struct Shared {
 }
 
 impl Shared {
-    /// Hands this plugin's secret settings to the logger to scrub, since its
-    /// own log lines and errors pass through the same console as JS plugins'.
     fn redact_secrets(&self) {
         let chosen = lock(&self.chosen).clone();
         let secrets = lock(&self.specs)
@@ -198,8 +161,6 @@ impl Shared {
     }
 }
 
-/// The handler interfaces a plugin exports. Only `lifecycle` is required,
-/// the rest come with the grants whose worlds export them.
 pub struct Exports {
     lifecycle: handlers::lifecycle::Guest,
     settings: Option<handlers::settings_handler::Guest>,
@@ -260,7 +221,6 @@ impl Exports {
     }
 }
 
-/// Work the executor runs inside `run_concurrent`.
 type Job = Box<
     dyn for<'a> FnOnce(
             &'a wasmtime::component::Accessor<Guest>,
@@ -269,8 +229,6 @@ type Job = Box<
         + Send,
 >;
 
-/// Where a plugin is in its life. Every start carries a token, so a restart
-/// or start that a stop or another start overtook never publishes.
 enum Lifecycle {
     Unsupported { requested: bool },
     Off,
@@ -347,12 +305,8 @@ pub(super) struct PreparedBundled {
 
 enum Code {
     Linked(InstancePre<Guest>),
-    /// Left off, so it compiles once turned on and a cold start skips it.
     Deferred,
-    /// Targets another platform.
     Foreign,
-    /// This host can't run it, for the reason given. It stays listed as
-    /// failed, so the update check still offers a copy that runs.
     Unlinked(String),
 }
 
@@ -360,7 +314,6 @@ pub struct Host {
     engine: Engine,
     linker: Linker<Guest>,
     plugins: Mutex<BTreeMap<String, Arc<Plugin>>>,
-    /// The components the patcher bundled, which a Discord update carries over.
     bundled: Mutex<BTreeMap<String, Source>>,
     clock: Clock,
     cache: PathBuf,
@@ -377,7 +330,6 @@ pub fn host() -> Option<&'static Host> {
     HOST.get()
 }
 
-/// Starts the engine. Plugins load afterwards through [`Host::load`].
 pub fn start(home: &Path) -> Result<&'static Host, WasmError> {
     if let Some(host) = HOST.get() {
         return Ok(host);
@@ -395,13 +347,9 @@ pub fn start(home: &Path) -> Result<&'static Host, WasmError> {
         .concurrency_support(true)
         .epoch_interruption(true)
         .max_wasm_stack(256 << 10);
-    // At 128 MiB per plugin, armv7's 4 GiB address space failed the mmap
-    // after 12 plugins, so 32-bit keeps wasmtime's 10 MiB default.
     if cfg!(target_pointer_width = "64") {
         config.memory_reservation(128 << 20);
     }
-    // iOS forbids writable executable pages, so it runs Pulley bytecode
-    // there, without the signal handlers native code traps through.
     let pulley = if cfg!(target_pointer_width = "32") {
         Some("pulley32")
     } else if cfg!(target_os = "ios") {
@@ -458,21 +406,14 @@ impl Host {
         }
     }
 
-    /// Compiles the plugins in `found` whose code isn't cached yet, several at
-    /// once, so [`Self::load_installed`] finds each one cached and starts them
-    /// in order, as closely spaced as on a warm start.
     fn compile_missing(
         &self,
         found: &BTreeMap<String, std::io::Result<(Source, Vec<u8>)>>,
         saved: &SavedChoices,
     ) {
-        // Android loads plugins in the library's constructor, under the linker's
-        // lock, which a compiler panic unwinding on another thread would wait on
-        // forever while the constructor waits for that thread.
         if cfg!(target_os = "android") {
             return;
         }
-        // Largest first, so the slowest compile never starts last.
         let mut plugins = found
             .iter()
             .filter_map(|(name, entry)| {
@@ -490,7 +431,6 @@ impl Host {
         if threads < 2 {
             return;
         }
-        // Without a cache the load loop would compile every plugin again.
         if let Err(err) = std::fs::create_dir_all(&self.cache) {
             log::warn!(
                 "wasm: no code cache at {}, compiling plugins one at a time: {err}",
@@ -500,7 +440,6 @@ impl Host {
         }
         let next = AtomicUsize::new(0);
         let unwritable = AtomicBool::new(false);
-        // The threads hash the plugins too, which is all a warm start does here.
         let work = || {
             while let Some((name, bytes)) = plugins.get(next.fetch_add(1, Ordering::Relaxed)) {
                 if unwritable.load(Ordering::Relaxed) {
@@ -508,13 +447,8 @@ impl Host {
                 }
                 let cached = self.cache_path(bytes);
                 if !cached.exists() {
-                    // The load loop compiles a plugin that fails or panics here
-                    // again, and reports it there after the plugins before it
-                    // have started.
                     let built =
                         panic::catch_unwind(AssertUnwindSafe(|| self.build(name, bytes, &cached)));
-                    // A cache that takes no file would have the loop compile
-                    // every plugin a second time.
                     if matches!(built, Ok(Ok(_))) && !cached.exists() {
                         unwritable.store(true, Ordering::Relaxed);
                     }
@@ -523,8 +457,6 @@ impl Host {
         };
         thread::scope(|scope| {
             for _ in 0..threads {
-                // A thread the OS refuses leaves its share to the others, or to
-                // the load loop.
                 if let Err(err) = thread::Builder::new()
                     .name("raven-wasm-compile".to_owned())
                     .spawn_scoped(scope, work)
@@ -535,14 +467,12 @@ impl Host {
         });
     }
 
-    /// Compiles `bytes`, or loads the cached code for them.
     fn compile(&self, name: &str, bytes: &[u8]) -> Result<Component, WasmError> {
         let cached = self.cache_path(bytes);
         self.cached(name, &cached)
             .map_or_else(|| self.build(name, bytes, &cached), Ok)
     }
 
-    /// Where the code compiled from `bytes` is cached.
     fn cache_path(&self, bytes: &[u8]) -> PathBuf {
         self.cache.join(format!(
             "{}.cwasm",
@@ -550,11 +480,7 @@ impl Host {
         ))
     }
 
-    /// The code cached at `cached`. One that exists and won't load is logged,
-    /// since every launch then compiles it again.
     fn cached(&self, name: &str, cached: &Path) -> Option<Component> {
-        // SAFETY: the cache directory is keyed by this engine's compatibility
-        // hash and only this process writes `.cwasm` files into it.
         match unsafe { Component::deserialize_file(&self.engine, cached) } {
             Ok(component) => Some(component),
             Err(err) => {
@@ -568,7 +494,6 @@ impl Host {
         }
     }
 
-    /// Compiles `bytes` and caches the code at `cached`.
     fn build(&self, name: &str, bytes: &[u8], cached: &Path) -> Result<Component, WasmError> {
         let started = Instant::now();
         let component = Component::new(&self.engine, bytes).map_err(|err| WasmError::Compile {
@@ -585,7 +510,6 @@ impl Host {
         Ok(component)
     }
 
-    /// The grants `component` asks for by importing their interfaces.
     fn grants(&self, name: &str, component: &Component) -> Result<BTreeSet<Permission>, WasmError> {
         let mut grants = BTreeSet::new();
         for (import, item) in component.component_type().imports(&self.engine) {
@@ -608,8 +532,6 @@ impl Host {
         Ok(grants)
     }
 
-    /// What `bytes` would load as plugin `name`: its manifest, code and grants,
-    /// or why this host can't run it.
     pub(super) fn check(&self, name: &str, bytes: &[u8]) -> Result<Checked, WasmError> {
         let manifest = vet(name, bytes)?;
         self.checked(name, bytes, manifest)
@@ -617,7 +539,6 @@ impl Host {
 
     fn checked(&self, name: &str, bytes: &[u8], manifest: Manifest) -> Result<Checked, WasmError> {
         if !manifest.platform.supported() {
-            // Keep foreign components visible without compiling them or resolving their imports.
             if !wasmparser::Parser::is_component(bytes) {
                 return Err(WasmError::Compile {
                     name: name.to_owned(),
@@ -644,8 +565,6 @@ impl Host {
         })
     }
 
-    /// The code of plugin `name` linked against this host, and the grants its
-    /// imports ask for.
     fn link(
         &self,
         name: &str,
@@ -669,8 +588,6 @@ impl Host {
         Ok((pre, grants))
     }
 
-    /// Loads or replaces the plugin `name` from `bytes`, starting it when the
-    /// user has it on. Returns whether a start was attempted.
     fn load(
         &'static self,
         name: &str,
@@ -778,7 +695,6 @@ impl Host {
         true
     }
 
-    /// Starts a session for `plugin` if it is still starting under `token`.
     fn boot(&'static self, plugin: &Arc<Plugin>, pre: &InstancePre<Guest>, token: u64) {
         let session = Arc::new(Session::new(
             Arc::clone(&plugin.shared),
@@ -838,7 +754,6 @@ impl Host {
         }));
     }
 
-    /// Compiles plugin `plugin` and boots it under `token`.
     fn restart(&'static self, plugin: &Arc<Plugin>, token: u64) {
         let name = &plugin.shared.name;
         let bytes = match plugin.source.read() {
@@ -849,8 +764,6 @@ impl Host {
             }
         };
         let linked = self.link(name, &bytes).and_then(|(pre, grants)| {
-            // A plugin loaded while off took its grants from its import names,
-            // and its code must not link against more.
             match &*plugin.shared.permissions {
                 Permissions::Declared(declared) if *declared == grants => Ok(pre),
                 _ => Err(WasmError::Start {
@@ -869,7 +782,6 @@ impl Host {
         lock(&self.plugins).get(name).cloned()
     }
 
-    /// The component the patcher bundled as plugin `name`.
     #[must_use]
     pub fn bundled(&self, name: &str) -> Option<Arc<[u8]>> {
         lock(&self.bundled).get(name).cloned()?.to_arc()
@@ -916,7 +828,6 @@ impl Host {
         )
     }
 
-    /// The component plugin `name` runs.
     #[must_use]
     pub fn code(&self, name: &str) -> Option<Arc<[u8]>> {
         self.plugin(name)?.source.to_arc()
@@ -932,7 +843,6 @@ impl Host {
         self.plugin(name).map(|plugin| plugin.sha256.clone())
     }
 
-    /// What plugin `name`'s imports grant it.
     #[must_use]
     pub fn permissions(&self, name: &str) -> Option<Arc<Permissions>> {
         self.plugin(name)
@@ -973,9 +883,6 @@ impl Host {
         Ok(())
     }
 
-    /// Loads `bundled` and every `*.wasm` file in `dir`, a file replacing the
-    /// bundled plugin of its name, as the user left them in `choices_path`, and
-    /// returns the names that started.
     pub fn load_installed(
         &'static self,
         dir: &Path,
@@ -1006,7 +913,6 @@ impl Host {
             found.insert(name, entry);
         }
         let mut saved = SavedChoices::read(choices_path);
-        // No plugin starts without its choices, so none is compiled for nothing.
         if let Ok(saved) = &saved {
             self.compile_missing(&found, saved);
         }
@@ -1037,7 +943,6 @@ impl Host {
         names
     }
 
-    /// Starts `name` again from its file, with its settings kept.
     pub fn reload(&'static self, name: &str) {
         let Some(plugin) = self.plugin(name) else {
             return;
@@ -1053,14 +958,11 @@ impl Host {
         if let Lifecycle::Running { session, .. } = old {
             session.close();
         }
-        // The new session loads its native libraries again, whose `init` runs
-        // on the same image and expects the old hooks gone.
         crate::native::unload(name);
         presence::plugin_stopped(name);
         self.restart(&plugin, token);
     }
 
-    /// Each wasm plugin the user turned on or off against its default.
     #[must_use]
     pub fn toggled(&self) -> (Vec<String>, Vec<String>) {
         let (mut enabled, mut disabled) = (Vec::new(), Vec::new());
@@ -1125,8 +1027,6 @@ impl Host {
         }));
     }
 
-    /// Tells every running plugin that exports `account-handler` that `user`
-    /// came to the front.
     pub fn account_switched(&self, user: u64) {
         let plugins = lock(&self.plugins).values().cloned().collect::<Vec<_>>();
         for session in plugins.iter().filter_map(|plugin| plugin.session()) {
@@ -1141,7 +1041,6 @@ impl Host {
         }
     }
 
-    /// Each running plugin's settings choices, for `plugins.json`.
     #[must_use]
     pub fn chosen(&self) -> BTreeMap<String, BTreeMap<String, Chosen>> {
         lock(&self.plugins)
@@ -1168,7 +1067,6 @@ impl Plugin {
         }
     }
 
-    /// Moves to `next`, dropping the running store.
     fn stop(&self, next: Lifecycle) {
         let old = std::mem::replace(&mut *lock(&self.state), next);
         if let Lifecycle::Running { session, .. } = old {
@@ -1178,7 +1076,6 @@ impl Plugin {
         presence::plugin_stopped(&self.shared.name);
     }
 
-    /// Marks a start under `token` failed, unless something overtook it.
     fn fail_start(&self, token: u64, message: String) {
         let mut state = lock(&self.state);
         if matches!(*state, Lifecycle::Starting { token: now, .. } if now == token) {
@@ -1187,7 +1084,6 @@ impl Plugin {
         }
     }
 
-    /// Marks the plugin failed if `session` still runs it.
     fn failed_by(&self, session: &Arc<Session>, message: String) {
         let mut state = lock(&self.state);
         if !matches!(&*state, Lifecycle::Running { session: now, .. } if Arc::ptr_eq(now, session))
@@ -1204,8 +1100,6 @@ impl Plugin {
         presence::plugin_stopped(&self.shared.name);
     }
 
-    /// Restarts after a backoff when `session`, which trapped, still runs the
-    /// plugin, and turns it off after the last one.
     fn trapped_in(self: &Arc<Self>, session: &Arc<Session>, err: &wasmtime::Error) {
         let name = &self.shared.name;
         let mut state = lock(&self.state);
@@ -1263,7 +1157,6 @@ impl Plugin {
                     }
                     *state = Lifecycle::Starting { token, traps };
                 }
-                // Compiling can take a second, which the executor can't spend.
                 let starting = Arc::clone(&plugin);
                 if let Err(err) = std::thread::Builder::new()
                     .name("raven-wasm-restart".to_owned())
@@ -1277,7 +1170,6 @@ impl Plugin {
 
     fn info(&self) -> PluginInfo {
         let specs = lock(&self.shared.specs).clone();
-        // Phones have no keyboard shortcuts to change.
         let shortcuts = if cfg!(any(target_os = "android", target_os = "ios")) {
             Vec::new()
         } else {
@@ -1311,10 +1203,8 @@ impl Plugin {
     }
 }
 
-/// How the user left a plugin in `plugins.json`.
 #[derive(Default)]
 pub struct Choices {
-    /// `None` when the user never toggled it, so its default applies.
     pub(super) enabled: Option<bool>,
     chosen: BTreeMap<String, Chosen>,
 }
@@ -1330,9 +1220,6 @@ struct SavedChoices {
 }
 
 impl SavedChoices {
-    /// The choices file the JS engine keeps. A file that exists but can't be
-    /// read is an error, and one that doesn't parse gets the defaults, as in
-    /// the JS engine.
     fn read(path: &Path) -> Result<Self, String> {
         match std::fs::read(path) {
             Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_else(|err| {
@@ -1347,7 +1234,6 @@ impl SavedChoices {
         }
     }
 
-    /// Whether the user turned plugin `name` on or off.
     fn toggled(&self, name: &str) -> Option<bool> {
         if self.disabled.contains(name) {
             Some(false)
@@ -1358,7 +1244,6 @@ impl SavedChoices {
         }
     }
 
-    /// Takes plugin `name`'s entry.
     fn take(&mut self, name: &str) -> Choices {
         Choices {
             enabled: self.toggled(name),
@@ -1367,7 +1252,6 @@ impl SavedChoices {
     }
 }
 
-/// Plugin `name`'s entry in the choices file the JS engine keeps.
 pub fn choices(path: &Path, name: &str) -> Result<Choices, WasmError> {
     SavedChoices::read(path)
         .map(|mut saved| saved.take(name))
@@ -1377,19 +1261,12 @@ pub fn choices(path: &Path, name: &str) -> Result<Choices, WasmError> {
         })
 }
 
-/// What a component would be granted as plugin `name`.
-///
-/// Reads its import names without compiling it. Updates staged for a newer
-/// loader may import interfaces this one lacks, which only that loader can
-/// judge.
 pub fn grants_of(name: &str, bytes: &[u8]) -> Result<Permissions, WasmError> {
     let broken = |err: wasmparser::BinaryReaderError| WasmError::Compile {
         name: name.to_owned(),
         message: err.to_string(),
     };
     let mut grants = BTreeSet::new();
-    // Only the outer component's instance imports, the ones the host links,
-    // since a nested component's imports may be satisfied inside the plugin.
     let mut depth = 0_usize;
     for payload in wasmparser::Parser::new(0).parse_all(bytes) {
         let imports = match payload.map_err(broken)? {
@@ -1425,14 +1302,11 @@ pub fn grants_of(name: &str, bytes: &[u8]) -> Result<Permissions, WasmError> {
     Ok(Permissions::Declared(grants))
 }
 
-/// The version a component's manifest names.
 #[must_use]
 pub fn version_of(bytes: &[u8]) -> Option<String> {
     manifest(bytes)?.version
 }
 
-/// The manifest of `bytes`, or why this Raven can't run them as plugin
-/// `name`.
 fn vet(name: &str, bytes: &[u8]) -> Result<Manifest, WasmError> {
     let manifest = manifest(bytes).ok_or_else(|| WasmError::Manifest {
         name: name.to_owned(),
@@ -1449,13 +1323,10 @@ fn vet(name: &str, bytes: &[u8]) -> Result<Manifest, WasmError> {
     Ok(manifest)
 }
 
-/// The `min-raven` component `bytes` declare.
 pub(crate) fn min_raven(bytes: &[u8]) -> Option<String> {
     manifest(bytes)?.min_raven
 }
 
-/// Reads the `raven:manifest` custom section, which the core module carries
-/// inside the component.
 fn manifest(bytes: &[u8]) -> Option<Manifest> {
     wasmparser::Parser::new(0)
         .parse_all(bytes)
@@ -1478,7 +1349,6 @@ mod platform_tests {
         ))
     }
 
-    /// A component holding only `manifest`.
     fn component(manifest: &str) -> Vec<u8> {
         let name = b"raven:manifest";
         let mut section = Vec::with_capacity(1 + name.len() + manifest.len());
@@ -1493,7 +1363,6 @@ mod platform_tests {
 
     #[test]
     fn foreign_component_stays_listed_without_a_session() {
-        // A valid component containing only a manifest. It has no lifecycle export to start.
         let bytes = foreign_component("a");
         let dir = std::env::temp_dir().join("raven-platform-test");
         let host = start(&dir).unwrap();
@@ -1526,7 +1395,6 @@ mod platform_tests {
 
     #[test]
     fn refused_component_stays_listed_as_failed() {
-        // It runs here, but has no lifecycle export to start.
         let bytes = component(r#"{"version":"1.0.0"}"#);
         let dir = std::env::temp_dir().join("raven-platform-test");
         let host = start(&dir).unwrap();

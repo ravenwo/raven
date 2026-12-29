@@ -1,12 +1,3 @@
-//! Draws [`crate::markup::Prepared`] like a Discord message: text runs in
-//! their markdown styles, mentions and timestamps as pills, custom emojis as
-//! pictures from Discord's CDN, and quotes and code blocks as boxes.
-//!
-//! GPUI lays out each run as its own element, so styled text is split into
-//! words in a wrapping row, and a line of plain text stays one element that
-//! wraps on its own. A style this build's `StyleRefinement` lacks is drawn
-//! plain.
-
 use std::{ffi::c_void, mem::MaybeUninit, ptr};
 
 use raven_runtime::markup::{Block, Emoji, Item, Line, LineKind, Span, Style as Marks};
@@ -21,29 +12,22 @@ const MONO_FONT: &str = "gg sans mono";
 const FLEX_WRAP: u8 = 1;
 const ALIGN_CENTER: u8 = 4;
 const WHITE_SPACE_NOWRAP: u8 = 1;
-/// `FontStyle::Italic`.
 const ITALIC: u8 = 1;
 const BOLD: f32 = 700.0;
 const MEDIUM: f32 = 500.0;
 
-/// Discord's message text, in pixels.
 const TEXT_PX: f32 = 16.0;
 const LINE_PX: f32 = 22.0;
-/// Emojis in a line of text, and alone in a message.
 const EMOJI_PX: f32 = 22.0;
 const JUMBO_PX: f32 = 48.0;
-/// Markup under a message, like an older version of it, is drawn this much
-/// smaller than the message itself so the two read apart.
 const UNDER: f32 = 0.875;
 
-/// How one run of text is drawn.
 #[derive(Clone, Copy)]
 struct Look {
     px: f32,
     line: f32,
     color: [f32; 4],
     weight: Option<f32>,
-    /// Italic, underline, strikethrough and monospace, from the markdown.
     marks: Marks,
 }
 
@@ -58,7 +42,6 @@ impl Look {
         }
     }
 
-    /// `self` in a span's markdown.
     fn marked(mut self, marks: Marks, palette: &Palette) -> Self {
         if marks.has(Marks::BOLD) {
             self.weight = Some(BOLD);
@@ -73,7 +56,6 @@ impl Look {
         self
     }
 
-    /// Styles `s` with sizes encoded by `size`.
     fn apply(&self, s: &Style, size: impl Fn(f32) -> u64) {
         s.length(s.at.font_size, size(self.px));
         s.length(s.at.line_height, size(self.line));
@@ -109,8 +91,6 @@ struct Painter<'a> {
     base: [f32; 4],
 }
 
-/// `prepared` as a column of lines, its text in `color` (or Discord's muted
-/// text) where markdown sets no other.
 pub(super) fn draw(b: &Builder, prepared: &Prepared, message: u64, color: Option<u32>) -> RawDiv {
     let palette = crate::markup::palette();
     let painter = Painter {
@@ -147,8 +127,6 @@ pub(super) fn draw(b: &Builder, prepared: &Prepared, message: u64, color: Option
 }
 
 impl Painter<'_> {
-    /// `px` of message-sized markup encoded at the size it is drawn under a
-    /// message.
     fn size(&self, px: f32) -> u64 {
         (self.b.size)(px * UNDER)
     }
@@ -211,7 +189,6 @@ impl Painter<'_> {
         if line.spans.is_empty() {
             return self.text(" ", &look, false);
         }
-        // A line of one plain run wraps inside one element.
         if line.bullet == 0
             && let [
                 Span {
@@ -244,7 +221,6 @@ impl Painter<'_> {
         Some(row)
     }
 
-    /// Adds `span` to `row`.
     fn span(
         &self,
         prepared: &Prepared,
@@ -261,7 +237,6 @@ impl Painter<'_> {
             let key = crate::markup::spoiler_key(self.message, line, n);
             (key, crate::markup::revealed(key))
         });
-        // Hidden spoilers keep their size, in a box of their color.
         let look = match spoiler {
             Some((_, false)) => Look {
                 color: [0.0; 4],
@@ -359,8 +334,6 @@ impl Painter<'_> {
         row
     }
 
-    /// Draws `piece` inside a spoiler: a box hiding it until pressed, then a
-    /// faint one behind it.
     fn spoiler_box(&self, piece: &mut RawDiv, key: u64, open: bool) {
         static PRESS: RcFnVtbl = RcFnVtbl::zst(spoiler_press as *const c_void);
         let bg = if open {
@@ -381,7 +354,6 @@ impl Painter<'_> {
         }
     }
 
-    /// `label` in a rounded box like Discord's mentions.
     fn pill(
         &self,
         label: &str,
@@ -407,8 +379,6 @@ impl Painter<'_> {
         Some(pill)
     }
 
-    /// `text` in `look` as a `Div`. Unless it may `wrap`, it keeps its width
-    /// and stays on one line.
     fn text(&self, text: &str, look: &Look, wrap: bool) -> Option<RawDiv> {
         let b = self.b;
         let str_into_any = b.sym.str_into_any?;
@@ -421,7 +391,6 @@ impl Painter<'_> {
             }
         });
         let mut ss = SharedString::from_str(text);
-        // SAFETY: moves the `SharedString` into a 32-byte `AnyElement`.
         let mut any = unsafe {
             let mut out = MaybeUninit::<RawAnyElement>::uninit();
             str_into_any(out.as_mut_ptr(), &raw mut ss);
@@ -431,8 +400,6 @@ impl Painter<'_> {
     }
 }
 
-/// `text` cut after each run of whitespace, so a wrapping row breaks between
-/// words and keeps the spaces.
 fn words(text: &str) -> impl Iterator<Item = &str> {
     let mut rest = text;
     std::iter::from_fn(move || {
@@ -449,7 +416,6 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Rust ABI like the `Fn::call` slot it fills, see `gpui::element_press`.
 unsafe fn spoiler_press(
     data: *const u8,
     _event: *mut u8,

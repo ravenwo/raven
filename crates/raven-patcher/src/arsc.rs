@@ -1,8 +1,3 @@
-//! Merges config splits' `resources.arsc` (density, language) into base's, so
-//! one APK carries every resource. Split type chunks go next to base's chunks
-//! of the same type id, with their string values re-pointed into base's global
-//! string pool and their keys into base's key pool.
-
 use std::{
    borrow::Cow,
    collections::HashMap,
@@ -30,8 +25,6 @@ const TYPE_OFFSET16: u8 = 0x02;
 const POOL_UTF8: u32 = 0x100;
 const POOL_SORTED: u32 = 0x1;
 
-/// A string pool as its encoded entries, which merging appends to without
-/// re-encoding.
 pub struct Pool<'a> {
    flags:         u32,
    pub raws:      Vec<Cow<'a, [u8]>>,
@@ -293,7 +286,6 @@ const fn kind(chunk: &[u8]) -> u16 {
    u16::from_le_bytes([chunk[0], chunk[1]])
 }
 
-/// Type and spec chunks carry their type id at byte 8.
 fn type_id(chunk: &[u8]) -> Option<u8> {
    chunk.get(8).copied()
 }
@@ -302,8 +294,6 @@ fn is(chunk: &[u8], kinds: &[u16], id: u8) -> bool {
    kinds.contains(&kind(chunk)) && type_id(chunk) == Some(id)
 }
 
-/// A copy of type chunk `chunk` with its keys mapped through `keys` and its
-/// string values moved up by `strings`.
 fn remap_type(chunk: &[u8], keys: &[usize], strings: u32) -> Result<Vec<u8>, Error> {
    let mut out = chunk.to_vec();
    let bytes = Bytes(chunk);
@@ -312,7 +302,6 @@ fn remap_type(chunk: &[u8], keys: &[usize], strings: u32) -> Result<Vec<u8>, Err
    let count = bytes.u32(12)? as usize;
    let entries = bytes.u32(16)? as usize;
 
-   // Deduplicated entries share an offset and must be remapped once.
    let mut offsets = Vec::with_capacity(count);
    for index in 0..count {
       if flags & TYPE_SPARSE != 0 {
@@ -379,8 +368,6 @@ fn remap_type(chunk: &[u8], keys: &[usize], strings: u32) -> Result<Vec<u8>, Err
    Ok(out)
 }
 
-/// Merges the split tables into base's and, with `package`, renames the
-/// package, which `getIdentifier` looks resources up by.
 pub fn merge<'a>(
    base: &'a [u8],
    splits: &'a [Cow<'a, [u8]>],
@@ -393,7 +380,6 @@ pub fn merge<'a>(
    merged.finish(package)
 }
 
-/// Base's table, growing as splits merge into it.
 struct Merged<'a> {
    id:         u32,
    header:     &'a [u8],
@@ -480,8 +466,6 @@ impl<'a> Merged<'a> {
       Ok(())
    }
 
-   /// ORs a split's spec flags into base's spec for the type, or adds the spec
-   /// when base has none.
    fn add_spec(&mut self, chunk: Cow<'a, [u8]>, id: u8, names: &[String]) -> Result<(), Error> {
       let name = |names: &[String]| names.get(usize::from(id).wrapping_sub(1)).cloned();
       if name(names) != name(&self.type_names) {
@@ -502,8 +486,6 @@ impl<'a> Merged<'a> {
       Ok(())
    }
 
-   /// Puts a type chunk after the last chunk of its type and counts it in the
-   /// type's spec.
    fn add_type(&mut self, chunk: Vec<u8>, id: u8) -> Result<(), Error> {
       let at = self
          .chunks

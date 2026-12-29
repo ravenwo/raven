@@ -1,9 +1,3 @@
-//! Notification banners drawn inside Discord (`raven.ui.toast` and
-//! `raven.ui.notify`), pushed onto the overlays [`crate::modal`] hooks.
-//!
-//! They replace tray balloons, which are easy to miss and on some Windows
-//! setups never show at all.
-
 use std::{
     ffi::c_void,
     sync::{
@@ -17,57 +11,41 @@ use crate::gpui::{self, BtnSize, BtnVariant, RawDiv, RcFnVtbl, argb_to_hsla, gpu
 
 pub const DURATION: Duration = Duration::from_secs(5);
 
-/// The newest banners shown at once. The others wait until one is closed.
 const MAX_SHOWN: usize = 3;
-/// Banners kept, shown or waiting: past it the oldest go.
 const MAX_KEPT: usize = 50;
 const WIDTH: f32 = 400.0;
-/// While a banner has three buttons, which don't fit in [`WIDTH`].
 const WIDE: f32 = 460.0;
 const MARGIN: f32 = 16.0;
-/// Whole-window redraws are expensive on builds without GPUI frame scheduling.
 const FALLBACK_TICK: Duration = Duration::from_millis(250);
 
-/// A banner picture's side, and a square one's corner radius.
 const PICTURE: f32 = 40.0;
 const PICTURE_RADIUS: f32 = 10.0;
 
 const POSITION_ABSOLUTE: u8 = 1;
-/// `CursorStyle::PointingHand`, GPUI's sixth cursor.
 const CURSOR_POINTING_HAND: u8 = 5;
 
-/// A picture on a banner's left, like an avatar or a server icon.
 #[derive(Clone)]
 pub struct Picture {
-    /// An `https` URL, which GPUI fetches and caches.
     pub url: String,
-    /// A circle, else a square with rounded corners.
     pub round: bool,
 }
 
 #[derive(Clone)]
 pub struct Notice {
-    /// The plugin that sent it, or Raven.
     pub source: String,
     pub title: String,
     pub body: Option<String>,
-    /// Explicit ARGB accent, or `None` to follow the live Mana theme accent.
     pub accent: Option<u32>,
-    /// How long it stays, or until it is dismissed.
     pub duration: Option<Duration>,
-    /// Whether it has an Open button, which runs the plugin's `onPress`.
     pub pressable: bool,
     pub picture: Option<Picture>,
-    /// Raven's own buttons, each closing the banner as it runs.
     pub actions: Vec<NoticeAction>,
 }
 
-/// A button on one of Raven's own banners.
 #[derive(Clone)]
 pub struct NoticeAction {
     pub label: String,
     pub primary: bool,
-    /// Runs off the render thread.
     pub run: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -81,12 +59,9 @@ impl NoticeAction {
     }
 }
 
-/// A button's banner ID and its index in [`Notice::actions`], in the one
-/// `u64` a button carries. Banner IDs count up from 1, far below 2^56.
 const ACTION_BITS: u32 = 8;
 
 impl Notice {
-    /// A title and body from `source`, gone after [`DURATION`].
     pub fn plain(source: &str, title: &str, body: Option<&str>) -> Self {
         Self {
             source: source.to_owned(),
@@ -104,26 +79,19 @@ impl Notice {
 struct Shown {
     id: u64,
     notice: Arc<Notice>,
-    /// Set when it first shows, so a banner waiting behind the shown ones keeps
-    /// its whole duration.
     until: Option<Instant>,
 }
 
 static READY: AtomicBool = AtomicBool::new(false);
-/// Wakes [`wait_ready`] when [`READY`] is set, which takes this lock first so a
-/// waiter between its check and its wait can't miss it.
 static READY_LOCK: Mutex<()> = Mutex::new(());
 static READY_WAKE: Condvar = Condvar::new();
 static SHOWN: Mutex<Vec<Shown>> = Mutex::new(Vec::new());
-/// Wakes [`expire`] when a banner starts counting down.
 static WAKE: Condvar = Condvar::new();
 
 fn shown() -> MutexGuard<'static, Vec<Shown>> {
     SHOWN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Turns banners on once the overlay hook is in, and sends Raven's own
-/// toasts and notifications to them.
 pub fn enable(native_animation: bool) {
     if READY.swap(true, Ordering::AcqRel) {
         return;
@@ -136,14 +104,11 @@ pub fn enable(native_animation: bool) {
     });
 }
 
-/// [`show`] once banners can draw, waiting up to `wait` for the overlay hook,
-/// which a check at startup can beat. `None` when they still can't.
 pub fn show_when_ready(notice: Notice, wait: Duration) -> Option<u64> {
     wait_ready(wait);
     show(notice)
 }
 
-/// Waits up to `wait` for banners to be able to draw.
 pub fn wait_ready(wait: Duration) {
     let guard = READY_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     drop(
@@ -153,8 +118,6 @@ pub fn wait_ready(wait: Duration) {
     );
 }
 
-/// Shows `notice` and returns its ID, or `None` when banners cannot be drawn
-/// on this build.
 pub fn show(notice: Notice) -> Option<u64> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
 
@@ -176,8 +139,6 @@ pub fn show(notice: Notice) -> Option<u64> {
     Some(id)
 }
 
-/// Drops banners as they run out and redraws Discord, which nothing else does
-/// then.
 #[expect(
     clippy::significant_drop_tightening,
     reason = "the condvar waits take the guard"
@@ -226,7 +187,6 @@ pub fn is_shown(id: u64) -> bool {
     shown().iter().any(|shown| shown.id == id)
 }
 
-/// Drops the banners `plugin` sent.
 pub fn remove_plugin(plugin: &str) {
     let mut shown = shown();
     let before = shown.len();
@@ -247,7 +207,6 @@ static BUTTON_VTBL: RcFnVtbl = RcFnVtbl {
     extra: std::ptr::null(),
 };
 
-/// Mana `Button::on_click` calls `Fn::call(&self, event, window, app)`.
 unsafe extern "C" fn button_callback(
     self_ptr: *const u64,
     _event: *const c_void,
@@ -258,10 +217,8 @@ unsafe extern "C" fn button_callback(
         return;
     }
     let _ = std::panic::catch_unwind(|| {
-        // SAFETY: `self_ptr` points to the `u64` in the button's `RcInner`.
         let id = unsafe { *self_ptr };
         dismiss(id);
-        // Off the render thread, as modal page buttons do.
         std::thread::spawn(move || crate::js::ui::press_notice(id));
     });
 }
@@ -276,7 +233,6 @@ static ACTION_VTBL: RcFnVtbl = RcFnVtbl {
     extra: std::ptr::null(),
 };
 
-/// A press on one of [`Notice::actions`], with [`BUTTON_VTBL`]'s signature.
 unsafe extern "C" fn action_callback(
     self_ptr: *const u64,
     _event: *const c_void,
@@ -287,7 +243,6 @@ unsafe extern "C" fn action_callback(
         return;
     }
     let _ = std::panic::catch_unwind(|| {
-        // SAFETY: `self_ptr` points to the `u64` in the button's `RcInner`.
         let packed = unsafe { *self_ptr };
         let (id, index) = (packed >> ACTION_BITS, packed & ((1 << ACTION_BITS) - 1));
         let run = shown()
@@ -302,8 +257,6 @@ unsafe extern "C" fn action_callback(
     });
 }
 
-/// The close cross's mouse-down listener. It is zero-sized, so the banner's ID
-/// rides in its data pointer, which GPUI never reads or frees.
 static CLOSE_VTBL: RcFnVtbl = RcFnVtbl {
     drop_in_place: noop_drop as *const c_void,
     size: 0,
@@ -316,7 +269,6 @@ static CLOSE_VTBL: RcFnVtbl = RcFnVtbl {
 
 const unsafe extern "C" fn noop_drop(_data: *mut u8) {}
 
-/// Rust ABI like the `Fn::call` slot it fills, see `modal::scrim_press`.
 unsafe fn close_press(
     data: *const u8,
     _event: *mut u8,
@@ -332,8 +284,6 @@ unsafe fn close_press(
     });
 }
 
-/// Ends `header` with a plain `×` that closes banner `id`, light enough to keep
-/// the header as tall as its text.
 fn push_close(header: RawDiv, id: u64) -> Option<RawDiv> {
     let muted = crate::mana_theme::color_to_argb(crate::mana_theme::raven_palette().text_muted);
     let mut cross = text("\u{d7}", muted, 20.0)?;
@@ -345,8 +295,6 @@ fn push_close(header: RawDiv, id: u64) -> Option<RawDiv> {
         .then(|| gpui::push_div(header, cross))
 }
 
-/// How many banners wait behind the shown ones, in a pill on the right styled
-/// like the cards, so it stays readable over chat and pictures.
 fn waiting_pill(waiting: usize) -> Option<RawDiv> {
     let pal = crate::mana_theme::raven_palette();
     let mut pill = text(
@@ -365,13 +313,10 @@ fn waiting_pill(waiting: usize) -> Option<RawDiv> {
         );
         s.solid_background(surface());
     });
-    // An empty first child pushes the pill to the right.
     let row = gpui::push_div(gpui::h_row(0.0, true)?, gpui::raw_div()?);
     Some(gpui::push_div(row, pill))
 }
 
-/// Banners sit on the theme's darkest base, as Discord's own popouts do,
-/// rather than its raised surface, which reads as gray against dark themes.
 fn surface() -> [f32; 4] {
     crate::mana_theme::color_to_hsla(crate::mana_theme::raven_palette().bg_code, Some(0.98))
 }
@@ -387,8 +332,6 @@ fn text(text: &str, argb: u32, font_px: f32) -> Option<RawDiv> {
     gpui::push_any(&mut div, &mut any).then_some(div)
 }
 
-/// One banner. Button IDs go by `slot`, so they stay a handful however many
-/// banners come and go.
 fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<RawDiv> {
     const ALIGN_START: u8 = 2;
     let pal = crate::mana_theme::raven_palette();
@@ -397,7 +340,6 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
         argb_to_hsla,
     );
 
-    // Mana's own title and subtitle, the only text Discord draws bold.
     let mut words = gpui::raw_div()?;
     gpui::style_div(&mut words, |s| {
         s.length(s.at.min_size[0], gpui_px(0.0));
@@ -407,8 +349,6 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
     words = gpui::push_div(words, gpui::text_block(&notice.title, body)?);
     let mut heading = gpui::h_row(8.0, true)?;
     gpui::style_div(&mut heading, |s| s.set(s.at.align_items, ALIGN_START));
-    // The heading spreads its children apart, so a picture goes in a row of its
-    // own with the words, which keep the left edge.
     let picture = notice.picture.as_ref().and_then(|picture| {
         let radius = if picture.round {
             PICTURE / 2.0
@@ -453,7 +393,6 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
             id,
         )
     {
-        // An empty first child pushes the button to the right.
         let row = gpui::push_div(gpui::h_row(0.0, true)?, gpui::raw_div()?);
         card = gpui::push_div(card, gpui::push_raw_button(row, open));
     }
@@ -476,11 +415,9 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
                 buttons = gpui::push_raw_button(buttons, button);
             }
         }
-        // An empty first child pushes the buttons to the right.
         let row = gpui::push_div(gpui::h_row(0.0, true)?, gpui::raw_div()?);
         card = gpui::push_div(card, gpui::push_div(row, buttons));
     }
-    // What is left of a timed banner, shrinking toward its close.
     if let Some(left) = left {
         let mut bar = gpui::raw_div()?;
         gpui::style_div(&mut bar, |s| {
@@ -494,12 +431,6 @@ fn banner(slot: usize, id: u64, notice: &Notice, left: Option<f32>) -> Option<Ra
     Some(card)
 }
 
-/// The newest banners still up, stacked in the window's bottom right corner
-/// under a count of those waiting, or `None` when there are none.
-///
-/// # Safety
-///
-/// Called during a GPUI render with its live `window` and `app` pointers.
 pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
     let now = Instant::now();
     let (up, waiting): (Vec<_>, usize) = {
@@ -510,7 +441,6 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
             if entry.until.is_none()
                 && let Some(duration) = entry.notice.duration
             {
-                // A `durationMs` past what `Instant` holds stays until closed.
                 entry.until = now.checked_add(duration);
                 started |= entry.until.is_some();
             }
@@ -550,8 +480,6 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
         s.length(s.at.inset[2], gpui_px(MARGIN));
         s.length(s.at.size[0], gpui_px(width));
     });
-    // A press on a banner stays on it: under Settings lies its backdrop, which
-    // would close Settings, and elsewhere the chat.
     crate::modal::swallow_presses(&mut stack);
     if waiting > 0 {
         stack = gpui::push_div(stack, waiting_pill(waiting)?);
@@ -564,7 +492,6 @@ pub unsafe fn build(window: *mut c_void, app: *mut c_void) -> Option<RawDiv> {
         }
     }
     if animating {
-        // SAFETY: the render's live window and app, as supplied by the caller.
         unsafe { crate::modal::request_animation_frame(window, app) };
     }
     Some(stack)

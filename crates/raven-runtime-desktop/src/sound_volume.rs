@@ -1,26 +1,14 @@
-//! The in-app sound volume the `sound-volume-<n>` tweak sets. The sound
-//! player's entry goes through a shim that multiplies the volume argument by
-//! the lowest volume any plugin holds, then jumps to the player with every
-//! other register as Discord passed it. Voice, video and the media engine's
-//! sounds keep their level.
-
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use raven_hook::image::Image;
 
-/// The factor as `f32` bits, which the shim reads. 1.0 while no plugin holds
-/// one, which leaves every volume exact.
 static FACTOR: AtomicU32 = AtomicU32::new(1.0_f32.to_bits());
 static PLAY: AtomicUsize = AtomicUsize::new(0);
 static HOOKED: AtomicBool = AtomicBool::new(false);
 
-/// Hooks the sound player from [`crate::prepare`], before Discord's threads
-/// run.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     match crate::located::get("sounds::play", || raven_sigs::locate::sounds::play(ix)) {
         Ok(play) => {
-            // SAFETY: runs before Discord's threads, and the shim keeps the
-            // player's ABI.
             let hooked =
                 unsafe { crate::hook::<usize>(image, play, shim as *const () as usize, "sounds") };
             if let Some(trampoline) = hooked {
@@ -37,8 +25,6 @@ pub fn ready() -> bool {
     HOOKED.load(Ordering::Acquire)
 }
 
-/// Plays sounds at the lowest of `held`, each a percentage, or as Discord
-/// does when it is empty.
 pub fn set(held: impl IntoIterator<Item = u8>) {
     let lowest = held
         .into_iter()

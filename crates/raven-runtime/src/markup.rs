@@ -1,9 +1,3 @@
-//! Discord message markup, parsed into lines of styled spans.
-//!
-//! It covers mentions, custom and unicode emojis, timestamps and markdown, for
-//! a platform to draw, with the names and colors those spans show (read from
-//! Phoenix's cache) and the dates timestamps show in the local time zone.
-
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write as _,
@@ -12,7 +6,6 @@ use std::{
 
 use crate::store::{self, Cell};
 
-/// What a mention points at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Mention {
     User(u64),
@@ -24,18 +17,15 @@ pub enum Mention {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Emoji {
-    /// `<:name:id>`, or `<a:name:id>` when animated.
     Custom {
         name: String,
         id: u64,
         animated: bool,
     },
-    /// One emoji's characters, joiners and modifiers included.
     Unicode(String),
 }
 
 impl Emoji {
-    /// The picture Discord's CDN serves for a custom emoji, `px` square.
     #[must_use]
     pub fn url(&self, px: u32) -> Option<String> {
         match self {
@@ -50,22 +40,14 @@ impl Emoji {
     }
 }
 
-/// A `<t:secs:style>` timestamp's style letter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimeStyle {
-    /// `t`, like 4:20 PM.
     ShortTime,
-    /// `T`, like 4:20:30 PM.
     LongTime,
-    /// `d`, like 12/08/2026.
     ShortDate,
-    /// `D`, like December 8, 2026.
     LongDate,
-    /// `f`, the default.
     ShortDateTime,
-    /// `F`, with the weekday.
     LongDateTime,
-    /// `R`, like 2 hours ago.
     Relative,
 }
 
@@ -84,7 +66,6 @@ impl TimeStyle {
     }
 }
 
-/// The markdown a span sits in, as bits.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Style(u8);
 
@@ -95,9 +76,7 @@ impl Style {
     pub const UNDERLINE: Self = Self(1 << 2);
     pub const STRIKE: Self = Self(1 << 3);
     pub const SPOILER: Self = Self(1 << 4);
-    /// Inline code, whose text is taken as it is.
     pub const CODE: Self = Self(1 << 5);
-    /// A link, bare or masked.
     pub const LINK: Self = Self(1 << 6);
 
     #[must_use]
@@ -116,7 +95,6 @@ impl Style {
     }
 }
 
-/// What a span shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Item {
     Text(String),
@@ -126,9 +104,7 @@ pub enum Item {
         secs: i64,
         style: TimeStyle,
     },
-    /// `</name:id>`, a slash command's name.
     Command(String),
-    /// `<id:customize>` and the like: a server page's name.
     Page(&'static str),
 }
 
@@ -138,14 +114,11 @@ pub struct Span {
     pub style: Style,
 }
 
-/// How a line is set.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineKind {
     #[default]
     Text,
-    /// `#`, `##` or `###`: 1, 2 or 3.
     Heading(u8),
-    /// `-#`, small and muted.
     Subtext,
 }
 
@@ -153,39 +126,31 @@ pub enum LineKind {
 pub struct Line {
     pub spans: Vec<Span>,
     pub kind: LineKind,
-    /// In a block quote.
     pub quote: bool,
-    /// A list item's depth, from 1, or 0 outside a list.
     pub bullet: u8,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Block {
     Line(Line),
-    /// A fenced code block, its language line taken off.
     Code {
         text: String,
         quote: bool,
     },
 }
 
-/// Parsed markup, and whether Discord would draw its emojis large: a message
-/// of nothing but up to 30 emojis.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Markup {
     pub blocks: Vec<Block>,
     pub jumbo: bool,
 }
 
-/// Emojis a message may hold and still draw them large.
 const JUMBO_LIMIT: usize = 30;
 
-/// Parses `text` as Discord message markup.
 #[must_use]
 pub fn parse(text: &str) -> Markup {
     let mut blocks = Vec::new();
     let mut rest = text;
-    // `>>> ` quotes everything after it, code blocks included.
     let mut quoted = false;
     while !rest.is_empty() {
         let Some((start, body, end)) = code_block(rest) else {
@@ -234,8 +199,6 @@ fn is_jumbo(blocks: &[Block]) -> bool {
     (1..=JUMBO_LIMIT).contains(&emojis)
 }
 
-/// The first fenced block in `text`: where it starts, its code without the
-/// language line, and where it ends.
 fn code_block(text: &str) -> Option<(usize, &str, usize)> {
     let start = text.find("```")?;
     let inner = start + 3;
@@ -255,8 +218,6 @@ fn code_block(text: &str) -> Option<(usize, &str, usize)> {
     Some((start, body.trim_matches('\n'), inner + len + 3))
 }
 
-/// Text outside fenced blocks, line by line: quotes, headings and list markers
-/// first, then the inline markup.
 fn prose(text: &str, quoted: &mut bool, out: &mut Vec<Block>) {
     for raw in text.split('\n') {
         let mut line = raw;
@@ -351,12 +312,8 @@ impl Inline<'_, '_> {
         self.scan(0, self.text.len(), style);
     }
 
-    /// Parses `text[from..to]` in `style`.
     fn scan(&mut self, from: usize, to: usize, style: Style) {
         let text = self.text;
-        // Where a search for each mark's closing last failed. One that fails
-        // finds nothing from any later start either, so unmatched marks never
-        // rescan the rest of the text.
         let mut unclosed = [usize::MAX; MARKS.len()];
         let mut at = from;
         let mut plain = from;
@@ -461,8 +418,6 @@ const fn word(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
-/// Whether `mark` at `at` may open a run the way Discord's parser wants: `*`
-/// italics hugging their text, and `_` italics on a word's edge.
 fn opens(text: &str, at: usize, to: usize, mark: &str) -> bool {
     let bytes = &text.as_bytes()[..to];
     let next = bytes.get(at + mark.len());
@@ -473,8 +428,6 @@ fn opens(text: &str, at: usize, to: usize, mark: &str) -> bool {
     }
 }
 
-/// The length of what `mark` at `at` wraps, never empty, when a mark closes it
-/// before `to`.
 fn closing(text: &str, at: usize, to: usize, mark: &str) -> Option<usize> {
     let bytes = &text.as_bytes()[..to];
     let start = at + mark.len();
@@ -487,7 +440,6 @@ fn closing(text: &str, at: usize, to: usize, mark: &str) -> Option<usize> {
             continue;
         }
         if bytes[i] == b'`' {
-            // Code spans hide their marks.
             let ticks = if bytes[i..].starts_with(b"``") { 2 } else { 1 };
             if let Some(len) = text[i + ticks..to].find(&text[i..i + ticks]) {
                 i += ticks + len + ticks;
@@ -514,7 +466,6 @@ fn closing(text: &str, at: usize, to: usize, mark: &str) -> Option<usize> {
     None
 }
 
-/// `[label](https://...)`: its label and length.
 fn masked_link(text: &str) -> Option<(&str, usize)> {
     let close = text.find("](")?;
     let label = &text[1..close];
@@ -532,8 +483,6 @@ fn masked_link(text: &str) -> Option<(&str, usize)> {
     Some((label, close + 2 + end + 1))
 }
 
-/// The length of a bare `http(s)://` link at `at`, which must start a word,
-/// without the punctuation that usually ends a sentence after it.
 fn bare_link(text: &str, at: usize, to: usize) -> Option<usize> {
     let rest = &text[at..to];
     let scheme = if rest.starts_with("https://") {
@@ -557,7 +506,6 @@ fn bare_link(text: &str, at: usize, to: usize) -> Option<usize> {
 
 enum Token<'a> {
     Item(Item),
-    /// `<https://...>`, a link without its embed.
     Link(&'a str),
 }
 
@@ -568,7 +516,6 @@ fn snowflake(text: &str) -> Option<u64> {
     text.parse().ok()
 }
 
-/// The `<...>` token `text` opens with, and its length.
 fn token(text: &str) -> Option<(usize, Token<'_>)> {
     let end = text.find('>')?;
     let inner = &text[1..end];
@@ -612,7 +559,6 @@ fn token(text: &str) -> Option<(usize, Token<'_>)> {
             None => (time, TimeStyle::ShortDateTime),
         };
         let secs = secs.parse::<i64>().ok()?;
-        // Discord takes dates within about 270,000 years of 1970.
         if secs.unsigned_abs() > 8_640_000_000_000 {
             return None;
         }
@@ -636,7 +582,6 @@ fn token(text: &str) -> Option<(usize, Token<'_>)> {
     Some((len, Token::Item(item)))
 }
 
-/// Whether `c` starts an emoji on its own, without a variation selector.
 const fn emoji_start(c: char) -> bool {
     matches!(
        c as u32,
@@ -654,8 +599,6 @@ const fn emoji_start(c: char) -> bool {
     )
 }
 
-/// What may follow an emoji's first character inside the same emoji: a
-/// variation selector, a skin tone, a keycap or a tag.
 const fn emoji_modifier(c: char) -> bool {
     matches!(c as u32, 0xFE0F | 0x1F3FB..=0x1F3FF | 0x20E3 | 0xE0020..=0xE007F)
 }
@@ -664,7 +607,6 @@ const fn regional(c: char) -> bool {
     matches!(c as u32, 0x1F1E6..=0x1F1FF)
 }
 
-/// The length of the emoji `text` opens with.
 fn emoji_len(text: &str) -> Option<usize> {
     let mut chars = text.char_indices().peekable();
     let (_, first) = chars.next()?;
@@ -706,7 +648,6 @@ fn emoji_len(text: &str) -> Option<usize> {
     Some(end)
 }
 
-/// Splits unicode emojis out of plain text spans, so they can be drawn larger.
 fn split_emojis(spans: Vec<Span>) -> Vec<Span> {
     let mut out = Vec::with_capacity(spans.len());
     for span in spans {
@@ -749,7 +690,6 @@ fn split_emojis(spans: Vec<Span>) -> Vec<Span> {
 }
 
 impl Markup {
-    /// Every mention, in order, each once.
     #[must_use]
     pub fn mentions(&self) -> Vec<Mention> {
         let mut seen = HashSet::new();
@@ -769,14 +709,12 @@ impl Markup {
     }
 }
 
-/// A role's name and color (`0xRRGGBB`, `None` for none).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Role {
     pub name: String,
     pub color: Option<u32>,
 }
 
-/// The names mentions show, from one server's view.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Names {
     pub users: HashMap<u64, String>,
@@ -785,7 +723,6 @@ pub struct Names {
 }
 
 impl Names {
-    /// What `mention` shows, like `@Ada` or `#general`.
     #[must_use]
     pub fn label(&self, mention: Mention) -> String {
         match mention {
@@ -806,7 +743,6 @@ impl Names {
                     .roles
                     .get(&id)
                     .map_or("deleted-role", |role| role.name.as_str());
-                // `@everyone` is a role named with its `@`.
                 if name.starts_with('@') {
                     name.to_owned()
                 } else {
@@ -818,7 +754,6 @@ impl Names {
         }
     }
 
-    /// A role mention's color, where the role has one.
     #[must_use]
     pub fn color(&self, mention: Mention) -> Option<u32> {
         match mention {
@@ -827,12 +762,8 @@ impl Names {
         }
     }
 
-    /// Reads the names `mentions` show in server `guild` (`None` outside one)
-    /// from Phoenix's cache: server nicknames over display names over
-    /// usernames, and role colors.
     #[must_use]
     pub fn read(database: &Path, mentions: &[Mention], guild: Option<u64>) -> Self {
-        /// Channels looked up one by one, at most, per message.
         const CHANNELS: usize = 8;
         let mut names = Self::default();
         let users = mentions
@@ -889,7 +820,6 @@ impl Names {
                 .first()
                 .and_then(|row| text(row.first()))
                 .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok());
-            // Phoenix keeps a server's roles as a list or by id.
             let roles = match roles {
                 Some(serde_json::Value::Array(list)) => list,
                 Some(serde_json::Value::Object(map)) => {
@@ -957,8 +887,6 @@ fn text(cell: Option<&Cell>) -> Option<String> {
     .filter(|text| !text.is_empty())
 }
 
-/// The channel and server message `id` sits in, from Phoenix's cache, which
-/// keys messages `<channel>:<message>`.
 #[must_use]
 pub fn message_place(database: &Path, id: u64) -> Option<(u64, Option<u64>)> {
     let found = store::query(
@@ -971,8 +899,6 @@ pub fn message_place(database: &Path, id: u64) -> Option<(u64, Option<u64>)> {
     Some((channel, channel_guild(database, channel)))
 }
 
-/// The server `channel` is in, from the `<guild>:<channel>` key Phoenix keeps
-/// it under, where DMs have server 0.
 #[must_use]
 pub fn channel_guild(database: &Path, channel: u64) -> Option<u64> {
     let rows = store::query(
@@ -1000,7 +926,6 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-/// From 1970-01-01, a Thursday.
 const DAYS: [&str; 7] = [
     "Thursday",
     "Friday",
@@ -1011,8 +936,6 @@ const DAYS: [&str; 7] = [
     "Wednesday",
 ];
 
-/// Year, month (1 to 12) and day of `days` since 1970-01-01, after Howard
-/// Hinnant's `civil_from_days`.
 const fn civil(days: i64) -> (i64, usize, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
@@ -1034,18 +957,13 @@ const fn civil(days: i64) -> (i64, usize, i64) {
     )
 }
 
-/// How a clock reads.
 #[derive(Clone, Copy, Debug)]
 pub struct Clock {
-    /// 4:20 PM rather than 16:20.
     pub hour12: bool,
-    /// Seconds east of UTC at a given moment.
     pub offset: fn(i64) -> i64,
 }
 
 impl Clock {
-    /// The local time zone, read through the OS for each date so daylight
-    /// saving shifts with it.
     #[must_use]
     pub const fn local(hour12: bool) -> Self {
         Self {
@@ -1054,7 +972,6 @@ impl Clock {
         }
     }
 
-    /// UTC, for tests.
     #[must_use]
     pub const fn utc(hour12: bool) -> Self {
         Self {
@@ -1078,8 +995,6 @@ impl Clock {
         }
     }
 
-    /// `secs` in `style`, like Discord's English formats. `now` (seconds since
-    /// the epoch) dates relative timestamps.
     #[must_use]
     pub fn format(&self, secs: i64, style: TimeStyle, now: i64) -> String {
         if style == TimeStyle::Relative {
@@ -1122,7 +1037,6 @@ fn relative(secs: i64, now: i64) -> String {
     let delta = secs.saturating_sub(now);
     let span = delta.unsigned_abs();
     let round = |unit: u64| span.saturating_add(unit / 2) / unit;
-    // moment.js's wording and thresholds, which Discord's timestamps use.
     let text = match span {
         0..45 => "a few seconds".to_owned(),
         45..90 => "a minute".to_owned(),
@@ -1143,7 +1057,6 @@ fn relative(secs: i64, now: i64) -> String {
     }
 }
 
-/// Seconds east of UTC in the local time zone at `secs`, 0 where unknown.
 #[must_use]
 pub fn local_offset(secs: i64) -> i64 {
     u64::try_from(secs)
@@ -1159,15 +1072,11 @@ pub const fn utc_offset(_at: u64) -> Option<i32> {
     None
 }
 
-/// Seconds east of UTC in the local time zone at `at`, in milliseconds since
-/// the epoch.
 #[cfg(unix)]
 #[must_use]
 pub fn utc_offset(at: u64) -> Option<i32> {
     let secs = libc::time_t::try_from(at / 1000).ok()?;
-    // SAFETY: `tm` is plain integers and a pointer, all zero being valid.
     let mut tm = unsafe { std::mem::zeroed::<libc::tm>() };
-    // SAFETY: both pointers are to live locals for the call.
     if unsafe { libc::localtime_r(&raw const secs, &raw mut tm) }.is_null() {
         return None;
     }
@@ -1181,7 +1090,6 @@ pub fn utc_offset(at: u64) -> Option<i32> {
 #[cfg(windows)]
 #[must_use]
 pub fn utc_offset(at: u64) -> Option<i32> {
-    /// `SYSTEMTIME`, eight `WORD`s.
     type SystemTime = [u16; 8];
 
     #[link(name = "kernel32")]
@@ -1195,13 +1103,10 @@ pub fn utc_offset(at: u64) -> Option<i32> {
         fn SystemTimeToFileTime(system: *const SystemTime, file: *mut u64) -> i32;
     }
 
-    /// 100 ns ticks from 1601, where `FILETIME` counts from, to 1970.
     const EPOCH_TICKS: u64 = 116_444_736_000_000_000;
 
     let utc_ticks = at.checked_mul(10_000)?.checked_add(EPOCH_TICKS)?;
     let (mut utc, mut local, mut local_ticks) = ([0; 8], [0; 8], 0);
-    // SAFETY: every pointer is to a live local of the type the call takes, and
-    // a null zone is the current one with its daylight rules for that year.
     let converted = unsafe {
         FileTimeToSystemTime(&raw const utc_ticks, &raw mut utc) != 0
             && SystemTimeToTzSpecificLocalTime(std::ptr::null(), &raw const utc, &raw mut local)
@@ -1222,14 +1127,10 @@ mod windows {
         fn GetLocaleInfoEx(name: *const u16, kind: u32, data: *mut u16, len: i32) -> i32;
     }
 
-    /// `LOCALE_STIMEFORMAT`, like `h:mm:ss tt`.
     const TIME_FORMAT: u32 = 0x1003;
 
-    /// Whether the user's time format counts hours to 12 (`h`) or 24 (`H`).
     pub fn hour12() -> Option<bool> {
         let mut format = [0u16; 80];
-        // SAFETY: a null name means the user's locale, and the call writes at
-        // most `len` units into `format`.
         let len = unsafe {
             GetLocaleInfoEx(
                 std::ptr::null(),
@@ -1246,17 +1147,13 @@ mod windows {
     }
 }
 
-/// The server a message is in, as far as the caller knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Server {
-    /// Whatever server Phoenix's cache files the message under.
     Unknown,
-    /// A DM or group DM.
     Direct,
     In(u64),
 }
 
-/// The names `markup` shows under message `id` in `server`.
 #[must_use]
 pub fn names_for(markup: &Markup, id: u64, server: Server) -> Names {
     let mentions = markup.mentions();
@@ -1280,8 +1177,6 @@ pub fn names_for(markup: &Markup, id: u64, server: Server) -> Names {
     Names::read(&database, &mentions, guild)
 }
 
-/// Whether clocks read 4:20 PM rather than 16:20 here, from the locale's
-/// time format, and 12-hour where it cannot be read, as Discord's English is.
 #[must_use]
 pub fn hour12() -> bool {
     #[cfg(windows)]
@@ -1297,7 +1192,6 @@ pub fn hour12() -> bool {
     }
 }
 
-/// Whether `locale` (like `en_US.UTF-8`) reads clocks in 12 hours.
 #[cfg_attr(windows, allow(dead_code))]
 fn hour12_locale(locale: &str) -> bool {
     let tag = locale
@@ -1329,11 +1223,6 @@ fn hour12_locale(locale: &str) -> bool {
     ) || tag == "en"
 }
 
-/// `markup` as one run of plain text, the way phones show it.
-///
-/// Mentions show as names, custom emojis as `:name:`, timestamps as dates and
-/// markdown without its markers. `now` (seconds since the epoch) dates
-/// relative timestamps.
 #[must_use]
 pub fn plain(markup: &Markup, names: &Names, clock: &Clock, now: i64) -> String {
     let mut out = String::new();

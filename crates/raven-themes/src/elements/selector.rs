@@ -1,34 +1,15 @@
-//! Selectors and the element paths they match.
-//!
-//! While Discord lays out or paints an element, the window holds the stack of
-//! element IDs from the root down to it. That stack, with a level for each
-//! container that has no ID, is the element's path, and a selector matches
-//! the path as a CSS selector matches a DOM path: IDs work like classes,
-//! component type names like tag names.
-
 use crate::read::{bare, split_once};
 
-/// What the last part of a selector stands for, which decides when its rule
-/// is applied and what it can set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
-    /// GPUI's general container, styled as it is laid out.
     Div,
-    /// A flat icon, styled as it is laid out.
     Svg,
-    /// Any other layout box, as the layout engine gets it.
     Node,
-    /// Text painted inside an element.
     Text,
-    /// An image painted inside an element.
     Image,
-    /// A flat icon painted inside an element, however it was drawn.
     Icon,
-    /// A background or border painted inside an element.
     Box,
-    /// An element of the theme's own, first among the element's children.
     Before,
-    /// An element of the theme's own, last among the element's children.
     After,
 }
 
@@ -58,7 +39,6 @@ impl Target {
             .map_or("div", |&(name, _)| name)
     }
 
-    /// Found while painting, by names alone.
     #[must_use]
     pub const fn painted(self) -> bool {
         matches!(
@@ -67,20 +47,16 @@ impl Target {
         )
     }
 
-    /// An element the theme adds rather than one of Discord's.
     #[must_use]
     pub const fn added(self) -> bool {
         matches!(self, Self::Before | Self::After)
     }
 
-    /// What a path ends in where this is found: an added element is found by
-    /// names, as what its element paints is.
     const fn found_as(self) -> Self {
         if self.added() { Self::Box } else { self }
     }
 }
 
-/// Where an element sits among its parent's children, counted from 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Position {
     Nth(u32),
@@ -103,17 +79,10 @@ impl Position {
     }
 }
 
-/// What a part asks of a level's name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Name {
-    /// Nothing: an icon, a layout node, something painted, or a `:not()` that
-    /// names nothing.
     Any,
-    /// `div`: a container, with an ID or without.
     Container,
-    /// An ID (`#dm-list`, kept as `dm-list`) or a type name (kept whole, or as
-    /// `::Avatar` when written by its last part). `*` is any run of
-    /// characters, and alone any name.
     Pattern(Box<[u8]>),
 }
 
@@ -131,12 +100,10 @@ impl Name {
     }
 }
 
-/// The simple tests of one part, which all hold of one level.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Tests {
     pub(crate) name: Name,
     pub(crate) position: Option<Position>,
-    /// `[id]`: a container that has an ID.
     pub(crate) id: bool,
 }
 
@@ -157,7 +124,6 @@ impl Tests {
                 .is_none_or(|position| position.holds(level.place))
     }
 
-    /// One position or `[id]` from the front of `rest`, and what follows it.
     fn take<'a>(&mut self, rest: &'a str, token: &str) -> Result<&'a str, String> {
         if let Some(inside) = rest.strip_prefix('[') {
             let (inside, after) = inside
@@ -213,8 +179,6 @@ impl Tests {
     }
 }
 
-/// One part of a selector: what it names, whether it sits directly under the
-/// part before (`>`), and what it must not be.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Part {
     pub(crate) target: Target,
@@ -224,7 +188,6 @@ pub(crate) struct Part {
 }
 
 impl Part {
-    /// The name pattern it asks for, if it is a named container.
     pub(crate) const fn pattern(&self) -> Option<&[u8]> {
         match &self.tests.name {
             Name::Pattern(pattern) => Some(pattern),
@@ -245,18 +208,14 @@ impl Part {
     }
 }
 
-/// A selector: its parts, the element it styles last.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Selector {
     parts: Vec<Part>,
 }
 
 impl Selector {
-    /// The longest a selector may be, since it is matched each frame. The
-    /// longest of Midnight and system24 is 81 bytes.
     const LONGEST: usize = 1024;
 
-    /// Reads `select`, refusing what CSS would read as something else.
     pub(crate) fn parse(select: &str) -> Result<Self, String> {
         if select.len() > Self::LONGEST {
             return Err(format!("a selector is at most {} bytes", Self::LONGEST));
@@ -309,8 +268,6 @@ impl Selector {
         Ok(Self { parts })
     }
 
-    /// What its element paints as `ending`, `::text` or `::icon`, where that
-    /// is found by names alone: a container's, or the icon an `svg` is.
     pub(crate) fn painted(&self, ending: Target) -> Option<Self> {
         let mut parts = self.parts.clone();
         let child = match self.target() {
@@ -339,7 +296,6 @@ impl Selector {
         &self.parts[self.parts.len() - 1]
     }
 
-    /// Whether it matches the element `path` ends at.
     #[must_use]
     pub fn matches(&self, path: &[Level<'_>]) -> bool {
         let last = self.parts.len() - 1;
@@ -349,7 +305,6 @@ impl Selector {
     }
 }
 
-/// Whether every part is a plain name, but the last, which may name nothing.
 fn by_names(parts: &[Part]) -> bool {
     parts.split_last().is_some_and(|(last, above)| {
         above
@@ -359,17 +314,12 @@ fn by_names(parts: &[Part]) -> bool {
     })
 }
 
-/// How the search for `parts[..=at]` ending at one level came out.
 enum Found {
     Yes,
     NotHere,
-    /// Not here nor at any level above: ends the searches that called it, so
-    /// that each `div` or `*` does not multiply the work by the path's depth.
     Nowhere,
 }
 
-/// A space is anywhere above, `>` the level directly above. A path read while
-/// painting holds names only, so there `>` reaches the next name.
 fn find(parts: &[Part], at: usize, path: &[Level<'_>], level: usize) -> Found {
     if !parts[at].matches(&path[level]) {
         return Found::NotHere;
@@ -431,7 +381,6 @@ fn part(token: &str, child: bool) -> Result<Part, String> {
     Ok(part)
 }
 
-/// What one `:not(…)` holds: one part without combinators, its name optional.
 fn negated(inside: &str, token: &str) -> Result<Tests, String> {
     if inside.contains(',') {
         return Err(format!(
@@ -460,8 +409,6 @@ fn negated(inside: &str, token: &str) -> Result<Tests, String> {
     Ok(tests)
 }
 
-/// A part's head, up to its first `[` or single colon (a type name's `::` is
-/// part of it), and the tests after.
 fn head(token: &str) -> (&str, &str) {
     let bytes = token.as_bytes();
     let mut at = 0;
@@ -477,7 +424,6 @@ fn head(token: &str) -> (&str, &str) {
     token.split_at(at)
 }
 
-/// What a part's head names, or what CSS would read it as instead.
 fn named(word: &str, token: &str) -> Result<Name, String> {
     let ending = word
         .rsplit_once("::")
@@ -514,8 +460,6 @@ fn named(word: &str, token: &str) -> Result<Name, String> {
     Err(format!("{token:?}: {why}"))
 }
 
-/// The words of a selector: each element, `>` on its own, and an ending in
-/// `::` apart from the element it follows (`#x::image` is `#x`, `::image`).
 fn words(select: &str) -> Vec<&str> {
     let ending = |word: &str| {
         Target::WORDS
@@ -544,15 +488,11 @@ fn words(select: &str) -> Vec<&str> {
     words
 }
 
-/// One level of an element's path: a name (an ID or a type name), or an
-/// empty name for a container without one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Level<'a> {
     pub name: &'a [u8],
-    /// The element's position among its parent's children and their number.
     pub place: Option<(u32, u32)>,
     pub target: Target,
-    /// A container's own level, as opposed to a name a component pushed.
     pub container: bool,
 }
 
@@ -586,18 +526,14 @@ fn glob(pattern: &[u8], text: &[u8]) -> bool {
     pattern[p..].iter().all(|&b| b == b'*')
 }
 
-/// A Rust type name, which an ID never is: it holds `::`.
 fn type_name(name: &[u8]) -> bool {
     last_part(name).is_some()
 }
 
-/// Where the last part of a type name begins, with its `::`.
 fn last_part(name: &[u8]) -> Option<usize> {
     name.windows(2).rposition(|pair| pair == b"::")
 }
 
-/// A pattern matches a name of its own kind: an ID an ID, a type name a type
-/// name whole or by its last part. `*` alone matches any name.
 fn name_matches(pattern: &[u8], name: &[u8]) -> bool {
     match (type_name(pattern), last_part(name)) {
         _ if pattern == b"*" => true,
@@ -607,9 +543,6 @@ fn name_matches(pattern: &[u8], name: &[u8]) -> bool {
     }
 }
 
-/// A Bloom filter over the names on a path, 256 bits, two per name, so that
-/// a rule whose names are not all on an element's path is turned away before
-/// the path is read.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct NameSet([u64; 4]);
 
@@ -623,8 +556,6 @@ impl NameSet {
         }
     }
 
-    /// Adds a path's name the ways a part can match it: whole, and a type
-    /// name by its last part.
     pub fn insert_name(&mut self, name: &[u8]) {
         self.insert(name);
         if let Some(at) = last_part(name) {
@@ -632,7 +563,6 @@ impl NameSet {
         }
     }
 
-    /// The plain names a selector needs on the path, outside `:not()`.
     pub(crate) fn required(selector: &Selector) -> Self {
         let mut set = Self::default();
         for pattern in selector.parts.iter().filter_map(Part::pattern) {

@@ -31,36 +31,25 @@ fn composer_text(props: &Props) -> Option<&str> {
    }
 }
 
-/// Rust's view tree as its batches describe it: who holds whom, and the
-/// accessibility id each node carries.
 #[derive(Default)]
 pub struct Mirror {
    root:         Option<i32>,
    kids:         HashMap<i32, Vec<i32>>,
    parent:       HashMap<i32, i32>,
    ids:          HashMap<i32, String>,
-   /// Debug-only node kind & prop snapshots, populated only when `capture` is
-   /// enabled (e.g. when the remote debug shell is active or in unit tests).
    kinds:        HashMap<i32, ViewKind>,
    props:        HashMap<i32, Props>,
    sheets:       HashSet<i32>,
    navigators:   Vec<i32>,
    stack_header: Option<Props>,
-   /// The list index of each virtualized list's first mounted row.
    firsts:       HashMap<i32, i32>,
-   /// Original `on` event list of each virtualized/row-gesture list.
    list_on:      HashMap<i32, Vec<Value>>,
-   /// The message box inputs and their text, newest last.
    composer:     Vec<(i32, String)>,
 }
 
-/// What one batch created, by node.
 pub type Created<'ops> = HashMap<i32, (&'ops ViewKind, &'ops Props)>;
 
 impl Mirror {
-   /// Applies `ops` and returns the nodes they created, plus the nodes they
-   /// deleted. When `capture` is true, also keeps each node's `ViewKind` and
-   /// full `Props` for live tree inspection.
    pub fn apply<'ops>(&mut self, ops: &'ops [Op], capture: bool) -> (Created<'ops>, Vec<i32>) {
       let mut created = HashMap::new();
       let mut deleted = Vec::new();
@@ -161,7 +150,6 @@ impl Mirror {
       }
    }
 
-   /// Records `aid` as the accessibility id of `id`.
    fn name(&mut self, id: i32, aid: &str) {
       if aid == "composer" && !self.composer.iter().any(|(input, _)| *input == id) {
          self.composer.push((id, String::new()));
@@ -185,14 +173,12 @@ impl Mirror {
       self.composer.retain(|(input, _)| *input != id);
    }
 
-   /// The row at list index `index` of the virtualized list `id`.
    #[must_use]
    pub fn row(&self, id: i32, index: i32) -> Option<i32> {
       let offset = index - self.firsts.get(&id).copied().unwrap_or(0);
       self.kids(id).get(usize::try_from(offset).ok()?).copied()
    }
 
-   /// The list index of `row`, a child of the virtualized list `id`.
    #[must_use]
    pub fn row_index(&self, id: i32, row: i32) -> Option<i32> {
       let at = self.kids(id).iter().position(|kid| *kid == row)?;
@@ -214,7 +200,6 @@ impl Mirror {
       self.kids.get(&id).map_or(&[], Vec::as_slice)
    }
 
-   /// The root node set by `Op::Root`, or the top ancestor of a live navigator.
    #[must_use]
    pub fn root(&self) -> Option<i32> {
       if let Some(root) = self.root
@@ -257,7 +242,6 @@ impl Mirror {
       self.props.get(&id)
    }
 
-   /// Every live node whose accessibility id equals `aid`.
    #[must_use]
    pub fn nodes_with_id(&self, aid: &str) -> Vec<i32> {
       self
@@ -267,7 +251,6 @@ impl Mirror {
          .collect()
    }
 
-   /// Every live node whose accessibility id passes `test`.
    #[must_use]
    pub fn nodes_where(&self, test: &impl Fn(&str) -> bool) -> Vec<i32> {
       self
@@ -277,7 +260,6 @@ impl Mirror {
          .collect()
    }
 
-   /// Walks up from `id` to its enclosing virtualized/row-gesture list, if any.
    #[must_use]
    pub fn enclosing_list(&self, mut id: i32) -> Option<i32> {
       for _ in 0..16 {
@@ -290,7 +272,6 @@ impl Mirror {
       None
    }
 
-   /// Whether `id` is currently tracked in the mirror.
    #[must_use]
    pub fn exists(&self, id: i32) -> bool {
       self.parent.contains_key(&id)
@@ -300,8 +281,6 @@ impl Mirror {
          || self.firsts.contains_key(&id)
    }
 
-   /// The first node at or under `id`, depth first, whose accessibility id
-   /// passes `test`.
    #[must_use]
    pub fn find_down(&self, id: i32, test: &impl Fn(&str) -> bool, depth: usize) -> Option<i32> {
       if self.accessibility_id(id).is_some_and(test) {
@@ -316,8 +295,6 @@ impl Mirror {
          .find_map(|kid| self.find_down(*kid, test, depth - 1))
    }
 
-   /// The outermost live `Navigator` (not inside a sheet) that currently holds
-   /// pages — Phoenix's root navigator above `main-tabs` and chat.
    #[must_use]
    pub fn active_navigator(&self) -> Option<i32> {
       self
@@ -339,13 +316,11 @@ impl Mirror {
          })
    }
 
-   /// Header padding/height from Phoenix's own stack header, if seen.
    #[must_use]
    pub const fn stack_header(&self) -> Option<&Props> {
       self.stack_header.as_ref()
    }
 
-   /// The sheet holding `id`, if any.
    #[must_use]
    pub fn sheet_of(&self, id: i32) -> Option<i32> {
       let mut node = self.parent(id);
@@ -378,7 +353,6 @@ impl Mirror {
       }
    }
 
-   /// `id` and what this batch created under it, as a template.
    #[must_use]
    pub fn snapshot(&self, id: i32, created: &Created<'_>) -> Option<Node> {
       let (kind, props) = created.get(&id)?;
@@ -444,7 +418,6 @@ mod tests {
             ids: vec![2, 3],
          },
       ];
-      // Round-trip through binary UI wire codec before applying to Mirror.
       let decoded = decode(&encode(&batch)).expect("ui batch round-trip");
       mirror.apply(&decoded, true);
       assert_eq!(mirror.root(), Some(1));

@@ -1,8 +1,3 @@
-//! `/debug`: posts this install's details and recent log where it runs.
-//!
-//! The log is the console's, which already scrubbed secret settings, and
-//! session headers never reach it.
-
 use std::fmt::Write as _;
 
 use serde::Serialize;
@@ -13,8 +8,6 @@ pub const DESCRIPTION: &str = "Send Raven's recent log and this device's details
 const FILE: &str = "raven-debug.txt";
 const BOUNDARY: &str = "raven-debug-report-boundary";
 
-/// Posts the report to `channel` and toasts how it went. Blocks on the
-/// network, so it runs off Phoenix's threads.
 pub fn send(channel: &str) {
     match post(channel) {
         Ok(()) => crate::toast("Sent the debug report"),
@@ -108,7 +101,6 @@ struct Attachment {
     filename: &'static str,
 }
 
-/// The message as `payload_json` and the log as `files[0]`.
 fn multipart(summary: &str, file: &str) -> Result<Vec<u8>, String> {
     let payload = serde_json::to_string(&Payload {
         content: summary,

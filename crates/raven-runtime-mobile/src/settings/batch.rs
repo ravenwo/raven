@@ -1,6 +1,3 @@
-//! Rewrites Rust's UI batches to splice phoenix's nodes in, and takes view
-//! events on them out of Java's dispatches.
-
 use std::{
    collections::{
       HashMap,
@@ -67,9 +64,6 @@ pub(super) fn switch_worklets() -> (&'static Worklet, &'static Worklet) {
    )
 }
 
-/// The slot table is stable, but the descriptor after it changed on 358202.
-/// Take both complete programs from one of Phoenix's switches. Binding them
-/// replaces only its slot numbers and leaves its native descriptor intact.
 fn observe_switch(
    creates: &HashMap<i32, (&ViewKind, &Props)>,
    parents: &HashMap<i32, i32>,
@@ -103,10 +97,7 @@ fn observe_switch(
    })
 }
 
-/// Splices phoenix's nodes into a Rust-to-Java UI batch.
 pub fn rewrite_ops(batch: &[u8]) -> Action {
-   // Most batches carry neither the Settings list nor a navigator, so they
-   // pass without being decoded.
    let learn_switch = SWITCH_WORKLETS.get().is_none() && memmem::find(batch, b"switch").is_some();
    let relevant = learn_switch
       || settings().screen.is_some()
@@ -137,7 +128,6 @@ pub fn rewrite_ops(batch: &[u8]) -> Action {
       .map_or(Action::Pass, |ops| Action::Replace(encode(&ops)))
 }
 
-/// Takes view events on phoenix's nodes out of a Java-to-Rust dispatch.
 pub fn filter_dispatch(frame: &[u8]) -> Action {
    let Ok(items) = decode_dispatch(frame) else {
       return Action::Pass;
@@ -213,7 +203,6 @@ pub fn filter_dispatch(frame: &[u8]) -> Action {
    }
 }
 
-/// A `changeText` payload is the text itself or an object holding it.
 fn text_of(payload: &Value) -> Option<String> {
    match payload {
       Value::Str(text) => Some(text.clone()),
@@ -318,8 +307,6 @@ impl Settings {
                if ids.contains(&list)
                   || navigator.is_some_and(|navigator| ids.contains(&navigator)) =>
             {
-               // Java's delete does not recurse, so phoenix's nodes are listed
-               // here.
                let screen = self.screen.take().expect("checked above");
                if !screen.stack.is_empty() {
                   raven_runtime::offer_pending_restart();
@@ -440,8 +427,6 @@ impl Settings {
       });
    }
 
-   /// Records Rust's pages on the navigator. While phoenix has pages open,
-   /// they stay on top of Rust's.
    fn navigator_changed(&mut self, original: Op, ids: Vec<i32>, out: &mut Vec<Op>) -> bool {
       let Some(screen) = &mut self.screen else {
          out.push(original);

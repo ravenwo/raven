@@ -1,20 +1,9 @@
-//! Struct layouts from the AIR bitcode (Metal's LLVM IR) in a metallib.
-//!
-//! macOS builds from 2498 precompile GPUI's shaders instead of carrying their
-//! Metal source. AIR describes each struct a shader takes as an
-//! `air.struct_type_info` node listing every field as `(offset, size, array
-//! length, type name, field name, ...)`, so the offsets are read from the
-//! bitcode's module-level metadata.
-
 use std::collections::HashMap;
 
 use raven_hook::image::Image;
 
-/// The bitcode wrapper opening each module: magic, version, offset and size
-/// of the bitcode, CPU type.
 const WRAPPER: [u8; 4] = [0xDE, 0xC0, 0x17, 0x0B];
 const MAGIC: [u8; 4] = *b"BC\xC0\xDE";
-/// Real shader modules are tens of KB.
 const LARGEST: usize = 0x10_0000;
 
 const BLOCKINFO: u64 = 0;
@@ -22,8 +11,6 @@ const MODULE: u64 = 8;
 const CONSTANTS: u64 = 11;
 const METADATA: u64 = 15;
 
-/// Whether some AIR module in `image` describes a struct whose fields are
-/// exactly `fields`, `(name, offset)` in order.
 pub fn reflects(image: &Image<'_>, fields: &[(&[u8], u32)]) -> bool {
     image.find_data(&WRAPPER).into_iter().any(|at| {
         let word = |n: usize| {
@@ -53,7 +40,6 @@ enum Md {
 
 #[derive(Default)]
 struct Module {
-    /// Module-level values, `Some` for integer constants.
     values: Vec<Option<i64>>,
     md: Vec<Md>,
 }
@@ -67,7 +53,6 @@ impl Module {
         let mut module = Self::default();
         let mut infos = HashMap::new();
         while bits.pos + 32 <= bits.data.len() * 8 {
-            // Top-level entries are blocks, two-bit abbreviation ids.
             if bits.fixed(2)? != 1 {
                 return None;
             }
@@ -76,7 +61,6 @@ impl Module {
         Some(module)
     }
 
-    /// The block whose `ENTER_SUBBLOCK` was just read.
     fn block(&mut self, bits: &mut Bits<'_>, infos: &mut HashMap<u64, Vec<Abbrev>>) -> Option<()> {
         let id = bits.vbr(8)?;
         let width = u32::try_from(bits.vbr(4)?).ok()?;
@@ -115,7 +99,6 @@ impl Module {
                         abbrevs.get(at)?.record(bits)?
                     };
                     match id {
-                        // `SETBID`
                         BLOCKINFO if code == 1 => info_of = ops.first().copied(),
                         MODULE => self.module_record(code),
                         CONSTANTS => self.constant(code, &ops),
@@ -127,8 +110,6 @@ impl Module {
         }
     }
 
-    /// Global variables, functions, aliases and ifuncs number the values
-    /// before the module's constants.
     fn module_record(&mut self, code: u64) {
         if matches!(code, 7 | 8 | 9 | 14 | 15) {
             self.values.push(None);
@@ -137,11 +118,8 @@ impl Module {
 
     fn constant(&mut self, code: u64, ops: &[u64]) {
         let value = match (code, ops) {
-            // `SETTYPE`
             (1, _) => return,
-            // `NULL`
             (2, _) => Some(0),
-            // `INTEGER`, sign in the low bit.
             (4, &[raw, ..]) => {
                 let magnitude = (raw >> 1).cast_signed();
                 Some(if raw & 1 == 0 { magnitude } else { -magnitude })
@@ -153,8 +131,6 @@ impl Module {
 
     fn metadata(&mut self, code: u64, ops: &[u64], blob: Option<&[u8]>) -> Option<()> {
         match code {
-            // `STRINGS`: a count, where the characters start in the blob, and
-            // before them each string's length as a vbr6.
             35 => {
                 let (&[count, chars, ..], Some(blob)) = (ops, blob) else {
                     return None;
@@ -167,7 +143,6 @@ impl Module {
                     at += len;
                 }
             }
-            // `STRING_OLD`
             1 => {
                 let text = ops
                     .iter()
@@ -175,7 +150,6 @@ impl Module {
                     .collect::<Option<_>>()?;
                 self.md.push(Md::Str(text));
             }
-            // `VALUE`: a type and a value id.
             2 => {
                 let value = ops
                     .get(1)
@@ -183,18 +157,13 @@ impl Module {
                     .flatten();
                 self.md.push(Md::Int(value));
             }
-            // `NODE` and `DISTINCT_NODE`, operands one past their ids.
             3 | 5 => self.md.push(Md::Node(ops.to_vec())),
-            // Names, kinds, named nodes, attachments and the index define no
-            // metadata.
             4 | 6 | 10 | 11 | 36 | 38 | 39 => {}
             _ => self.md.push(Md::Other),
         }
         Some(())
     }
 
-    /// Whether a node lists exactly `fields` as `(offset, size, array length,
-    /// type, name)` groups.
     fn has_struct(&self, fields: &[(&[u8], u32)]) -> bool {
         let get = |op: u64| {
             op.checked_sub(1)
@@ -226,7 +195,6 @@ impl Module {
     }
 }
 
-/// A record's code, its other operands and its blob.
 type Record<'a> = (u64, Vec<u64>, Option<&'a [u8]>);
 
 #[derive(Clone, Copy)]
@@ -292,7 +260,6 @@ impl Abbrev {
     }
 }
 
-/// LLVM's bitstream, read from the low bit of each byte up.
 struct Bits<'a> {
     data: &'a [u8],
     pos: usize,

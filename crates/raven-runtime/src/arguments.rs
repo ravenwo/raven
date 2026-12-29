@@ -1,15 +1,7 @@
-//! Slash command parameters a plugin declares, and the values a command is
-//! run with: typed out after `/name` on mobile, or picked through the options
-//! Desktop draws from Discord's application command index.
-
-/// The most options Discord lists for one command.
 const MAX_PARAMETERS: usize = 25;
-/// Discord's limit on an option's name.
 const MAX_NAME: usize = 32;
-/// Discord's limit on an option's description.
 const MAX_DESCRIPTION: usize = 100;
 
-/// What a parameter takes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ParameterKind {
     #[default]
@@ -20,14 +12,11 @@ pub enum ParameterKind {
     User,
     Channel,
     Role,
-    /// A user or a role.
     Mentionable,
-    /// A file, which desktop asks for once the command runs.
     Attachment,
 }
 
 impl ParameterKind {
-    /// Discord's application command option type.
     #[must_use]
     pub const fn discord_type(self) -> u8 {
         match self {
@@ -43,7 +32,6 @@ impl ParameterKind {
         }
     }
 
-    /// The kind a JS plugin names, Discord's own `string` included.
     #[must_use]
     pub fn named(name: &str) -> Option<Self> {
         match name {
@@ -61,38 +49,27 @@ impl ParameterKind {
     }
 }
 
-/// A fixed value a parameter offers, shown by `name`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Choice {
     pub name: String,
-    /// Text for a text parameter, a whole number or a number for those.
     pub value: Value,
 }
 
-/// One value a command takes.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Parameter {
     pub name: String,
     pub description: String,
     pub kind: ParameterKind,
     pub required: bool,
-    /// Whether the plugin suggests values for it as it is typed, which only
-    /// desktop lists.
     pub suggested: bool,
-    /// The only values it takes, at most 25.
     pub choices: Vec<Choice>,
-    /// Bounds on an integer or number parameter.
     pub min_value: Option<f64>,
     pub max_value: Option<f64>,
-    /// Bounds on a text parameter's length, in characters.
     pub min_length: Option<u32>,
     pub max_length: Option<u32>,
-    /// The channel types a channel parameter takes, any when empty, as
-    /// Discord numbers them (0 text, 2 voice, 4 category, 5 announcement, ...).
     pub channel_types: Vec<u16>,
 }
 
-/// A subcommand, or a group of them, under a command.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Subcommand {
     pub name: String,
@@ -102,22 +79,17 @@ pub struct Subcommand {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SubcommandKind {
-    /// Runs with these parameters.
     Leaf(Vec<Parameter>),
-    /// Holds subcommands, one level deep.
     Group(Vec<Subcommand>),
 }
 
-/// One runnable path through a command's subcommands.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Leaf {
-    /// The subcommand's name, after its group's when it has one.
     pub path: Vec<String>,
     pub description: String,
     pub parameters: Vec<Parameter>,
 }
 
-/// A file a command was given, read locally and never uploaded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Attachment {
     pub filename: String,
@@ -134,28 +106,22 @@ pub enum Value {
     User(u64),
     Channel(u64),
     Role(u64),
-    /// A user's or a role's id.
     Mentionable(u64),
     Attachment(Attachment),
 }
 
-/// A parameter's value, as a command is run with it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Argument {
     pub name: String,
     pub value: Value,
 }
 
-/// How a command was invoked.
 #[derive(Clone, Debug)]
 pub enum Input<'a> {
-    /// The text after `/name`.
     Typed(&'a str),
-    /// The options picked in Discord's command UI.
     Picked(Vec<Argument>),
 }
 
-/// Checks `parameters` the way Discord checks an app's options.
 pub fn validate(parameters: Vec<Parameter>) -> Result<Vec<Parameter>, String> {
     if parameters.len() > MAX_PARAMETERS {
         return Err(format!("more than {MAX_PARAMETERS} parameters"));
@@ -183,7 +149,6 @@ pub fn validate(parameters: Vec<Parameter>) -> Result<Vec<Parameter>, String> {
     Ok(checked)
 }
 
-/// Discord's limit on choices, subcommands and groups.
 const MAX_LISTED: usize = 25;
 
 fn checked_name(name: &str, what: &str) -> Result<String, String> {
@@ -203,7 +168,6 @@ fn described(description: &str, name: &str) -> String {
     }
 }
 
-/// Whether `parameter`'s choices, bounds and channel types suit its kind.
 fn fits(parameter: &Parameter) -> Result<(), String> {
     use ParameterKind as Kind;
     let name = &parameter.name;
@@ -274,8 +238,6 @@ fn fits(parameter: &Parameter) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks `subcommands` as Discord checks an app's: names as parameters', at
-/// most 25 at each level, groups holding only subcommands, one level deep.
 pub fn validate_subcommands(subcommands: Vec<Subcommand>) -> Result<Vec<Subcommand>, String> {
     fn level(subcommands: Vec<Subcommand>, nested: bool) -> Result<Vec<Subcommand>, String> {
         if subcommands.is_empty() || subcommands.len() > MAX_LISTED {
@@ -305,7 +267,6 @@ pub fn validate_subcommands(subcommands: Vec<Subcommand>) -> Result<Vec<Subcomma
     level(subcommands, false)
 }
 
-/// Every runnable path through `subcommands`, in declared order.
 #[must_use]
 pub fn leaves(subcommands: &[Subcommand]) -> Vec<Leaf> {
     let mut found = Vec::new();
@@ -329,8 +290,6 @@ pub fn leaves(subcommands: &[Subcommand]) -> Vec<Leaf> {
     found
 }
 
-/// The leaf of `subcommands` that the first words of `text` name, and the
-/// text after them.
 pub fn route<'a>(subcommands: &[Subcommand], text: &'a str) -> Result<(Leaf, &'a str), String> {
     let mut rest = text.trim_start();
     let mut path = Vec::new();
@@ -363,7 +322,6 @@ pub fn route<'a>(subcommands: &[Subcommand], text: &'a str) -> Result<(Leaf, &'a
     }
 }
 
-/// The leaf at `path`.
 #[must_use]
 pub fn leaf_at(subcommands: &[Subcommand], path: &[String]) -> Option<Leaf> {
     leaves(subcommands).into_iter().find(|leaf| {
@@ -376,8 +334,6 @@ pub fn leaf_at(subcommands: &[Subcommand], path: &[String]) -> Option<Leaf> {
     })
 }
 
-/// A command's name and the subcommand path after it, lowercase, from a name
-/// like `notes config show`, as desktop names each leaf it lists.
 #[must_use]
 pub fn split_name(name: &str) -> (String, Vec<String>) {
     let mut words = name
@@ -389,24 +345,18 @@ pub fn split_name(name: &str) -> (String, Vec<String>) {
     (command, words.collect())
 }
 
-/// What a command runs with: its subcommand's path, empty for a command
-/// without, and the values its parameters take.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Invocation {
     pub path: Vec<String>,
     pub arguments: Vec<Argument>,
 }
 
-/// What a command runs with: the line after its name when it declares no
-/// parameters, else its subcommand's path and values.
 pub enum Run {
     Text(String),
     Invoked(Invocation),
 }
 
 impl Run {
-    /// What `path` and `input` run a command taking `parameters` (`None` for
-    /// the line) or `subcommands` with, or why they don't fit it.
     pub fn of(
         parameters: Option<&[Parameter]>,
         subcommands: &[Subcommand],
@@ -423,8 +373,6 @@ impl Run {
     }
 }
 
-/// Typed text after a `path` that stops short of a leaf names the rest of it,
-/// so `/notes config show` typed on mobile runs desktop's `notes config show`.
 fn invoke(
     parameters: &[Parameter],
     subcommands: &[Subcommand],
@@ -468,8 +416,6 @@ fn invoke(
     }
 }
 
-/// The parameters of the leaf at `path`, or `parameters` for a command
-/// without subcommands.
 #[must_use]
 pub fn parameters_at(
     parameters: &[Parameter],
@@ -482,8 +428,6 @@ pub fn parameters_at(
     leaf_at(subcommands, path).map(|leaf| leaf.parameters)
 }
 
-/// The arguments `input` gives `parameters`, in declared order. Typed text
-/// fills each from a word or `"quoted run"`, a last text one taking the rest.
 pub fn parse(parameters: &[Parameter], input: Input<'_>) -> Result<Vec<Argument>, String> {
     let picked = match input {
         Input::Typed(text) => typed(parameters, text)?,
@@ -544,8 +488,6 @@ fn typed(parameters: &[Parameter], text: &str) -> Result<Vec<Argument>, String> 
     Ok(arguments)
 }
 
-/// `value` as `parameter` takes it: one of its choices (named ones were
-/// resolved by [`coerce`]), and within its bounds.
 fn within(parameter: &Parameter, value: Value) -> Result<Value, String> {
     let name = &parameter.name;
     if !parameter.choices.is_empty() {
@@ -603,13 +545,11 @@ fn within(parameter: &Parameter, value: Value) -> Result<Value, String> {
     Ok(value)
 }
 
-/// `text` without its surrounding quotes, when it is one quoted run.
 fn unquote(text: &str) -> Option<&str> {
     let inner = text.strip_prefix('"')?.strip_suffix('"')?;
     (!inner.contains('"')).then_some(inner)
 }
 
-/// The first word or `"quoted run"` of `text`, and what follows it.
 fn next_word(text: &str) -> Result<(String, &str), String> {
     if let Some(quoted) = text.strip_prefix('"') {
         let end = quoted
@@ -621,8 +561,6 @@ fn next_word(text: &str) -> Result<(String, &str), String> {
     Ok((text[..end].to_owned(), &text[end..]))
 }
 
-/// A picked value as `parameter` takes it. Discord's client sends numbers and
-/// booleans as JSON values and ids as strings.
 fn coerce(parameter: &Parameter, value: Value) -> Result<Value, String> {
     if let Value::Text(text) = &value
         && let Some(choice) = parameter
@@ -716,8 +654,6 @@ const fn what(kind: ParameterKind) -> &'static str {
     }
 }
 
-/// `arguments` as one line of text, for a handler that takes the text after
-/// `/name`: values in order, ids as the mentions Discord renders.
 #[must_use]
 pub fn joined(arguments: &[Argument]) -> String {
     arguments
@@ -872,9 +808,6 @@ mod tests {
 
     #[test]
     fn picked_values_from_the_executor_hold_their_bounds() {
-        // What the desktop executor reads back: a mentionable comes as a user
-        // or a role id, a channel as its id, and numbers past a bound Discord's
-        // picker let through are still refused.
         let parameters = validate(vec![
             parameter("who", ParameterKind::Mentionable, true),
             parameter("where", ParameterKind::Channel, true),

@@ -1,27 +1,13 @@
-//! The encoding Phoenix's WASM guest and Java host share on
-//! `GuestHost.invoke` and `WasmRuntime.nativeDispatch`.
-//!
-//! - [`Value`] is the tagged value format (`yq.f` on the view side, `hh.xa` on
-//!   the host side).
-//! - [`HostCall`] is a guest call into a host module, like `Networking`.
-//! - [`decode_dispatch`] splits what the host sends back into view events and
-//!   host module events.
-//!
-//! All integers are little-endian.
-
 pub mod names;
 
 use std::str::Utf8Error;
 
 const MAX_DEPTH: usize = 128;
-/// Call, event and batch frames all open with this many header bytes.
 const HEADER: usize = 16;
 const CALL: u8 = 1;
 const EVENT: u8 = 3;
 const BATCH: u8 = 4;
 
-/// A record field key. What it names depends on the frame, the view prop table
-/// for view events and the host's name table (`hh.jb`) for host calls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Key(u16);
 
@@ -47,12 +33,9 @@ pub enum Value {
    Str(String),
    Arr(Vec<Self>),
    Obj(Vec<(Key, Self)>),
-   /// Padding and margin insets as `[left, top, right, bottom]`.
    Rect([f32; 4]),
    Map(Vec<(String, Self)>),
    Words(Vec<i32>),
-   /// Copies list `list` from this batch's words table, sets each `(index,
-   /// word)`, and appends the result, so it never moves to another batch.
    WPatch {
       list: i32,
       set:  Vec<(u16, i32)>,
@@ -60,7 +43,6 @@ pub enum Value {
 }
 
 impl Value {
-   /// The field `key` of an [`Value::Obj`].
    #[must_use]
    pub fn field(&self, key: Key) -> Option<&Self> {
       let Self::Obj(entries) = self else {
@@ -111,7 +93,6 @@ pub enum DecodeError {
    Kind { kind: u8, expected: u8 },
 }
 
-/// A cursor over wire bytes.
 pub struct Reader<'buf> {
    bytes: &'buf [u8],
    pos:   usize,
@@ -167,7 +148,6 @@ impl<'buf> Reader<'buf> {
       self.chunk().map(i32::from_le_bytes)
    }
 
-   /// An i32 length or count, which must not be negative.
    pub fn count(&mut self) -> Result<usize, DecodeError> {
       let at = self.pos;
       let count = self.i32()?;
@@ -182,7 +162,6 @@ impl<'buf> Reader<'buf> {
          .map_err(|source| DecodeError::Utf8 { at, source })
    }
 
-   /// A counted list of i32s.
    pub fn ints(&mut self) -> Result<Vec<i32>, DecodeError> {
       (0..self.count()?).map(|_| self.i32()).collect()
    }
@@ -343,11 +322,6 @@ pub fn put_value(out: &mut Vec<u8>, value: &Value) {
    }
 }
 
-/// A guest call into a host module through `GuestHost.invoke`.
-///
-/// The frame is `01 00 u16 module u16 method u16 0 i32 call u32 argsLen`, the
-/// args value, then the raw body. Module and method index the host's name
-/// table.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HostCall {
    pub module: u16,
@@ -357,8 +331,6 @@ pub struct HostCall {
 }
 
 impl HostCall {
-   /// The module and method of a call frame from its first 6 bytes, so other
-   /// calls need not be copied out of Java.
    #[must_use]
    pub const fn target(head: &[u8]) -> Option<(u16, u16)> {
       match *head {
@@ -398,8 +370,6 @@ impl HostCall {
    }
 }
 
-/// The module, method, args and body of a host frame of `kind`. An empty args
-/// record reads as [`Value::Null`].
 fn host_frame(frame: &[u8], kind: u8) -> Result<(u16, u16, Value, &[u8]), DecodeError> {
    let mut reader = Reader::new(frame);
    let found = reader.u8()?;
@@ -423,8 +393,6 @@ fn host_frame(frame: &[u8], kind: u8) -> Result<(u16, u16, Value, &[u8]), Decode
    Ok((module, method, args, &frame[reader.pos..]))
 }
 
-/// One frame of a dispatch call. `offset` and `len` are its byte range in the
-/// input.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Dispatch<'a> {
    pub offset: usize,
@@ -439,7 +407,6 @@ pub enum DispatchEvent<'a> {
       event:   Key,
       payload: Value,
    },
-   /// A host module's event, like a `Networking` reply.
    Host {
       event: u16,
       args:  Value,
@@ -453,13 +420,6 @@ fn u32_at(bytes: &[u8], pos: usize) -> Option<usize> {
    usize::try_from(u32::from_le_bytes(*chunk)).ok()
 }
 
-/// Splits a `nativeDispatch` call into frames.
-///
-/// A kind-4 batch (`f7.t.d`) is `04 00 u16 0 u16 0 u16 0 u32 0 u32 hdrLen
-/// hdr[hdrLen]` then `{u32 len, frame[len]}*`. A view frame (`yq.d`) is
-/// `00 00 00 00 01 01 i32 node u16 event` and an optional tagged payload. A
-/// host event frame is laid out like a [`HostCall`] with kind 3 and the event
-/// in the method field.
 pub fn decode_dispatch(bytes: &[u8]) -> Result<Vec<Dispatch<'_>>, DecodeError> {
    let mut out = Vec::new();
    walk(bytes, 0, bytes.len(), 0, &mut out)?;
@@ -516,7 +476,6 @@ fn walk<'a>(
          });
       },
       [EVENT, ..] => {
-         // A malformed host event must not hide the view events beside it.
          let event = host_frame(frame, EVENT)
             .map_or(DispatchEvent::Other, |(_, event, args, body)| {
                DispatchEvent::Host { event, args, body }
@@ -534,7 +493,6 @@ fn walk<'a>(
    Ok(())
 }
 
-/// The view frame (`yq.d`) Java sends Rust when `event` fires on `node`.
 #[must_use]
 pub fn encode_view_event(node: i32, event: Key, payload: &Value) -> Vec<u8> {
    let mut out = vec![0, 0, 0, 0, 1, 1];
@@ -544,7 +502,6 @@ pub fn encode_view_event(node: i32, event: Key, payload: &Value) -> Vec<u8> {
    out
 }
 
-/// Wraps `frames` in one kind-4 batch with an empty header.
 #[must_use]
 pub fn encode_batch(frames: &[Vec<u8>]) -> Vec<u8> {
    let mut out = vec![0; HEADER];
@@ -556,9 +513,6 @@ pub fn encode_batch(frames: &[Vec<u8>]) -> Vec<u8> {
    out
 }
 
-/// Rebuilds a kind-4 batch without the top-level frames at `offsets`. Any other
-/// input is one frame at offset 0, so it comes back empty when `offsets` holds
-/// 0 and unchanged otherwise.
 #[must_use]
 pub fn without_frames(bytes: &[u8], offsets: &[usize]) -> Vec<u8> {
    let edits = offsets
@@ -568,8 +522,6 @@ pub fn without_frames(bytes: &[u8], offsets: &[usize]) -> Vec<u8> {
    edit_frames(bytes, &edits)
 }
 
-/// Rebuilds a kind-4 batch with the top-level frame at each offset dropped
-/// (`None`) or replaced. Any other input is one frame at offset 0.
 #[must_use]
 pub fn edit_frames(bytes: &[u8], edits: &[(usize, Option<Vec<u8>>)]) -> Vec<u8> {
    let edit = |offset: usize| {

@@ -1,8 +1,3 @@
-//! Shared Raven theme parser, semantic token mapper, and persistence layer.
-//!
-//! Platform-agnostic core consumed by desktop (`ManaTheme` semantic engine),
-//! mobile, and the theme catalog / Settings UI.
-
 pub mod aliases;
 pub mod color;
 pub mod css;

@@ -1,7 +1,3 @@
-//! HTTP through the system's libcurl, loaded with `dlopen` so the build needs
-//! no curl headers or link-time dependency, and a missing libcurl only turns
-//! fetch off. Headers stay in this process, never on a command line.
-
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_long, c_void},
     ptr,
@@ -12,7 +8,6 @@ use raven_runtime::fetch::{FetchError, LIMIT, Request, Response, TIMEOUT_MS};
 
 #[cfg(target_os = "linux")]
 const LIBCURL: &CStr = c"libcurl.so.4";
-/// Part of macOS, built against its Secure Transport and keychain.
 #[cfg(target_os = "macos")]
 const LIBCURL: &CStr = c"/usr/lib/libcurl.4.dylib";
 
@@ -59,23 +54,15 @@ struct Curl {
     slist_free_all: unsafe extern "C" fn(Slist),
 }
 
-/// # Safety
-///
-/// `T` must be the C function pointer type of the symbol `name`.
 pub unsafe fn sym<T>(lib: *mut c_void, name: &CStr) -> Option<T> {
     const { assert!(size_of::<T>() == size_of::<*mut c_void>()) };
-    // SAFETY: `lib` is a live `dlopen` handle and `name` is NUL-terminated.
     let found = unsafe { libc::dlsym(lib, name.as_ptr()) };
-    // SAFETY: the caller names `T` as this symbol's type, and the sizes match.
     (!found.is_null()).then(|| unsafe { std::mem::transmute_copy::<*mut c_void, T>(&found) })
 }
 
-/// libcurl stays loaded for the life of the process, so the pointers never
-/// dangle.
 fn curl() -> Option<&'static Curl> {
     static CURL: OnceLock<Option<Curl>> = OnceLock::new();
     CURL.get_or_init(|| {
-        // SAFETY: each symbol is read with its type from `curl/curl.h`.
         let curl = unsafe {
             let lib = libc::dlopen(LIBCURL.as_ptr(), libc::RTLD_NOW);
             if lib.is_null() {
@@ -109,7 +96,6 @@ struct Handle<'a>(&'a Curl, Easy);
 
 impl Drop for Handle<'_> {
     fn drop(&mut self) {
-        // SAFETY: `self.1` is a live easy handle owned by this guard.
         unsafe { (self.0.easy_cleanup)(self.1) };
     }
 }
@@ -118,7 +104,6 @@ struct Headers<'a>(&'a Curl, Slist);
 
 impl Drop for Headers<'_> {
     fn drop(&mut self) {
-        // SAFETY: `self.1` is null or a list built by `curl_slist_append`.
         unsafe { (self.0.slist_free_all)(self.1) };
     }
 }
@@ -129,8 +114,6 @@ struct Sink {
     too_large: bool,
 }
 
-/// curl passes every response's header lines when it follows redirects, each
-/// starting with its status line, so a status line drops the previous hop's.
 extern "C" fn write_header(
     data: *const c_char,
     size: usize,
@@ -138,12 +121,10 @@ extern "C" fn write_header(
     sink: *mut c_void,
 ) -> usize {
     let len = size.saturating_mul(count);
-    // SAFETY: `sink` is the `Sink` set as `CURLOPT_HEADERDATA` in `send`.
     let sink = unsafe { &mut *sink.cast::<Sink>() };
     if len == 0 {
         return 0;
     }
-    // SAFETY: curl hands `len` readable bytes at `data`.
     let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) };
     let line = String::from_utf8_lossy(bytes);
     let line = line.trim_end_matches(['\r', '\n']);
@@ -168,14 +149,12 @@ extern "C" fn write_body(
     sink: *mut c_void,
 ) -> usize {
     let len = size.saturating_mul(count);
-    // SAFETY: `sink` is the `Sink` set as `CURLOPT_WRITEDATA` in `send`.
     let sink = unsafe { &mut *sink.cast::<Sink>() };
     if sink.body.len().saturating_add(len) > LIMIT {
         sink.too_large = true;
         return 0;
     }
     if len > 0 {
-        // SAFETY: curl hands `len` readable bytes at `data`.
         sink.body
             .extend_from_slice(unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) });
     }
@@ -201,16 +180,12 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
     let mut headers = Headers(curl, ptr::null_mut());
     let mut lines = Vec::with_capacity(request.headers.len() + 2);
     for (name, value) in &request.headers {
-        // `Name:` with nothing after it tells curl to drop the header; `Name;`
-        // sends it empty, as WinHTTP does.
         lines.push(if value.is_empty() {
             format!("{name};")
         } else {
             format!("{name}: {value}")
         });
     }
-    // Keep curl from adding a form content type to bodies and from waiting
-    // on `100-continue`.
     if !request
         .headers
         .iter()
@@ -221,7 +196,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
     lines.push("Expect:".to_owned());
     for line in lines {
         let line = CString::new(line).map_err(|_| fail("bad header".to_owned()))?;
-        // SAFETY: curl copies `line`; `headers.1` is null or its own list.
         let next = unsafe { (curl.slist_append)(headers.1, line.as_ptr()) };
         if next.is_null() {
             return Err(fail("curl_slist_append failed".to_owned()));
@@ -229,17 +203,14 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
         headers.1 = next;
     }
 
-    // SAFETY: `curl_easy_init` has no preconditions after `curl_global_init`.
     let easy = Handle(curl, unsafe { (curl.easy_init)() });
     if easy.1.is_null() {
         return Err(fail("curl_easy_init failed".to_owned()));
     }
     let set_ptr = |option: c_int, value: *const c_void| {
-        // SAFETY: `option` takes a pointer that outlives `curl_easy_perform`.
         unsafe { (curl.easy_setopt)(easy.1, option, value) }
     };
     let set_long = |option: c_int, value: c_long| {
-        // SAFETY: `option` takes a `long`.
         unsafe { (curl.easy_setopt)(easy.1, option, value) }
     };
 
@@ -260,8 +231,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
     let mut codes = vec![
         set_ptr(CURLOPT_URL, url_cstr.as_ptr().cast()),
         set_long(CURLOPT_PROTOCOLS, CURLPROTO_HTTP | CURLPROTO_HTTPS),
-        // Never from https down to http, where session headers would go out
-        // in the clear, as WinHTTP refuses too.
         set_long(CURLOPT_REDIR_PROTOCOLS, CURLPROTO_HTTPS),
         set_long(
             CURLOPT_FOLLOWLOCATION,
@@ -270,7 +239,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
         set_long(CURLOPT_MAXREDIRS, 10),
         set_long(CURLOPT_NOSIGNAL, 1),
         set_long(CURLOPT_CONNECTTIMEOUT_MS, c_long::from(TIMEOUT_MS)),
-        // WinHTTP's timeouts are per stall, not per request; match that.
         set_long(CURLOPT_LOW_SPEED_LIMIT, 1),
         set_long(CURLOPT_LOW_SPEED_TIME, c_long::from(TIMEOUT_MS / 1000)),
         set_ptr(CURLOPT_USERAGENT, c"Raven".as_ptr().cast()),
@@ -289,8 +257,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
     if is_head {
         codes.push(set_long(CURLOPT_NOBODY, 1));
     } else if !is_get {
-        // Always send a body, even an empty one, so PUT and DELETE carry
-        // `Content-Length: 0` the way Discord's API wants.
         codes.push(set_long(CURLOPT_POSTFIELDSIZE_LARGE, body_len));
         codes.push(set_ptr(CURLOPT_POSTFIELDS, body.as_ptr().cast()));
     }
@@ -298,7 +264,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
         codes.push(set_ptr(CURLOPT_CUSTOMREQUEST, method.as_ptr().cast()));
     }
     let curl_err = |code: c_int| {
-        // SAFETY: `curl_easy_strerror` returns a static NUL-terminated string.
         let text = unsafe { CStr::from_ptr((curl.easy_strerror)(code)) };
         fail(format!("curl: {}", text.to_string_lossy()))
     };
@@ -306,7 +271,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
         return Err(curl_err(code));
     }
 
-    // SAFETY: every pointer set above lives until this function returns.
     let code = unsafe { (curl.easy_perform)(easy.1) };
     if sink.too_large {
         return Err(FetchError::TooLarge {
@@ -320,7 +284,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
     }
 
     let mut status: c_long = 0;
-    // SAFETY: `CURLINFO_RESPONSE_CODE` writes one `long`.
     let code = unsafe { (curl.easy_getinfo)(easy.1, CURLINFO_RESPONSE_CODE, &raw mut status) };
     if code != 0 {
         return Err(curl_err(code));

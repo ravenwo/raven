@@ -1,8 +1,3 @@
-//! Keyboard shortcuts in Discord's main window for Desktop Phoenix.
-//!
-//! A `WH_GETMESSAGE` hook on the window's thread sees each key as it leaves
-//! the queue so plugin shortcuts (`raven.ui.addShortcut`) and `no-f1` run cleanly.
-
 use std::{
     ffi::c_void,
     ptr,
@@ -16,7 +11,6 @@ const WM_KEYDOWN: u32 = 0x0100;
 const WM_SYSKEYDOWN: u32 = 0x0104;
 const WH_GETMESSAGE: i32 = 3;
 const HC_ACTION: i32 = 0;
-/// The message is leaving the queue, so each key press is seen once.
 const PM_REMOVE: usize = 1;
 
 const VK_CONTROL: i32 = 0x11;
@@ -39,7 +33,6 @@ struct Rect {
     bottom: i32,
 }
 
-/// The fields of a Win32 `MSG` the hook reads and rewrites, which open it.
 #[repr(C)]
 struct Msg {
     hwnd: *mut c_void,
@@ -69,40 +62,28 @@ unsafe extern "system" {
     fn GetCurrentProcessId() -> u32;
 }
 
-/// Runs on Discord's UI thread for each message it takes from its queue.
 unsafe extern "system" fn key_hook(code: i32, wparam: usize, lparam: isize) -> isize {
     if code == HC_ACTION && wparam == PM_REMOVE && lparam != 0 {
-        // SAFETY: for `WH_GETMESSAGE`, `lparam` is the `MSG` being retrieved,
-        // which the hook may rewrite before the thread dispatches it.
         let msg = unsafe { &mut *(lparam as *mut Msg) };
         if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN) && take_key(msg.wparam, msg.lparam) {
-            // Taken: Discord gets nothing to dispatch.
             msg.message = WM_NULL;
         }
     }
-    // SAFETY: passes the message on to the rest of the thread's hooks.
     unsafe { CallNextHookEx(ptr::null_mut(), code, wparam, lparam) }
 }
 
-/// Whether a key press is Raven's: `Ctrl+Shift+X`, a plugin's shortcut, or F1
-/// while the `no-f1` tweak holds it.
 fn take_key(wparam: usize, lparam: isize) -> bool {
-    // Repeats too, or holding F1 reaches Discord after the first press.
     if wparam == VK_F1 && crate::f1_taken() {
         return true;
     }
     let repeat = (lparam & 0x4000_0000) != 0;
-    // Virtual key codes for letters and digits are their ASCII.
     let Ok(key) = u8::try_from(wparam) else {
         return false;
     };
     if repeat || !key.is_ascii_alphanumeric() {
         return false;
     }
-    // SAFETY: reads the calling thread's keyboard state.
     let down = |vk| unsafe { GetKeyState(vk) } < 0;
-    // AltGr arrives as a synthetic left Ctrl plus right Alt, so on layouts with
-    // AltGr characters it would otherwise read as a Ctrl+Alt shortcut.
     if alt_gr_down() {
         return false;
     }
@@ -117,7 +98,6 @@ fn take_key(wparam: usize, lparam: isize) -> bool {
 
 #[must_use]
 pub fn alt_gr_down() -> bool {
-    // SAFETY: reads the calling window thread's keyboard state.
     let down = |vk| unsafe { GetKeyState(vk) } < 0;
     down(VK_LCONTROL) && down(VK_RMENU) && !down(VK_RCONTROL) && !down(VK_LMENU)
 }
@@ -128,7 +108,6 @@ struct FindCtx {
 }
 
 unsafe extern "system" fn enum_discord_windows(hwnd: *mut c_void, lparam: isize) -> i32 {
-    // SAFETY: `lparam` points to `FindCtx` on `find_discord_hwnd`'s stack.
     unsafe {
         let ctx = &mut *(lparam as *mut FindCtx);
         let mut pid = 0u32;
@@ -161,7 +140,6 @@ unsafe extern "system" fn enum_discord_windows(hwnd: *mut c_void, lparam: isize)
 }
 
 fn find_discord_hwnd() -> *mut c_void {
-    // SAFETY: Win32 process ID and EnumWindows with stack-owned `FindCtx`.
     unsafe {
         let mut ctx = FindCtx {
             pid: GetCurrentProcessId(),
@@ -172,14 +150,9 @@ fn find_discord_hwnd() -> *mut c_void {
     }
 }
 
-/// Discord's main window, kept once found: a drag reads the pointer every
-/// frame, and walking every top-level window of the desktop each time would
-/// be the whole cost of it.
 fn discord_hwnd() -> *mut c_void {
     static FOUND: AtomicIsize = AtomicIsize::new(0);
     let cached = FOUND.load(Ordering::Relaxed) as *mut c_void;
-    // SAFETY: a liveness query on a handle this process found itself, which
-    // answers false once that window has been destroyed.
     if !cached.is_null() && unsafe { IsWindow(cached) } != 0 {
         return cached;
     }
@@ -188,9 +161,6 @@ fn discord_hwnd() -> *mut c_void {
     found
 }
 
-/// Discord's own window in the points GPUI lays out in, and how many of the
-/// window's pixels one point is, so a reading in OS pixels can be taken to
-/// the units an overlay is placed in.
 #[expect(
     clippy::cast_precision_loss,
     reason = "window pixels stay far inside what f32 counts exactly"
@@ -206,15 +176,12 @@ pub fn window_metrics() -> Option<((f32, f32), f32)> {
         right: 0,
         bottom: 0,
     };
-    // SAFETY: Win32 queries on a window handle checked live, writing only
-    // into `rect`.
     let dpi = unsafe {
         if GetClientRect(hwnd, &raw mut rect) == 0 {
             return None;
         }
         GetDpiForWindow(hwnd)
     };
-    // A window off every monitor answers 0, and 96 is one pixel per point.
     let scale = if dpi == 0 {
         1.0
     } else {
@@ -227,14 +194,11 @@ pub fn window_metrics() -> Option<((f32, f32), f32)> {
     (size.0 > 0.0 && size.1 > 0.0).then_some((size, scale))
 }
 
-/// Hooks the thread that owns Discord's main window, once it exists.
 fn hook_window_thread() -> bool {
     let found = find_discord_hwnd();
     if found.is_null() {
         return false;
     }
-    // SAFETY: `found` is a live window of this process, and a null module is
-    // what a thread hook in this process's own code takes.
     let hooked = unsafe {
         let thread = GetWindowThreadProcessId(found, ptr::null_mut());
         thread != 0
@@ -255,8 +219,6 @@ pub fn start_window_hook() {
         .spawn(|| {
             for _ in 0..240 {
                 if hook_window_thread() {
-                    // Windows drops a hook when the thread that set it exits, so
-                    // this one stays, asleep, for as long as Discord runs.
                     loop {
                         thread::park();
                     }

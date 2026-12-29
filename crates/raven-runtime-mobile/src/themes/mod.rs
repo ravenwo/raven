@@ -1,11 +1,3 @@
-//! Raven stylesheets and JSON manifests painted into Phoenix mobile color
-//! tables.
-//!
-//! Theming is [`Off`] on a build whose tables are not found or do not fit the
-//! slot list Raven ships, and every other part of Raven runs as before.
-//! Painting always starts from Phoenix's stock colors, so applying the same
-//! theme twice changes nothing and no theme is exactly stock.
-
 mod live;
 pub mod looks;
 mod tables;
@@ -55,7 +47,6 @@ use crate::{
 
 static TABLES: OnceLock<Result<Tables, Off>> = OnceLock::new();
 
-/// What the theme showing painted.
 static PAINTED: Mutex<Option<Painted>> = Mutex::new(None);
 
 pub fn themes_dir(home: &Path) -> PathBuf {
@@ -66,9 +57,6 @@ fn config_path(home: &Path) -> PathBuf {
    home.join("themes.json")
 }
 
-/// Finds the tables, paints the saved theme into the copies and repoints
-/// Phoenix at them. Runs once, before the guest's first render where it can:
-/// from the loader's constructor on Android, and ahead of the bridge on iOS.
 pub fn start(image: &'static Image<'static>, home: &Path) {
    let began = Instant::now();
    let found = Tables::find(image);
@@ -76,8 +64,6 @@ pub fn start(image: &'static Image<'static>, home: &Path) {
    let result = found.and_then(|tables| {
       let spec = load_active_spec(&themes_dir(home), &load_config(&config_path(home)));
       let painted = tables.map.paint(spec.as_slice());
-      // SAFETY: the pointer words still hold the const tables, so nothing
-      // reads the buffers yet.
       unsafe { tables.write(&painted.tables) };
       tables.swap(image)?;
       *PAINTED.lock().unwrap_or_else(PoisonError::into_inner) = Some(painted);
@@ -104,7 +90,6 @@ fn ready() -> Result<&'static Tables, Off> {
    }
 }
 
-/// Paints `layers` over stock and shows them, live where Phoenix redraws.
 pub fn show(layers: &[ThemeSpec]) -> Result<(), Off> {
    let tables = ready()?;
    let painted = tables.map.paint(layers);
@@ -114,15 +99,12 @@ pub fn show(layers: &[ThemeSpec]) -> Result<(), Off> {
    Ok(())
 }
 
-/// Advances a theme change. Runs on the guest thread as each dispatch starts.
 pub fn tick() {
    if let Some(Ok(tables)) = TABLES.get() {
       live::tick(tables);
    }
 }
 
-/// Watches a dispatch frame for the host's `@appearance` events, before the
-/// guest handles them.
 pub fn observe(payload: &[u8]) {
    let (Some(Ok(tables)), Some(event)) = (
       TABLES.get(),
@@ -131,8 +113,6 @@ pub fn observe(payload: &[u8]) {
       return;
    };
    let [low, high] = event.to_le_bytes();
-   // A host event frame starts with kind 3, a zero byte, module 0 and the
-   // event, which skips decoding every other frame.
    if memchr::memmem::find(payload, &[3, 0, 0, 0, low, high]).is_none() {
       return;
    }
@@ -151,10 +131,6 @@ pub fn observe(payload: &[u8]) {
    }
 }
 
-/// What the host gets of an `AppState.setTheme` call. The interim call an
-/// appearance pulse causes is dropped, so the system bars never flip. While a
-/// theme repaints the background, the fields no table feeds follow it: the
-/// window background, and the dark and bar-icon flags.
 pub fn set_theme(frame: &[u8]) -> Action {
    let (Ok(tables), Some(host)) = (ready(), host::table()) else {
       return Action::Pass;
@@ -164,7 +140,6 @@ pub fn set_theme(frame: &[u8]) -> Action {
    else {
       return Action::Pass;
    };
-   // The Themes page's notice follows the base the guest moves to.
    live::look_again();
    let Ok(mut call) = HostCall::decode(frame) else {
       return Action::Pass;
@@ -181,12 +156,9 @@ pub fn set_theme(frame: &[u8]) -> Action {
    let Some(color) = argb(&background) else {
       return Action::Pass;
    };
-   // A background the theme left alone keeps Discord's own call.
    if stock_backgrounds(tables).any(|stock| near(stock, color)) {
       return Action::Pass;
    }
-   // The host lights the bars' icons when either flag is set, and keeps
-   // `dark` for the next start's splash screen.
    let want_dark = luminance(color) < 0.5;
    let window = host.key(Field::WindowBackground);
    let bar_icons = [Field::LightBarIcons, Field::StatusBarLight].map(|field| host.key(field));
@@ -205,8 +177,6 @@ pub fn set_theme(frame: &[u8]) -> Action {
    Action::Replace(call.encode())
 }
 
-/// Phoenix's own `background_base_lowest`, which `setTheme` sends as its
-/// background, in each base.
 fn stock_backgrounds(tables: &Tables) -> impl Iterator<Item = u32> + '_ {
    let slot = tables.map.slot_of("background_base_lowest");
    tables
@@ -217,7 +187,6 @@ fn stock_backgrounds(tables: &Tables) -> impl Iterator<Item = u32> + '_ {
       .map(|rgba: Rgba| from_rgba(rgba).to_argb_u32())
 }
 
-/// ARGB colors are 32-bit patterns, even when the wire carries them signed.
 #[expect(
    clippy::cast_possible_truncation,
    clippy::cast_sign_loss,
@@ -231,8 +200,6 @@ const fn argb(value: &Value) -> Option<u32> {
    }
 }
 
-/// Whether two ARGB colors differ by at most one step per channel, which the
-/// guest's float to byte rounding can add.
 fn near(a: u32, b: u32) -> bool {
    a.to_be_bytes()
       .iter()
@@ -245,33 +212,25 @@ fn luminance(argb: u32) -> f64 {
    0.0722f64.mul_add(blue, 0.7152f64.mul_add(green, 0.2126 * red)) / 255.0
 }
 
-/// A UI batch went to the host.
 pub fn rendered() {
    live::rendered();
 }
 
-/// The host's names loaded, which sending `@appearance` waits on.
 pub fn names_loaded() {
    live::names_loaded();
 }
 
-/// Whether this build can be themed.
 pub fn supported() -> bool {
    ready().is_ok()
 }
 
-/// What the Themes page shows about theming as a whole.
 pub enum Health {
    Off(Off),
    Ready {
       slots:         usize,
-      /// Slots the theme showing wrote, in the dark bases and the light one.
       dark:          usize,
       light:         usize,
-      /// The base Discord shows, once the guest has read a table.
       base:          Option<Base>,
-      /// A change timed out redrawing, so the screen shows it fully after a
-      /// restart.
       needs_restart: bool,
    },
 }
@@ -303,16 +262,12 @@ pub fn health() -> Health {
    }
 }
 
-/// Restarts Discord so a change the screen could not redraw shows fully.
-/// Android starts a new process; iOS restarts the guest in place, where
-/// `AppState.restart` does nothing.
 pub fn restart() -> Result<(), String> {
    #[cfg(target_os = "android")]
    return crate::install::restart();
    #[cfg(target_os = "ios")]
    {
       host::send(host::Method::UpdatesRestart, &[], Vec::new()).map_err(|err| err.to_string())?;
-      // The new guest renders everything from the tables as they are.
       live::restarted();
       Ok(())
    }

@@ -46,15 +46,13 @@ const ID_CHECK_UPDATES: usize = 1003;
 const ID_OPEN_PLUGINS: usize = 1005;
 
 const IDI_APPLICATION: usize = 32512;
-const TRAY_UID: u32 = 0x5256_4E43; // "RVNC"
+const TRAY_UID: u32 = 0x5256_4E43;
 const BI_RGB: u32 = 0;
 const DIB_RGB_COLORS: u32 = 0;
 
 static TRAY: Mutex<Tray> = Mutex::new(Tray::Idle(Vec::new()));
 static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 
-/// Balloons wait in `Idle` and `Starting` until the icon is up. The handles
-/// are kept as addresses so the state is `Send`.
 enum Tray {
     Idle(Vec<(String, String)>),
     Starting(Vec<(String, String)>),
@@ -303,8 +301,6 @@ fn fill_wide<const N: usize>(dst: &mut [u16; N], text: &str) {
         dst[len] = unit;
         len += 1;
     }
-    // A cut between the halves of a surrogate pair leaves a lone high
-    // surrogate, which Win32 reads as a broken character. Drop it instead.
     if len > 0 && (0xD800..0xDC00).contains(&dst[len - 1]) {
         dst[len - 1] = 0;
     }
@@ -316,14 +312,10 @@ fn os_err(context: &str) -> Error {
     }
 }
 
-/// A copy of the shared `IDI_APPLICATION` icon, since the tray passes its
-/// icon to `DestroyIcon` and a shared icon must never reach it.
 unsafe fn fallback_icon() -> *mut c_void {
-    // SAFETY: `IDI_APPLICATION` is a system icon that lives for the process.
     unsafe { CopyIcon(LoadIconW(ptr::null_mut(), IDI_APPLICATION as *const u16)) }
 }
 
-/// Builds a crisp 32×32 ARGB Raven amber emblem icon for the system tray.
 unsafe fn create_raven_icon() -> *mut c_void {
     const SIZE: i32 = 32;
     #[expect(
@@ -333,7 +325,7 @@ unsafe fn create_raven_icon() -> *mut c_void {
     let bmi = BitmapInfoHeader {
         bi_size: size_of::<BitmapInfoHeader>() as u32,
         bi_width: SIZE,
-        bi_height: -SIZE, // top-down DIB
+        bi_height: -SIZE,
         bi_planes: 1,
         bi_bit_count: 32,
         bi_compression: BI_RGB,
@@ -344,8 +336,6 @@ unsafe fn create_raven_icon() -> *mut c_void {
         bi_clr_important: 0,
     };
     let mut bits: *mut c_void = ptr::null_mut();
-    // SAFETY: Win32 GDI DIB creation and icon assembly; temporary bitmaps are
-    // deleted.
     unsafe {
         let color = CreateDIBSection(
             ptr::null_mut(),
@@ -364,15 +354,14 @@ unsafe fn create_raven_icon() -> *mut c_void {
                 let dx = f32::from(i16::try_from(x).unwrap_or(0)) - 15.5;
                 let dy = f32::from(i16::try_from(y).unwrap_or(0)) - 15.5;
                 let dist = dx.hypot(dy);
-                // Outer dark charcoal ring, rich amber sun body, bright gold core.
                 let pixel = if dist <= 5.5 {
-                    0xFFFF_F3B0 // warm bright core (BGRA: 0xAARRGGBB in little-endian u32)
+                    0xFFFF_F3B0
                 } else if dist <= 12.5 {
-                    0xFFF5_9E0B // Raven amber
+                    0xFFF5_9E0B
                 } else if dist <= 14.5 {
-                    0xFF1E_1F22 // dark Discord surface border
+                    0xFF1E_1F22
                 } else {
-                    0x0000_0000 // transparent
+                    0x0000_0000
                 };
                 #[expect(clippy::cast_sign_loss, reason = "x and y are in 0..SIZE")]
                 let index = (y * SIZE + x) as usize;
@@ -402,7 +391,6 @@ unsafe fn create_raven_icon() -> *mut c_void {
 }
 
 fn tray_uid() -> u32 {
-    // SAFETY: GetCurrentProcessId has no preconditions.
     TRAY_UID ^ unsafe { GetCurrentProcessId() }
 }
 
@@ -436,7 +424,6 @@ unsafe fn add_tray_icon(hwnd: *mut c_void, icon: *mut c_void) -> bool {
     nid.u_flags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     nid.h_icon = icon;
     fill_wide(&mut nid.sz_tip, "Raven");
-    // SAFETY: `hwnd` and `icon` are live Win32 handles on the tray thread.
     unsafe { Shell_NotifyIconW(NIM_ADD, &raw mut nid) != 0 }
 }
 
@@ -458,8 +445,6 @@ fn run_tray_loop() {
     let class_name = wide("RavenTrayWindow");
     let title = wide("Raven");
     let taskbar_msg_name = wide("TaskbarCreated");
-    // SAFETY: Win32 hidden message window, hotkey, and tray registration on
-    // dedicated thread.
     unsafe {
         let taskbar_msg = RegisterWindowMessageW(taskbar_msg_name.as_ptr());
         TASKBAR_CREATED_MSG.store(taskbar_msg, Ordering::Release);
@@ -523,7 +508,6 @@ fn run_tray_loop() {
             return;
         }
 
-        // Flush any startup notifications queued before the tray HWND was ready.
         let before = std::mem::replace(
             &mut *tray(),
             Tray::Ready {
@@ -566,7 +550,6 @@ fn send_balloon(hwnd: *mut c_void, icon: *mut c_void, title: &str, body: &str) {
     nid.h_balloon_icon = icon;
     fill_wide(&mut nid.sz_info_title, title);
     fill_wide(&mut nid.sz_info, body);
-    // SAFETY: `hwnd` is a live tray window registered via NIM_ADD.
     unsafe {
         Shell_NotifyIconW(NIM_MODIFY, &raw mut nid);
     }
@@ -610,7 +593,6 @@ unsafe extern "system" fn tray_wnd_proc(
             Tray::Ready { icon, .. } => icon as *mut c_void,
             Tray::Idle(_) | Tray::Starting(_) | Tray::Gone => return 0,
         };
-        // SAFETY: re-registering tray icon after explorer.exe restart.
         unsafe { add_tray_icon(hwnd, icon) };
         return 0;
     }
@@ -627,7 +609,6 @@ unsafe extern "system" fn tray_wnd_proc(
                     TrayAction::OpenPlugins.run()
                 }
                 WM_RBUTTONUP => {
-                    // SAFETY: Win32 popup menu owned and destroyed in this scope.
                     unsafe {
                         let menu = CreatePopupMenu();
                         if !menu.is_null() {
@@ -652,7 +633,6 @@ unsafe extern "system" fn tray_wnd_proc(
                                 hwnd,
                                 ptr::null(),
                             );
-                            // Required per MSDN KB135788 so clicking outside dismisses the menu cleanly.
                             PostMessageW(hwnd, WM_NULL, 0, 0);
                             DestroyMenu(menu);
                             #[expect(
@@ -674,12 +654,10 @@ unsafe extern "system" fn tray_wnd_proc(
             0
         }
         WM_DESTROY => {
-            // SAFETY: standard Win32 WM_DESTROY handler.
             unsafe { PostQuitMessage(0) };
             0
         }
         _ => {
-            // SAFETY: delegate unhandled messages to DefWindowProcW.
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
     }
@@ -689,8 +667,6 @@ fn copy(text: &str) -> Result<(), Error> {
     let units = wide(text);
     let bytes = units.len() * size_of::<u16>();
 
-    // SAFETY: Win32 clipboard APIs with checked return values; memory is freed
-    // on any error before SetClipboardData takes ownership.
     unsafe {
         if OpenClipboard(ptr::null_mut()) == 0 {
             return Err(os_err("OpenClipboard"));
@@ -726,17 +702,11 @@ fn copy(text: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Opens `target` from a thread of its own. `ShellExecuteW` pumps window
-/// messages while it works, and from Discord's UI thread in the middle of an
-/// event (the `DevTools` shortcut, a link) that pump re-enters GPUI, which
-/// panics on the `App` it already borrowed and takes Discord down.
 fn open(target: &str) -> Result<(), Error> {
     let target = target.to_owned();
     std::thread::Builder::new()
         .name("raven-open".to_owned())
         .spawn(move || {
-            // The target is not logged: the DevTools URL carries the debug
-            // shell's token.
             if let Err(err) = shell_open(&target) {
                 log::warn!("open: {err}");
             }
@@ -747,17 +717,11 @@ fn open(target: &str) -> Result<(), Error> {
         })
 }
 
-/// `ShellExecuteW` with COM set up first, as it needs for the shell
-/// extensions it may hand `target` to.
 fn shell_open(target: &str) -> Result<(), Error> {
-    /// `COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE`.
     const COINIT: u32 = 0x2 | 0x4;
-    // SAFETY: initializes COM for this new thread only, and is undone below
-    // when it succeeded.
     let com = unsafe { CoInitializeEx(ptr::null_mut(), COINIT) } >= 0;
     let opened = shell_execute(target);
     if com {
-        // SAFETY: pairs the successful `CoInitializeEx` above on this thread.
         unsafe { CoUninitialize() };
     }
     opened
@@ -766,7 +730,6 @@ fn shell_open(target: &str) -> Result<(), Error> {
 fn shell_execute(target: &str) -> Result<(), Error> {
     let op = wide("open");
     let target = wide(target);
-    // SAFETY: NUL-terminated UTF-16 strings passed to ShellExecuteW.
     let result = unsafe {
         ShellExecuteW(
             ptr::null_mut(),
@@ -785,7 +748,6 @@ fn shell_execute(target: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Opens the native Windows file picker filtered to `pick`'s extensions.
 fn pick_path(pick: &Pick) -> Option<PathBuf> {
     let mut file_buf = vec![0u16; 32_768];
     let patterns = pick.patterns();
@@ -828,8 +790,6 @@ fn pick_path(pick: &Pick) -> Option<PathBuf> {
         dw_reserved: 0,
         flags_ex: 0,
     };
-    // SAFETY: all pointers in `ofn` stay valid for the duration of the modal
-    // `GetOpenFileNameW` call.
     if unsafe { GetOpenFileNameW(&raw mut ofn) } == 0 {
         return None;
     }
@@ -840,8 +800,6 @@ fn pick_path(pick: &Pick) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&file_buf[..nul])))
 }
 
-/// `MB_SETFOREGROUND | MB_TOPMOST`, so a box opened from a worker thread
-/// shows over Discord instead of behind it.
 const MB_FRONT: u32 = 0x0001_0000 | 0x0004_0000;
 const MB_ICONWARNING: u32 = 0x30;
 const MB_YESNO: u32 = 0x4;
@@ -849,7 +807,6 @@ const IDYES: i32 = 6;
 
 fn message_box(title: &str, body: &str, kind: u32) -> i32 {
     let (title, body) = (wide(title), wide(body));
-    // SAFETY: both strings are NUL-terminated and outlive the call.
     unsafe {
         MessageBoxW(
             ptr::null_mut(),
@@ -860,7 +817,6 @@ fn message_box(title: &str, body: &str, kind: u32) -> i32 {
     }
 }
 
-/// `HKEY_CURRENT_USER`, a sign-extended predefined handle.
 const HKEY_CURRENT_USER: isize = 0x8000_0001_u32.cast_signed() as isize;
 const KEY_QUERY_VALUE: u32 = 0x0001;
 const KEY_SET_VALUE: u32 = 0x0002;
@@ -928,8 +884,6 @@ unsafe extern "system" {
     fn RegCloseKey(key: isize) -> i32;
 }
 
-/// `launcher` quoted and followed by `args`, as a Run value. UTF-16 keeps a
-/// name that is not valid Unicode intact, and file names cannot hold `"`.
 fn run_command(launcher: &Path, args: &str) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt as _;
 
@@ -942,7 +896,6 @@ fn run_command(launcher: &Path, args: &str) -> Vec<u16> {
         .collect()
 }
 
-/// The installed Raven bootstrap/launcher executable.
 fn launcher() -> Option<PathBuf> {
     let started = std::env::var_os("RAVEN_RESTART_EXE")
         .map(PathBuf::from)
@@ -974,10 +927,6 @@ fn set_autostart(mode: Autostart) -> Result<(), Error> {
     write_units(RUN_KEY, RUN_VALUE, command.as_deref())
 }
 
-/// Keeps `discord://` links on the launcher. Discord registers its own exe
-/// on every start, later than Raven starts, so a link clicked while Discord
-/// is closed would open it without Raven. Registrations naming another exe,
-/// like the Electron client's, stay untouched.
 fn claim_links() -> Result<(), Error> {
     let command = format!("\"{}\" -- --url -- \"%1\"", installed_launcher()?.display());
     let phoenix = phoenix_exe()?;
@@ -993,10 +942,6 @@ fn claim_links() -> Result<(), Error> {
     })
 }
 
-/// Sends Discord's own start-at-login entry through the launcher. Discord's
-/// "open on startup" switch writes a Run value naming its exe, which starts it
-/// at login without Raven, behind the access gate. Where Raven's own entry
-/// exists the value is deleted instead, so login never starts Discord twice.
 fn claim_startup() -> Result<(), Error> {
     let launcher = installed_launcher()?.display().to_string();
     let launcher_lower = launcher.to_lowercase();
@@ -1023,7 +968,6 @@ fn claim_startup() -> Result<(), Error> {
     })
 }
 
-/// This Discord's exe path, lowercased for matching registry commands.
 fn phoenix_exe() -> Result<String, Error> {
     std::env::current_exe()
         .map(|exe| exe.display().to_string().to_lowercase())
@@ -1032,25 +976,18 @@ fn phoenix_exe() -> Result<String, Error> {
         })
 }
 
-/// Runs `check` now and again after every change under `watched`, on a thread
-/// of its own, until it fails.
 fn spawn_watch(
     what: &'static str,
     watched: isize,
     mut check: impl FnMut() -> Result<(), Error> + Send + 'static,
 ) -> Result<(), Error> {
     let watch = move || {
-        // SAFETY: an unnamed auto-reset event with default security.
         let changed = unsafe { CreateEventW(ptr::null(), 0, 0, ptr::null()) };
         if changed.is_null() {
             log::warn!("{what}: CreateEventW: {}", std::io::Error::last_os_error());
             return;
         }
         loop {
-            // Armed before the check, so a write between the check and the wait
-            // still signals.
-            // SAFETY: `watched` is open with KEY_NOTIFY and `changed` is a live
-            // event.
             let armed = unsafe {
                 RegNotifyChangeKeyValue(watched, 1, REG_NOTIFY_CHANGE_LAST_SET, changed, 1)
             };
@@ -1063,7 +1000,6 @@ fn spawn_watch(
                 log::warn!("{what}: {err}");
                 return;
             }
-            // SAFETY: `changed` is a live event handle.
             unsafe { WaitForSingleObject(changed, INFINITE) };
         }
     };
@@ -1076,15 +1012,11 @@ fn spawn_watch(
         })
 }
 
-/// Value `name` of `HKEY_CURRENT_USER\{sub_key}`, when it is a string. An
-/// empty `name` is the key's default value.
 fn read_value(sub_key: &str, name: &str) -> Option<String> {
     let sub_key = wide(sub_key);
     let name = (!name.is_empty()).then(|| wide(name));
     let mut buf = [0u16; 1024];
     let mut len = u32::try_from(size_of_val(&buf)).unwrap_or(u32::MAX);
-    // SAFETY: `sub_key` and `name` are NUL-terminated and `len` is `buf`'s size
-    // in bytes.
     let read = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
@@ -1102,7 +1034,6 @@ fn read_value(sub_key: &str, name: &str) -> Option<String> {
     Some(utf16_text(&buf[..len as usize / 2]))
 }
 
-/// The string values of `HKEY_CURRENT_USER\{sub_key}` as names and data.
 fn string_values(sub_key: &str) -> Result<Vec<(String, String)>, Error> {
     let key = open_key(sub_key, KEY_QUERY_VALUE)?;
     let mut values = Vec::new();
@@ -1113,8 +1044,6 @@ fn string_values(sub_key: &str) -> Result<Vec<(String, String)>, Error> {
         let mut name_len = u32::try_from(name.len()).unwrap_or(u32::MAX);
         let mut data_len = u32::try_from(size_of_val(&data)).unwrap_or(u32::MAX);
         let mut kind = 0;
-        // SAFETY: `key` is open for queries, and each length is its buffer's
-        // size, in characters for the name and bytes for the data.
         let read = unsafe {
             RegEnumValueW(
                 key,
@@ -1142,7 +1071,6 @@ fn string_values(sub_key: &str) -> Result<Vec<(String, String)>, Error> {
             }
         }
     }
-    // SAFETY: opened above and closed once.
     unsafe { RegCloseKey(key) };
     result.map(|()| values)
 }
@@ -1157,22 +1085,16 @@ fn installed_launcher() -> Result<PathBuf, Error> {
     })
 }
 
-/// Sets `name` under `HKEY_CURRENT_USER\{sub_key}` to `value`, or deletes it
-/// for `None`. An empty `name` is the key's default value.
 fn write_value(sub_key: &str, name: &str, value: Option<&str>) -> Result<(), Error> {
     let value = value.map(wide);
     write_units(sub_key, name, value.as_deref())
 }
 
-/// Sets `name` under `HKEY_CURRENT_USER\{sub_key}` to the UTF-16 `value`,
-/// including its terminator, or deletes it for `None`.
 fn write_units(sub_key: &str, name: &str, value: Option<&[u16]>) -> Result<(), Error> {
     let key = open_key(sub_key, KEY_SET_VALUE)?;
     let name = wide(name);
     let result = value.map_or_else(
         || {
-            // SAFETY: `key` is open for setting values and `name` is
-            // NUL-terminated.
             let deleted = unsafe { RegDeleteValueW(key, name.as_ptr()) };
             if deleted == 0 || deleted == ERROR_FILE_NOT_FOUND {
                 Ok(())
@@ -1182,8 +1104,6 @@ fn write_units(sub_key: &str, name: &str, value: Option<&[u16]>) -> Result<(), E
         },
         |value| {
             let len = u32::try_from(size_of_val(value)).unwrap_or(u32::MAX);
-            // SAFETY: `key` is open for setting values and `value` is a
-            // NUL-terminated UTF-16 string of `len` bytes.
             let set = unsafe {
                 RegSetValueExW(key, name.as_ptr(), 0, REG_SZ, value.as_ptr().cast(), len)
             };
@@ -1194,16 +1114,13 @@ fn write_units(sub_key: &str, name: &str, value: Option<&[u16]>) -> Result<(), E
             }
         },
     );
-    // SAFETY: opened above and closed once.
     unsafe { RegCloseKey(key) };
     result
 }
 
-/// Opens or creates `HKEY_CURRENT_USER\{sub_key}` with `access`.
 fn open_key(sub_key: &str, access: u32) -> Result<isize, Error> {
     let sub_key = wide(sub_key);
     let mut key = 0;
-    // SAFETY: `sub_key` is NUL-terminated and `key` receives the opened handle.
     let opened = unsafe {
         RegCreateKeyExW(
             HKEY_CURRENT_USER,
@@ -1239,16 +1156,10 @@ impl DesktopHost for Host {
     )]
     fn pointer() -> Option<Pointer> {
         let mut at = Point { x: 0, y: 0 };
-        // SAFETY: `at` is a live `POINT` the call only writes.
         if unsafe { GetCursorPos(&raw mut at) } == 0 {
             return None;
         }
-        // `GetAsyncKeyState` reads physical buttons, so a left-handed setup's
-        // primary is `VK_RBUTTON`. The high bit is held now; the low bit only
-        // says it was pressed since the last read.
-        // SAFETY: no preconditions.
         let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
-        // SAFETY: no preconditions.
         let down = unsafe { GetAsyncKeyState(if swapped { 0x02 } else { 0x01 }) } < 0;
         let scale = crate::webview::window_metrics().map_or(1.0, |(_, scale)| scale);
         Some(Pointer {
@@ -1319,13 +1230,6 @@ impl DesktopHost for Host {
     }
 }
 
-/// Toast notifications through the Windows Runtime, for what tray balloons
-/// can't show: buttons, and a progress bar updated in place. Windows shows
-/// toasts only for a registered app id, so Raven registers its own under
-/// `HKCU\Software\Classes\AppUserModelId`, and a press reaches the toast's
-/// `Activated` event while Discord runs. The interfaces are called through
-/// their vtables, in the slot order of the Windows SDK's
-/// `windows.ui.notifications.h` and `windows.data.xml.dom.h`.
 mod toast {
     use std::{
         collections::HashMap,
@@ -1404,14 +1308,12 @@ mod toast {
         0x4AAF,
         [0xB6, 0xAC, 0xFF, 0x17, 0xF0, 0xC1, 0xF2, 0x80],
     );
-    /// `IMap<HSTRING, HSTRING>`.
     const IID_STRING_MAP: Guid = Guid(
         0xF6D1_F700,
         0x49C2,
         0x52AE,
         [0x81, 0x54, 0x82, 0x6F, 0x99, 0x08, 0x77, 0x3C],
     );
-    /// `TypedEventHandler<ToastNotification, IInspectable>`.
     const IID_ACTIVATED_HANDLER: Guid = Guid(
         0xAB54_DE2D,
         0x97D9,
@@ -1460,15 +1362,12 @@ mod toast {
     type UpdateFn =
         unsafe extern "system" fn(*mut c_void, *mut c_void, HString, HString, *mut i32) -> HResult;
 
-    /// An owned `HSTRING`.
     struct Text(HString);
 
     impl Text {
         fn new(text: &str) -> Option<Self> {
             let units = text.encode_utf16().collect::<Vec<u16>>();
             let mut out = ptr::null_mut();
-            // SAFETY: `units` holds `len` UTF-16 units, copied into the new
-            // string, and `out` is a live local.
             let made = unsafe {
                 WindowsCreateString(
                     units.as_ptr(),
@@ -1479,31 +1378,24 @@ mod toast {
             (made == S_OK).then_some(Self(out))
         }
 
-        /// The text of a borrowed `HSTRING`, empty for null.
         fn read(text: HString) -> String {
             let mut len = 0u32;
-            // SAFETY: `text` is a live `HSTRING` or null, which reads as empty.
             let units = unsafe { WindowsGetStringRawBuffer(text, &raw mut len) };
             if units.is_null() {
                 return String::new();
             }
-            // SAFETY: the buffer holds `len` units while `text` lives.
             String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(units, len as usize) })
         }
     }
 
     impl Drop for Text {
         fn drop(&mut self) {
-            // SAFETY: created by `WindowsCreateString` and deleted once.
             unsafe { WindowsDeleteString(self.0) };
         }
     }
 
-    /// An owned interface pointer, released on drop.
     struct Com(*mut c_void);
 
-    // SAFETY: the toast, notifier, XML and notification data objects are
-    // agile WinRT objects, which any thread may call and release.
     unsafe impl Send for Com {}
 
     impl Com {
@@ -1511,15 +1403,7 @@ mod toast {
             (!raw.is_null()).then_some(Self(raw))
         }
 
-        /// Slot `at` of the vtable.
-        ///
-        /// # Safety
-        ///
-        /// `at` must be a slot of the interface this pointer is, and `F` its
-        /// signature.
         unsafe fn slot<F: Copy>(&self, at: usize) -> F {
-            // SAFETY: a COM pointer points at its vtable pointer, and the caller
-            // names a slot inside that vtable with its signature.
             unsafe {
                 let vtable = *self.0.cast::<*const *const c_void>();
                 std::mem::transmute_copy::<*const c_void, F>(&*vtable.add(at))
@@ -1528,15 +1412,12 @@ mod toast {
 
         fn query(&self, iid: &Guid) -> Option<Self> {
             let mut out = ptr::null_mut();
-            // SAFETY: slot 0 of every interface is `QueryInterface`.
             let found = unsafe { self.slot::<QueryFn>(0)(self.0, iid, &raw mut out) };
             if found == S_OK { Self::from(out) } else { None }
         }
 
-        /// Calls a slot that takes one `HSTRING`.
         fn put(&self, at: usize, text: &str) -> Option<()> {
             let text = Text::new(text)?;
-            // SAFETY: callers name a slot taking `(this, HSTRING)`.
             let done = unsafe { self.slot::<StringFn>(at)(self.0, text.0) };
             (done == S_OK).then_some(())
         }
@@ -1544,8 +1425,6 @@ mod toast {
 
     impl Drop for Com {
         fn drop(&mut self) {
-            // SAFETY: slot 2 of every interface is `Release`, and this owns one
-            // reference.
             unsafe { self.slot::<RefFn>(2)(self.0) };
         }
     }
@@ -1553,7 +1432,6 @@ mod toast {
     fn factory(class: &str, iid: &Guid) -> Option<Com> {
         let class = Text::new(class)?;
         let mut out = ptr::null_mut();
-        // SAFETY: `class` is a live `HSTRING` and `out` a live local.
         let found = unsafe { RoGetActivationFactory(class.0, iid, &raw mut out) };
         if found == S_OK { Com::from(out) } else { None }
     }
@@ -1561,12 +1439,10 @@ mod toast {
     fn activate(class: &str) -> Option<Com> {
         let class = Text::new(class)?;
         let mut out = ptr::null_mut();
-        // SAFETY: as in `factory`.
         let made = unsafe { RoActivateInstance(class.0, &raw mut out) };
         if made == S_OK { Com::from(out) } else { None }
     }
 
-    /// This app id's notifier, after registering the id.
     fn notifier() -> Option<Com> {
         static REGISTERED: OnceLock<bool> = OnceLock::new();
         let registered = *REGISTERED.get_or_init(|| {
@@ -1583,13 +1459,10 @@ mod toast {
         )?;
         let id = Text::new(APP_ID)?;
         let mut out = ptr::null_mut();
-        // SAFETY: slot 7 of `IToastNotificationManagerStatics` is
-        // `CreateToastNotifierWithId(HSTRING, IToastNotifier**)`.
         let made = unsafe { manager.slot::<NamedFn>(7)(manager.0, id.0, &raw mut out) };
         if made == S_OK { Com::from(out) } else { None }
     }
 
-    /// What a press reaches: the toast's tag, and the button's arguments.
     #[repr(C)]
     struct Handler {
         vtable: *const HandlerVtable,
@@ -1620,8 +1493,6 @@ mod toast {
         if out.is_null() || iid.is_null() {
             return E_NOINTERFACE;
         }
-        // SAFETY: COM passes a live IID and out pointer, and `this` is a live
-        // `Handler` while it holds a reference.
         unsafe {
             let iid = &*iid;
             if *iid == IID_UNKNOWN || *iid == IID_AGILE || *iid == IID_ACTIVATED_HANDLER {
@@ -1636,13 +1507,10 @@ mod toast {
     }
 
     unsafe extern "system" fn handler_add_ref(this: *mut Handler) -> u32 {
-        // SAFETY: `this` is live while COM holds a reference to it.
         unsafe { (*this).refs.fetch_add(1, Ordering::AcqRel) + 1 }
     }
 
     unsafe extern "system" fn handler_release(this: *mut Handler) -> u32 {
-        // SAFETY: as in `handler_add_ref`; the last reference frees the
-        // `Box` it came from.
         unsafe {
             let left = (*this).refs.fetch_sub(1, Ordering::AcqRel) - 1;
             if left == 0 {
@@ -1657,28 +1525,22 @@ mod toast {
         _sender: *mut c_void,
         args: *mut c_void,
     ) -> HResult {
-        // A panic must not unwind into Windows, which would abort Discord.
         let _ = catch_unwind(AssertUnwindSafe(|| {
             let Some(args) = Com::from(args) else {
                 return;
             };
-            // `args` is borrowed, so the query's own reference is what drops.
             let Some(activated) = args.query(&IID_ACTIVATED_ARGS) else {
                 std::mem::forget(args);
                 return;
             };
             std::mem::forget(args);
             let mut text = ptr::null_mut();
-            // SAFETY: slot 6 of `IToastActivatedEventArgs` is
-            // `get_Arguments(HSTRING*)`.
             let read = unsafe { activated.slot::<OutFn>(6)(activated.0, &raw mut text) };
             if read != S_OK {
                 return;
             }
             let button = Text::read(text);
-            // SAFETY: `get_Arguments` handed over this `HSTRING`.
             unsafe { WindowsDeleteString(text) };
-            // SAFETY: `this` is live for the call.
             let tag = unsafe { (*this).tag.clone() };
             if !button.is_empty() {
                 crate::pressed(&tag, &button);
@@ -1687,8 +1549,6 @@ mod toast {
         S_OK
     }
 
-    /// Toasts on screen by tag, kept alive so their `Activated` handlers stay
-    /// registered, and whether each is a progress toast.
     static SHOWN: Mutex<Option<HashMap<String, (Com, bool)>>> = Mutex::new(None);
     static SEQUENCE: AtomicU32 = AtomicU32::new(1);
 
@@ -1717,11 +1577,9 @@ mod toast {
         xml
     }
 
-    /// Values for the `{progress...}` bindings of a progress toast.
     fn data(fraction: f32, status: &str) -> Option<Com> {
         let data = activate("Windows.UI.Notifications.NotificationData")?.query(&IID_DATA)?;
         let mut values = ptr::null_mut();
-        // SAFETY: slot 6 of `INotificationData` is `get_Values(IMap**)`.
         if unsafe { data.slot::<OutFn>(6)(data.0, &raw mut values) } != S_OK {
             return None;
         }
@@ -1733,21 +1591,17 @@ mod toast {
         ] {
             let (key, value) = (Text::new(key)?, Text::new(value)?);
             let mut replaced = 0u8;
-            // SAFETY: slot 10 of `IMap<HSTRING, HSTRING>` is
-            // `Insert(HSTRING, HSTRING, boolean*)`.
             let inserted =
                 unsafe { values.slot::<InsertFn>(10)(values.0, key.0, value.0, &raw mut replaced) };
             if inserted != S_OK {
                 return None;
             }
         }
-        // SAFETY: slot 8 of `INotificationData` is `put_SequenceNumber(u32)`.
         let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         unsafe { data.slot::<SequenceFn>(8)(data.0, sequence) };
         Some(data)
     }
 
-    /// Shows `xml` as `tag`'s toast, replacing the one before it.
     fn show(tag: &str, xml: &str, data: Option<&Com>, progress: bool) -> Option<()> {
         let notifier = notifier()?;
         let document = activate("Windows.Data.Xml.Dom.XmlDocument")?;
@@ -1758,8 +1612,6 @@ mod toast {
             &IID_TOAST_FACTORY,
         )?;
         let mut toast = ptr::null_mut();
-        // SAFETY: slot 6 of `IToastNotificationFactory` is
-        // `CreateToastNotification(IXmlDocument*, IToastNotification**)`.
         if unsafe { maker.slot::<MakeFn>(6)(maker.0, document.0, &raw mut toast) } != S_OK {
             return None;
         }
@@ -1769,8 +1621,6 @@ mod toast {
         tagged.put(8, GROUP)?;
         if let Some(data) = data {
             let bound = toast.query(&IID_TOAST4)?;
-            // SAFETY: slot 7 of `IToastNotification4` is
-            // `put_Data(INotificationData*)`.
             if unsafe { bound.slot::<ObjectFn>(7)(bound.0, data.0) } != S_OK {
                 return None;
             }
@@ -1781,16 +1631,11 @@ mod toast {
             tag: tag.to_owned(),
         }));
         let mut token = 0i64;
-        // SAFETY: slot 11 of `IToastNotification` is
-        // `add_Activated(TypedEventHandler*, EventRegistrationToken*)`, which
-        // takes its own reference to `handler`.
         let added = unsafe { toast.slot::<HandleFn>(11)(toast.0, handler.cast(), &raw mut token) };
-        // SAFETY: drops this function's reference; the toast keeps its own.
         unsafe { handler_release(handler) };
         if added != S_OK {
             return None;
         }
-        // SAFETY: slot 6 of `IToastNotifier` is `Show(IToastNotification*)`.
         if unsafe { notifier.slot::<ObjectFn>(6)(notifier.0, toast.0) } != S_OK {
             return None;
         }
@@ -1802,13 +1647,10 @@ mod toast {
         Some(())
     }
 
-    /// Runs `work` on a thread of its own in the multithreaded apartment, so
-    /// the caller's thread never joins an apartment it didn't ask for.
     fn isolated(work: impl FnOnce() -> Option<()> + Send + 'static) -> bool {
         thread::Builder::new()
             .name("raven-toast".to_owned())
             .spawn(move || {
-                // SAFETY: initializes this new thread, which nothing else uses.
                 let init = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
                 init >= 0 && work().is_some()
             })
@@ -1861,9 +1703,6 @@ mod toast {
             let notifier = notifier()?.query(&IID_NOTIFIER2)?;
             let (tag, group) = (Text::new(&tag)?, Text::new(GROUP)?);
             let mut result = 0i32;
-            // SAFETY: slot 6 of `IToastNotifier2` is
-            // `UpdateWithTagAndGroup(INotificationData*, HSTRING, HSTRING,
-            // NotificationUpdateResult*)`. A toast the user closed stays closed.
             let updated = unsafe {
                 notifier.slot::<UpdateFn>(6)(notifier.0, data.0, tag.0, group.0, &raw mut result)
             };

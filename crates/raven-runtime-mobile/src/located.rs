@@ -1,13 +1,3 @@
-//! What the emoji and viewer star locators found on this host library,
-//! kept in the phoenix home so later starts skip indexing it. The index holds
-//! tens of MB, and building it held up startup by about 450 ms on a 358202
-//! phone, since the main thread waits on it in the loader's constructor.
-//!
-//! The results are keyed to the stamp of the file the library is mapped from:
-//! the library and the loader (with these locators) both ship in that APK, so
-//! every install locates again. Addresses are saved with the library's base and
-//! moved to the new one on load, since ASLR picks a fresh base each start.
-
 use std::{
    fs,
    path::PathBuf,
@@ -43,15 +33,11 @@ use serde_json::{
 };
 
 const FILE: &str = "locators.json";
-/// The startup locator that frees the shared index once it has run is the
-/// emoji one. The viewer star is located later, on demand.
 const STARTUP: usize = 1;
 
-/// The saved results, as `locators.json` holds them.
 #[derive(Serialize, Deserialize)]
 struct Saved {
    key:     String,
-   /// The library's address range the addresses were found in.
    base:    u64,
    end:     u64,
    results: Map<String, Value>,
@@ -66,14 +52,10 @@ struct Cache {
 enum Disk {
    Unread,
    Loaded(Cache),
-   /// Never cached: the library has no build ID or file to key on, or
-   /// phoenix has not started.
    Off,
 }
 
 struct Shared {
-   /// Built by the first locator the cache misses, and freed once the startup
-   /// locators have run.
    index:  Option<Arc<Index<'static>>>,
    done:   usize,
    reused: usize,
@@ -91,10 +73,6 @@ fn shared() -> MutexGuard<'static, Shared> {
    SHARED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// What `locate` finds in `image`, saved under `name`: the saved result for
-/// this library when there is one, else `locate`'s on the shared index (or a
-/// temporary one once startup has freed it), which is saved for the next
-/// start. A miss is saved too. `startup` marks the emoji locator.
 pub fn get<T: Serialize + DeserializeOwned>(
    name: &'static str,
    image: &'static Image<'static>,
@@ -162,12 +140,9 @@ pub fn get<T: Serialize + DeserializeOwned>(
    found
 }
 
-/// What was saved for `image`, moved to its base, or an empty cache when
-/// nothing usable was.
 fn load(image: &Image<'_>) -> Option<Cache> {
    let home = &raven_runtime::state()?.home;
    let (base, end) = span(image)?;
-   // An APK path ends `.apk!/lib/<abi>/<name>.so`.
    let key = stamp(
       image
          .path

@@ -1,6 +1,3 @@
-//! HTTP through Windows' native `WinHTTP` stack (`winhttp.dll`), using the
-//! system's TLS certificates, proxy, and VPN without bundling TLS libraries.
-
 use std::{ffi::c_void, io, ptr};
 
 use raven_runtime::fetch::{FetchError, LIMIT, Request, Response, TIMEOUT_MS};
@@ -128,7 +125,6 @@ struct Handle(*mut c_void);
 impl Drop for Handle {
     fn drop(&mut self) {
         if !self.0.is_null() {
-            // SAFETY: `self.0` is a valid WinHTTP handle owned by this guard.
             unsafe { WinHttpCloseHandle(self.0) };
         }
     }
@@ -145,8 +141,6 @@ fn os_err(url: &str, context: &str) -> FetchError {
     }
 }
 
-/// The thread's last error. `WinHTTP` words its codes (12000 to 12999) in the message table of
-/// `winhttp.dll`, which `io::Error` never reads.
 fn last_error() -> String {
     const FORMAT_MESSAGE_IGNORE_INSERTS: u32 = 0x0200;
     const FORMAT_MESSAGE_FROM_HMODULE: u32 = 0x0800;
@@ -160,8 +154,6 @@ fn last_error() -> String {
     };
     let module = wide("winhttp.dll");
     let mut text = [0u16; 512];
-    // SAFETY: winhttp.dll is linked so the module handle is live, and `text` holds the 512 units
-    // passed as its size.
     let len = unsafe {
         FormatMessageW(
             FORMAT_MESSAGE_FROM_HMODULE | FORMAT_MESSAGE_IGNORE_INSERTS,
@@ -215,7 +207,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
         extra_info_len: u32::try_from(extra_buf.len()).unwrap_or(0),
     };
 
-    // SAFETY: `wide_url` is NUL-terminated and all output buffers are valid.
     if unsafe { WinHttpCrackUrl(wide_url.as_ptr(), 0, 0, &raw mut parts) } == 0 {
         return Err(FetchError::NotHttp {
             url: url.to_owned(),
@@ -244,7 +235,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
     full_path.push(0);
 
     let agent = wide("Raven");
-    // SAFETY: WinHTTP session lifecycle managed by RAII `Handle`.
     let session = Handle(unsafe {
         WinHttpOpen(
             agent.as_ptr(),
@@ -257,13 +247,10 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
     if session.0.is_null() {
         return Err(os_err(url, "WinHttpOpen"));
     }
-    // SAFETY: `session.0` is a live session handle.
     unsafe {
         WinHttpSetTimeouts(session.0, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS, TIMEOUT_MS);
     }
     let fast_fallback = 1u32;
-    // Older Windows rejects the option, so the result is ignored.
-    // SAFETY: `session.0` is a live session handle and `fast_fallback` is a 4-byte BOOL.
     unsafe {
         WinHttpSetOption(
             session.0,
@@ -273,7 +260,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
         );
     }
 
-    // SAFETY: `host_buf` is NUL-terminated UTF-16.
     let conn = Handle(unsafe { WinHttpConnect(session.0, host_buf.as_ptr(), parts.port, 0) });
     if conn.0.is_null() {
         return Err(os_err(url, "WinHttpConnect"));
@@ -281,7 +267,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
 
     let verb = wide(&request.method);
     let flags = if secure { WINHTTP_FLAG_SECURE } else { 0 };
-    // SAFETY: `verb` and `full_path` are NUL-terminated UTF-16.
     let req = Handle(unsafe {
         WinHttpOpenRequest(
             conn.0,
@@ -298,7 +283,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
     }
     if !request.follow_redirects {
         let policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-        // SAFETY: `req.0` is a live request handle and `policy` is a DWORD.
         let set = unsafe {
             WinHttpSetOption(
                 req.0,
@@ -315,7 +299,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
     for (name, value) in &request.headers {
         let line = wide(&format!("{name}: {value}\r\n"));
         let len = u32::try_from(line.len().saturating_sub(1)).unwrap_or(0);
-        // SAFETY: `req.0` is valid and `line` has `len` UTF-16 code units.
         if unsafe {
             WinHttpAddRequestHeaders(
                 req.0,
@@ -338,18 +321,15 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
         }
         None => (ptr::null(), 0),
     };
-    // SAFETY: `body_ptr` is valid for `body_len` bytes when non-null.
     if unsafe { WinHttpSendRequest(req.0, ptr::null(), 0, body_ptr, body_len, body_len, 0) } == 0 {
         return Err(os_err(url, "WinHttpSendRequest"));
     }
-    // SAFETY: `req.0` has a sent request.
     if unsafe { WinHttpReceiveResponse(req.0, ptr::null_mut()) } == 0 {
         return Err(os_err(url, "WinHttpReceiveResponse"));
     }
 
     let mut status = 0u32;
     let mut status_size = u32::try_from(size_of::<u32>()).unwrap_or(4);
-    // SAFETY: `status` is 4 bytes matching `status_size`.
     if unsafe {
         WinHttpQueryHeaders(
             req.0,
@@ -365,8 +345,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
     }
 
     let mut raw_size = 0u32;
-    // SAFETY: a null buffer asks only for the size in bytes, and fails with
-    // `ERROR_INSUFFICIENT_BUFFER`.
     unsafe {
         WinHttpQueryHeaders(
             req.0,
@@ -378,7 +356,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
         );
     }
     let mut raw = vec![0u16; (raw_size as usize).div_ceil(2)];
-    // SAFETY: `raw` holds `raw_size` writable bytes.
     if raw_size > 0
         && unsafe {
             WinHttpQueryHeaders(
@@ -404,7 +381,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
     let mut body = Vec::new();
     loop {
         let mut available = 0u32;
-        // SAFETY: `req.0` has a received response.
         if unsafe { WinHttpQueryDataAvailable(req.0, &raw mut available) } == 0 {
             return Err(os_err(url, "WinHttpQueryDataAvailable"));
         }
@@ -420,7 +396,6 @@ pub fn send(request: &Request) -> Result<Response, FetchError> {
         }
         body.resize(start + chunk_len, 0);
         let mut read = 0u32;
-        // SAFETY: `body[start..]` has `chunk_len` writable bytes.
         if unsafe {
             WinHttpReadData(
                 req.0,

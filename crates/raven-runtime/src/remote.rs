@@ -1,10 +1,3 @@
-//! Localhost-only HTTP debug shell on `127.0.0.1:4242`, for `adb forward
-//! tcp:4242 tcp:4242` on a phone. The platform adds its own endpoints through
-//! [`crate::Platform::route`].
-//!
-//! Only requests from its own origin, or from outside a browser, get through,
-//! since `/eval` runs with the Discord session.
-
 use std::{
     collections::{HashMap, VecDeque},
     io::{BufRead, BufReader, Read, Write},
@@ -31,25 +24,18 @@ const MAX_BODY: usize = 4 << 20;
 const MAX_EVENTS_LOG: usize = 256;
 
 static SHELL: Mutex<Shell> = Mutex::new(Shell::Off);
-/// [`Shell::bits`] of `SHELL`, which only [`enter`] stores. Trace producers
-/// read it on every event, so the path that records nothing takes no lock.
 static BITS: AtomicU8 = AtomicU8::new(0);
-/// The user's switch is on.
 const ON: u8 = 1;
-/// The listener thread is up.
 const BOUND: u8 = 2;
 
 static EVENTS: Ring = Ring::new(MAX_EVENTS_LOG);
 
-/// The last entries of a debug log, as JSON.
 pub struct Ring {
     entries: LazyLock<Mutex<VecDeque<Box<RawValue>>>>,
     max: usize,
     next: AtomicU64,
 }
 
-/// A [`Ring`] entry with what tells it apart from an identical one: its
-/// place in the ring's order and the Unix time in milliseconds it came in.
 #[derive(Serialize)]
 struct Stamped<'a, T> {
     id: u64,
@@ -68,8 +54,6 @@ impl Ring {
         }
     }
 
-    /// Keeps `entry` while the debug shell listens, dropping the oldest past
-    /// the capacity.
     pub fn push(&self, entry: &impl Serialize) {
         if !listening() {
             return;
@@ -104,8 +88,6 @@ impl Ring {
             .clear();
     }
 
-    /// The newest entries, filtered by the `match` and `limit` query
-    /// parameters.
     #[must_use]
     pub fn recent(&self, query: &str, default_limit: usize) -> Reply {
         let filter = query_param(query, "match");
@@ -130,22 +112,17 @@ impl Ring {
     }
 }
 
-/// A status line, a content type and a body.
 pub type Reply = (&'static str, &'static str, Vec<u8>);
 
-/// An event for the debug ring buffer. Never put HTTP headers, bodies,
-/// message content or credentials in one.
 #[derive(Serialize)]
 #[serde(tag = "source", rename_all = "camelCase")]
 pub enum Trace<'a> {
-    /// A gateway event, by name, payload size and what it is about.
     Gateway {
         event: &'a str,
         bytes: usize,
         #[serde(flatten)]
         about: About,
     },
-    /// One of Discord's own API requests.
     Http {
         method: &'a str,
         path: &'a str,
@@ -153,9 +130,6 @@ pub enum Trace<'a> {
     },
 }
 
-/// What a gateway event is about: the ids at the top of its payload, and of
-/// the user or author it carries, and a presence's status. Never text a
-/// person wrote or a name, so it fits a [`Trace`].
 #[derive(Default, PartialEq, Eq, Debug, Serialize)]
 pub struct About {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -166,8 +140,6 @@ pub struct About {
     user: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     message: Option<String>,
-    /// The payload's own `id`, which names the message, role, channel or
-    /// whatever else the event is about. Not `id`, which is the entry's.
     #[serde(skip_serializing_if = "Option::is_none")]
     object: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -175,7 +147,6 @@ pub struct About {
 }
 
 impl About {
-    /// Reads `payload`'s top level, leaving out what does not parse.
     #[must_use]
     pub fn of(payload: &str) -> Self {
         let Ok(top) = serde_json::from_str::<HashMap<&str, &RawValue>>(payload) else {
@@ -203,20 +174,14 @@ impl About {
     }
 }
 
-/// Records `trace` into the debug event log while the debug shell listens.
 pub fn record(trace: &impl Serialize) {
     EVENTS.push(trace);
 }
 
-/// Empties the debug event log.
 pub fn clear_events() {
     EVENTS.clear();
 }
 
-/// The user's switch and the listener thread together. `Armed` is on without a
-/// listener, `Stopping` is off with the listener thread still running. Only
-/// that thread leaves `Stopping`, so turning the shell back on before it
-/// notices keeps the same listener.
 enum Shell {
     Off,
     Armed,
@@ -239,25 +204,16 @@ fn shell() -> MutexGuard<'static, Shell> {
     SHELL.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Moves the shell to `next`. Every change of state goes through here, so
-/// [`enabled`] and [`listening`] never disagree with it.
 fn enter(state: &mut Shell, next: Shell) {
     BITS.store(next.bits(), Ordering::Relaxed);
     *state = next;
 }
 
-/// Whether the user's switch is on, with or without a listener.
 #[must_use]
 pub fn enabled() -> bool {
     BITS.load(Ordering::Relaxed) & ON != 0
 }
 
-/// Whether the switch is on and a listener is up to read what is recorded.
-///
-/// Producers record on this and not on [`enabled`]: desktop restores the
-/// saved switch at every start and listens only once `DevTools` opens. A
-/// phone binds at launch whenever the switch is on, so there the switch
-/// alone counts and what plugins do while starting is still recorded.
 #[must_use]
 pub fn listening() -> bool {
     let bits = BITS.load(Ordering::Relaxed);
@@ -268,7 +224,6 @@ pub fn listening() -> bool {
     }
 }
 
-/// Flips the switch without starting a listener.
 pub fn set_flag(on: bool) {
     let mut state = shell();
     let next = match (on, &*state) {
@@ -296,31 +251,17 @@ fn bound() -> Option<SocketAddr> {
     }
 }
 
-/// A random token every request must carry, once a platform asks for one.
 static TOKEN: OnceLock<String> = OnceLock::new();
 static TOKEN_FILE: OnceLock<std::path::PathBuf> = OnceLock::new();
-/// The port `dev.ps1` and the token file are for. Another instance that starts
-/// while this one runs binds the next port and hands off to this one.
 const SHELL_PORT: u16 = 4242;
 const TOKEN_COOKIE: &str = "raven_token";
 
-/// Makes every request carry a random per-start token, and writes it to
-/// `token_file` for local tools like `scripts/dev.ps1`.
-///
-/// The token comes as `?token=`, an `X-Raven-Token` header or the cookie
-/// `/ui?token=` sets. Platforms whose shell is always on call this: any local
-/// process or app could otherwise reach `/eval` and run JS with the session.
 pub fn require_token(token_file: &Path) {
     TOKEN.get_or_init(random_token);
     let _ = TOKEN_FILE.set(token_file.to_owned());
-    // The runtime may have started the shell before the platform asked for a
-    // token.
     write_token_file();
 }
 
-/// Writes the token where `dev.ps1` reads it, once this process owns the
-/// shell's port: a second launch that only hands off to the running client
-/// would otherwise replace the token the running shell checks.
 fn write_token_file() {
     use std::io::Write as _;
     let (Some(token), Some(token_file)) = (TOKEN.get(), TOKEN_FILE.get()) else {
@@ -332,8 +273,6 @@ fn write_token_file() {
     }
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
-    // Other users on the machine must not read it out of a shared home; the
-    // mode only applies to a new file.
     #[cfg(unix)]
     {
         let _ = std::fs::remove_file(token_file);
@@ -347,7 +286,6 @@ fn write_token_file() {
     }
 }
 
-/// The dashboard's URL, with the token when one is required.
 #[must_use]
 pub fn dashboard_url() -> String {
     let url = bound().map_or_else(
@@ -360,7 +298,6 @@ pub fn dashboard_url() -> String {
     }
 }
 
-/// 128 bits from std's OS-seeded `SipHash` keys, so no RNG crate is needed.
 #[must_use]
 pub fn random_token() -> String {
     use std::{
@@ -376,7 +313,6 @@ pub fn random_token() -> String {
     })
 }
 
-/// Compares in time independent of where the first difference is.
 fn same_token(given: &str, token: &str) -> bool {
     given.len() == token.len()
         && given
@@ -386,7 +322,6 @@ fn same_token(given: &str, token: &str) -> bool {
             == 0
 }
 
-/// Whether `req` carries `token`, and whether it came in the query.
 fn token_given(req: &Request, token: &str) -> (bool, bool) {
     let in_query = req
         .query
@@ -462,7 +397,6 @@ pub fn ensure_started() {
     });
 }
 
-/// A debug shell request.
 pub struct Request {
     pub method: String,
     pub path: String,
@@ -481,8 +415,6 @@ fn is_loopback_host(host: &str) -> bool {
     name.eq_ignore_ascii_case("127.0.0.1") || name.eq_ignore_ascii_case("localhost")
 }
 
-/// Whether `origin` is this server's own, so another local web server's page
-/// cannot drive it.
 fn is_allowed_origin(origin: &str, port: u16) -> bool {
     origin
         .strip_prefix("http://")
@@ -532,8 +464,6 @@ fn handle(mut stream: TcpStream) {
             write_response(&mut stream, status, content_type, &response, None);
             return;
         }
-        // The dashboard's own requests then carry the token without it in
-        // every URL.
         if in_query {
             cookie = Some(format!(
                 "{TOKEN_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/"
@@ -638,8 +568,6 @@ fn read_request(stream: &TcpStream) -> std::io::Result<Request> {
     })
 }
 
-/// Percent-decodes a URI component. A `%` not followed by two hex digits stays
-/// as it is.
 pub(crate) fn percent_decode(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -667,8 +595,6 @@ pub(crate) fn percent_decode(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The percent-decoded value of `key`, as `encodeURIComponent` or a form wrote
-/// it.
 #[must_use]
 pub fn query_param(query: &str, key: &str) -> Option<String> {
     let (_, raw) = query
@@ -768,10 +694,6 @@ fn dispatch(req: &Request) -> Reply {
     }
 }
 
-/// The property names of `body`, a dotted path like `raven.discord` (the
-/// globals when empty), as a JSON array for the console's completions. It
-/// runs on every keystroke, so it stays out of the log and takes nothing but
-/// a plain path.
 fn complete(body: &[u8]) -> Reply {
     let path = std::str::from_utf8(body).unwrap_or_default().trim();
     let name = |part: &str| {
@@ -800,7 +722,6 @@ struct Status<'a> {
     plugins: Vec<PluginJson<'a>>,
 }
 
-/// A plugin and its state, for `/status` and `/plugins`.
 #[derive(Serialize)]
 struct PluginJson<'a> {
     name: &'a str,
@@ -939,7 +860,6 @@ impl<'a> From<&'a PluginInfo> for PluginJson<'a> {
     }
 }
 
-/// What a mutating endpoint did.
 #[derive(Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Done<'a> {
@@ -982,7 +902,6 @@ fn update_state() -> Reply {
     })
 }
 
-/// Installs a JS bundle, or a wasm component by its magic bytes.
 fn install(name: &str, body: &[u8]) -> Reply {
     let saved = if body.starts_with(crate::WASM_MAGIC) {
         crate::save_wasm(name, body)
@@ -1172,26 +1091,20 @@ pub fn err(status: &'static str, message: &str) -> Reply {
     )
 }
 
-/// The shell for tests, whose state is one per process while tests run in
-/// parallel.
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;
 
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
-    /// Keeps other tests off the shell until dropped.
     pub struct Held(#[expect(dead_code, reason = "held for its drop")] MutexGuard<'static, ()>);
 
-    /// Takes the shell switched off with nothing recorded, and leaves it so.
     pub fn hold() -> Held {
         let held = Held(ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner));
         reset();
         held
     }
 
-    /// What [`ensure_started`] does once it has bound, with no socket behind
-    /// it: a test must not take the port of a client running on this machine.
     pub fn listen() {
         let mut state = shell();
         if matches!(*state, Shell::Armed) {
@@ -1202,8 +1115,6 @@ pub(crate) mod testing {
         }
     }
 
-    // No listener thread runs here to leave `Stopping`, so switching off is
-    // not enough.
     fn reset() {
         enter(&mut shell(), Shell::Off);
         clear_events();
@@ -1288,7 +1199,6 @@ mod tests {
                 ..About::default()
             }
         );
-        // A status that is not text, and a payload that is not an object.
         assert_eq!(
             About::of(r#"{"status":{"x":1},"user_id":"40"}"#),
             About {

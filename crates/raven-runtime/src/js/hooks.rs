@@ -1,6 +1,3 @@
-//! Gateway hooks: `raven.on`, `hook`, `dispatch` and `enqueue`, and the
-//! `before` and `after` phases that run them.
-
 use std::sync::Arc;
 
 use raven_sigs::registry::EventId;
@@ -20,8 +17,6 @@ pub struct Hook<'js> {
 }
 
 impl Engine {
-    /// Runs the `before` hooks for `event`. Each sees the previous hook's
-    /// payload.
     pub fn before(&self, event: EventId, name: &str, json: &str) -> Result<Before, Error> {
         self.with(|ctx| {
             let hooks = registered(&ctx, event, |hook| hook.before.as_ref());
@@ -170,8 +165,6 @@ impl Engine {
     }
 }
 
-/// Snapshot of one phase's callbacks, so a callback that registers a hook does
-/// not run into the borrow held while iterating.
 fn registered<'js>(
     ctx: &Ctx<'js>,
     event: EventId,
@@ -309,8 +302,6 @@ pub fn add_gateway_api<'js>(
     Ok(())
 }
 
-/// Refuses a `dispatch` or `enqueue` payload pointing Discord at a host the
-/// plugin has no grant for and Discord never sent.
 fn refuse_foreign(ctx: &Ctx<'_>, plugin: &str, json: &str) -> rquickjs::Result<()> {
     foreign_host(ctx, plugin, json).map_or(Ok(()), |host| {
         Err(Exception::throw_type(
@@ -391,7 +382,6 @@ pub fn add_gateway_send_api<'js>(
             })
         },
     )?;
-    // keep onSend non-enumerable so Object.keys(raven.gateway) stays just event handles
     let desc = Object::new(ctx.clone())?;
     desc.set("value", on_send)?;
     desc.set("enumerable", false)?;
@@ -413,7 +403,6 @@ mod tests {
     use super::*;
     use crate::gateway::SendAction;
 
-    // SEND_HOOKS is process-global, so serialize these tests
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn run_plugin(engine: &Engine, plugin: &str, code: &str) -> Result<bool, String> {
@@ -443,13 +432,11 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let engine = Engine::new(&GatewayRegistry::default()).expect("engine initializes");
 
-        // blocked opcodes and bad args throw TypeError
         assert!(run_plugin(&engine, "t", "gateway.onSend(2, () => {});").is_err());
         assert!(run_plugin(&engine, "t", "gateway.onSend(6, () => {});").is_err());
         assert!(run_plugin(&engine, "t", "gateway.onSend(-1, () => {});").is_err());
         assert!(run_plugin(&engine, "t", "gateway.onSend(4.5, () => {});").is_err());
 
-        // onSend is non-enumerable and gateway stays frozen
         assert_eq!(
             run_plugin(&engine, "t", "return Object.isFrozen(gateway);"),
             Ok(true)
@@ -463,7 +450,6 @@ mod tests {
             Ok(false)
         );
 
-        // rewrite + chain + in-place mutation
         run_plugin(
             &engine,
             "a",
@@ -490,38 +476,32 @@ mod tests {
             other => panic!("expected Replace, got {other:?}"),
         }
 
-        // unmatched op never enters JS
         assert_eq!(
             dispatch_send(&engine, 3, r#"{"op":3,"d":{}}"#),
             SendAction::Pass
         );
 
-        // pure observer returns Pass
         run_plugin(&engine, "obs", "gateway.onSend(3, () => {});").unwrap();
         assert_eq!(
             dispatch_send(&engine, 3, r#"{"op":3,"d":{"status":"online"}}"#),
             SendAction::Pass
         );
 
-        // non-JSON return falls back to Pass instead of stripping d
         run_plugin(&engine, "bad", "gateway.onSend(3, () => () => {});").unwrap();
         assert_eq!(
             dispatch_send(&engine, 3, r#"{"op":3,"d":{"status":"online"}}"#),
             SendAction::Pass
         );
 
-        // returning false drops the frame
         run_plugin(&engine, "dropper", "gateway.onSend(4, () => false);").unwrap();
         assert_eq!(dispatch_send(&engine, 4, frame), SendAction::Drop);
 
-        // unload cleans up plugin hooks
         engine.unload("dropper");
         assert!(matches!(
             dispatch_send(&engine, 4, frame),
             SendAction::Replace(_)
         ));
 
-        // remover unregisters one hook
         run_plugin(
             &engine,
             "rem",

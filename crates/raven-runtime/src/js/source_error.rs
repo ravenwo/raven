@@ -1,35 +1,21 @@
-//! A plugin's error placed in the plugin's own source, for the code editor and
-//! the plugin page.
-
 use std::fmt;
 
 use rquickjs::CaughtError;
 
-/// Lines `Function` puts before the body [`super::compile`] hands it:
-/// `(function anonymous(phoenix` and `) {` (quickjs-ng's
-/// `js_function_constructor`), so the engine's line 3 is the source's line 1.
 const WRAPPER_LINES: usize = 2;
 
-/// The file name `QuickJS` gives code it compiles for `Function`.
 const INPUT: &str = "<input>:";
 
-/// A plugin's error, with where it is in the plugin's source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceError {
-    /// The error's name and message, like `SyntaxError: unexpected end of
-    /// string`.
     pub message: String,
     pub at: At,
 }
 
-/// Where a [`SourceError`] points in the source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum At {
-    /// A line and column, both counted from 1.
     Line { line: usize, column: usize },
-    /// After the last line, where a missing `}` or `)` shows.
     End,
-    /// Nowhere in the source, like a header asking for a newer Raven.
     Nowhere,
 }
 
@@ -42,8 +28,6 @@ impl SourceError {
         }
     }
 
-    /// What `err`, caught while compiling or starting `source`, says, placed
-    /// at the innermost frame of the plugin's code.
     #[must_use]
     pub fn caught(err: &CaughtError<'_>, source: &str) -> Self {
         let CaughtError::Exception(exception) = err else {
@@ -80,8 +64,6 @@ impl fmt::Display for SourceError {
     }
 }
 
-/// The engine's line and column in the first `<input>:line:column` of
-/// `stack`, the innermost frame of plugin code.
 fn first_input_frame(stack: &str) -> Option<(usize, usize)> {
     let rest = &stack[stack.find(INPUT)? + INPUT.len()..];
     let (line, rest) = rest.split_once(':')?;
@@ -91,8 +73,6 @@ fn first_input_frame(stack: &str) -> Option<(usize, usize)> {
     Some((line.parse().ok()?, rest[..digits].parse().ok()?))
 }
 
-/// The engine's `line` and byte `column` in the wrapped function, as a place
-/// in `source`.
 fn at(source: &str, line: usize, column: usize) -> At {
     let Some(line) = line.checked_sub(WRAPPER_LINES).filter(|&line| line > 0) else {
         return At::Nowhere;
@@ -106,7 +86,6 @@ fn at(source: &str, line: usize, column: usize) -> At {
         })
 }
 
-/// `QuickJS` counts columns in bytes, people count characters.
 fn char_column(text: &str, byte_column: usize) -> usize {
     let mut end = byte_column.saturating_sub(1).min(text.len());
     while !text.is_char_boundary(end) {
@@ -121,7 +100,6 @@ mod tests {
 
     use super::*;
 
-    /// What compiling `source` and calling it as a plugin throws.
     fn thrown(source: &str) -> Option<SourceError> {
         let runtime = Runtime::new().unwrap();
         let context = Context::full(&runtime).unwrap();

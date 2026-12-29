@@ -1,11 +1,3 @@
-//! Plugin decorations keyed by user id for Desktop Phoenix: the member list
-//! and DM list (`raven.ui.addMemberDecoration`) and message headers
-//! (`raven.ui.addMessageHeaderDecoration`, drawn by [`crate::headers`]).
-//!
-//! In the member list's row renderer, the function formatting `member-{}-{}`
-//! found by [`rows::member_row`], the calls adding the member's name to its
-//! row are pointed at a detour that adds plugin decorations right after it.
-
 use std::{
     ffi::c_void,
     sync::{
@@ -34,29 +26,22 @@ use raven_hook::arm64 as member_hook;
 #[cfg(x86_desktop)]
 use raven_hook::x86 as member_hook;
 
-/// `Div::child` by value, as the name row adds the name: `(sret, div, &name)`.
 type NameChildFn = unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void) -> *mut c_void;
 
 #[derive(PartialEq, Eq)]
 enum CacheEntry {
     Pending,
-    /// What JS plugins drew, shown while the worker asks wasm decorators.
     Partial(Vec<RenderedAccessory>),
     Ready(Vec<RenderedAccessory>),
 }
 
 const MAX_CACHE_ENTRIES: usize = 8192;
-/// Snowflakes from 2015 on are far above this, so anything below is not an id.
 pub const MIN_SNOWFLAKE: u64 = 1 << 40;
 
-/// Where decorations keyed by user id go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Place {
-    /// After names in the member list.
     Members,
-    /// After authors' names in message headers.
     Headers,
-    /// Before channel names in the channel list, keyed by channel id.
     Channels,
 }
 
@@ -79,7 +64,6 @@ impl Place {
         }
     }
 
-    /// The wasm decorations drawn here, and where in the row each goes.
     const fn wasm(self) -> &'static [(Decoration, Side)] {
         match self {
             Self::Members => &[(Decoration::MemberName, Side::Start)],
@@ -91,7 +75,6 @@ impl Place {
         }
     }
 
-    /// The place wasm decorations at `decoration` draw in.
     pub const fn of(decoration: Decoration) -> Option<Self> {
         match decoration {
             Decoration::MemberName => Some(Self::Members),
@@ -115,14 +98,11 @@ impl Place {
     }
 }
 
-/// What a [`Place`]'s decorations drew per user, filled on a worker thread so
-/// Discord's render never waits on plugins.
 pub struct Decorations {
     place: Place,
     active: AtomicUsize,
     cache: LazyLock<RwLock<BoundedCache<CacheEntry>>>,
     worker: OnceLock<mpsc::Sender<u64>>,
-    /// Whether renders took too long to run inline.
     slow: AtomicBool,
 }
 
@@ -152,8 +132,6 @@ impl Decorations {
             .any(|&(decoration, _)| raven_runtime::wasm_decorates(decoration))
     }
 
-    /// Forgets what was drawn for `id`, or for every item, so wasm decorators
-    /// are asked again.
     pub fn redecorate(&'static self, id: Option<u64>) {
         if self.active() {
             self.ensure_worker();
@@ -181,17 +159,12 @@ impl Decorations {
         }
     }
 
-    /// Stores what the decorations drew for `user_id` (a channel id for
-    /// [`Place::Channels`]) and repaints when it changed.
     pub fn set_rendered(&'static self, user_id: u64, items: Vec<RenderedAccessory>) {
         if self.store_js(user_id, items) {
             self.place.redraw();
         }
     }
 
-    /// Caches what JS plugins drew for `user_id`, as `Partial` for the worker
-    /// to add wasm decorations to while any are active. Tells whether the
-    /// entry changed.
     fn store_js(&'static self, user_id: u64, mut items: Vec<RenderedAccessory>) -> bool {
         items.sort_by_key(|a| a.priority);
         let wasm_after = self.wasm_active();
@@ -286,7 +259,6 @@ impl Decorations {
         })
     }
 
-    /// What the decorations drew for `user_id`, queueing them when unknown.
     pub fn lookup(&'static self, user_id: u64) -> Option<Vec<RenderedAccessory>> {
         if let Ok(map) = self.cache.read()
             && let Some(entry) = map.get(user_id)
@@ -358,17 +330,12 @@ impl Decorations {
 }
 
 static ORIG_NAME_CHILD: OnceLock<NameChildFn> = OnceLock::new();
-/// Where the name detour finds the closure's environment: `[frame+slot]`, or
-/// the frame itself with [`ENV_IS_FRAME`].
 static CLOSURE_SLOT: AtomicUsize = AtomicUsize::new(ENV_IS_FRAME);
 const ENV_IS_FRAME: usize = usize::MAX;
 static ENV_USER_ID: AtomicUsize = AtomicUsize::new(0);
 
-/// Locates the member row and hooks the calls adding its name, from
-/// `DllMain`.
 pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     let member = crate::located::get("rows::member_row", || rows::member_row(ix));
-    // Node rows draw through the header hooks' node primitives, not GPUI's.
     #[cfg(arm64_desktop)]
     if let Ok(MemberRow {
         func,
@@ -398,7 +365,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
         log::warn!("desktop members: GPUI text/push primitives unavailable, skipping");
         return;
     }
-    // Without it, decorations show their text instead of icons.
     gpui::locate_svg(ix);
     let dm = crate::located::DM_ROW.get(ix);
     #[cfg(any(x86_desktop, target_os = "macos"))]
@@ -469,8 +435,6 @@ pub fn install(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
 #[cfg(any(x86_desktop, target_os = "macos"))]
 fn install_member_capture(image: &Image<'static>, func: usize, window: usize) {
     static HOOK: OnceLock<raven_hook::Observed> = OnceLock::new();
-    // SAFETY: the locator identifies the outer member renderer's entry and the
-    // Window it uses. The observer stub preserves the whole native call.
     match unsafe { member_hook::observe(image, func, capture_member, window) } {
         Ok(hook) => {
             let _ = HOOK.set(hook);
@@ -495,8 +459,6 @@ extern "C" fn capture_member(slot: usize, regs: &member_hook::Regs) {
             let entry = std::ptr::from_ref(regs)
                 .cast::<u8>()
                 .wrapping_add(std::mem::offset_of!(member_hook::Regs, ret));
-            // SAFETY: the observer saves its registers immediately below the
-            // original stack. The locator verified this incoming argument slot.
             unsafe { entry.wrapping_add(offset).cast::<u64>().read_unaligned() }
         })
     };
@@ -507,8 +469,6 @@ extern "C" fn capture_member(slot: usize, regs: &member_hook::Regs) {
     let Ok(window) = usize::try_from(window) else {
         return;
     };
-    // SAFETY: the locator traced this incoming Window to current_view in the
-    // member render, whose live arguments the stub passes through.
     unsafe {
         redraw::capture(
             Target::Members,
@@ -517,8 +477,6 @@ extern "C" fn capture_member(slot: usize, regs: &member_hook::Regs) {
     }
 }
 
-/// The callee of the call at `site`, before it is hooked: `call rel32`, or
-/// through a pointer slot in ELF builds.
 fn callee_at(image: &Image<'_>, site: usize) -> Option<usize> {
     let code = image.read(site, 6).or_else(|| image.read(site, 5))?;
     raven_hook::x86::call_target(image, code, site).map(|(_, callee)| callee)
@@ -530,9 +488,6 @@ static DM_USER: AtomicUsize = AtomicUsize::new(0);
 #[cfg(x86_desktop)]
 static DM_WINDOW: OnceLock<usize> = OnceLock::new();
 
-/// Points the call adding the recipient's name to a DM row at
-/// [`dm_child_detour`], so member decorations follow the name there too, as
-/// Vencord's member list setting covers the DM list.
 fn install_dm(
     image: &Image<'static>,
     site: usize,
@@ -552,11 +507,8 @@ fn install_dm(
     }
     #[cfg(not(x86_desktop))]
     let _ = window;
-    // SAFETY: `target` is the call's own `Div::child`, stored before the call
-    // can reach the detour.
     let _ = ORIG_DM_CHILD.set(unsafe { std::mem::transmute::<usize, NameChildFn>(target) });
     let island = frame.island(raven_hook::x86::Abi::of(image).arg(3));
-    // SAFETY: as in `install_name`.
     match unsafe { image.hook_call(site, &island, dm_child_detour as *const () as usize) } {
         Ok(_) => log::info!("desktop members: hooked the DM name @ {site:#x}"),
         Err(err) => log::warn!("desktop members: DM name hook failed: {err}"),
@@ -572,14 +524,11 @@ unsafe extern "C" fn dm_child_detour(
     let Some(orig) = ORIG_DM_CHILD.get().copied() else {
         return out;
     };
-    // SAFETY: forwards `Div::child`'s own arguments.
     let row = unsafe { orig(out, div, child) };
     #[cfg(x86_desktop)]
     if let Some(&slot) = DM_WINDOW.get()
         && !frame.is_null()
     {
-        // SAFETY: the island supplies the live row frame, and the locator
-        // verifies the Window spill still holds the incoming argument here.
         unsafe {
             let window = frame.add(slot).cast::<*mut c_void>().read_unaligned();
             redraw::capture(Target::Dms, window);
@@ -588,8 +537,6 @@ unsafe extern "C" fn dm_child_detour(
     if !MEMBERS.active() || row.is_null() || frame.is_null() {
         return row;
     }
-    // SAFETY: `frame` is what the DM row's decoded slots are addressed from,
-    // and they hold the recipient's `Option<UserId>`, unset for group DMs.
     let user_id = unsafe {
         let slot = |at: &AtomicUsize| {
             frame
@@ -606,20 +553,10 @@ unsafe extern "C" fn dm_child_detour(
     row
 }
 
-/// The box member rows built from nodes give each icon, in px, as the DM row's
-/// GPUI pieces do. A 24 px box drew a full-height glyph 18 px tall
-/// next to a 12 px name on 100825; this one draws it level with the name and
-/// Discord's own badges.
 const ICON_SIZE: f32 = gpui::icon_px(gpui::NAME_PIECE_PX);
 
-/// The member row spaces its children 4 px apart and the DM row's name box
-/// does not, so DM decorations add that space themselves.
 const DM_LEAD: f32 = 4.0;
 
-/// Points the calls adding the member's name to its row at
-/// [`name_child_detour`], so decorations follow the name inside that row. The
-/// islands hand the detour the row function's frame or the closure's
-/// environment, which leads to the user id.
 fn install_name(
     image: &Image<'static>,
     sites: &[usize],
@@ -634,13 +571,7 @@ fn install_name(
         let Some(target) = callee_at(image, site) else {
             continue;
         };
-        // SAFETY: `target` is the call's own `Div::child`, stored before a call
-        // can reach the detour. ELF builds call identical copies of it, which
-        // `member_row` checks.
         let _ = ORIG_NAME_CHILD.set(unsafe { std::mem::transmute::<usize, NameChildFn>(target) });
-        // SAFETY: runs from `prepare` before Discord threads execute; the island
-        // only sets the fourth argument register, which the three-argument
-        // `Div::child` does not read.
         match unsafe { image.hook_call(site, &island, name_child_detour as *const () as usize) } {
             Ok(_) => log::info!("desktop members: hooked the member name @ {site:#x}"),
             Err(err) => log::warn!("desktop members: member name hook failed: {err}"),
@@ -648,18 +579,14 @@ fn install_name(
     }
 }
 
-/// The member name builder, `(user id, ..) -> node`, with as many stack
-/// arguments as both ABIs leave room for after their registers.
 #[cfg(x86_desktop)]
 type BuilderFn =
     unsafe extern "C" fn(u64, usize, usize, usize, usize, usize, usize, usize) -> *mut c_void;
 
 #[cfg(x86_desktop)]
 static ORIG_BUILDER: OnceLock<BuilderFn> = OnceLock::new();
-/// `(row, &parts) -> row`, adding the built name to the row.
 #[cfg(x86_desktop)]
 type AddNameFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
-/// One detour per call adding a built name, as each may call its own copy.
 #[cfg(x86_desktop)]
 const ADDS: usize = 4;
 #[cfg(x86_desktop)]
@@ -667,14 +594,9 @@ static ORIG_ADDS: [OnceLock<AddNameFn>; ADDS] = [const { OnceLock::new() }; ADDS
 
 #[cfg(x86_desktop)]
 std::thread_local! {
-   /// The user id the member name builder last took on this thread, until
-   /// the row adds that name.
    static BUILT_FOR: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
-/// Points every call to the member name builder at [`builder_detour`], which
-/// notes the user id, and the calls adding its node to the row at
-/// [`add_name_detour`], which appends decorations after it.
 #[cfg(x86_desktop)]
 fn install_builder(
     image: &Image<'static>,
@@ -694,12 +616,8 @@ fn install_builder(
         log::warn!("desktop members: {} member name adds, skipping", adds.len());
         return;
     }
-    // SAFETY: `builder` returns a node handle and reads at most the eight
-    // arguments `BuilderFn` forwards, checked above.
     let _ = ORIG_BUILDER.set(unsafe { std::mem::transmute::<usize, BuilderFn>(builder) });
     for &site in sites {
-        // SAFETY: runs from `prepare` before Discord threads execute, with no
-        // island code; the detour takes and forwards the builder's arguments.
         match unsafe { image.hook_call(site, &[], builder_detour as *const () as usize) } {
             Ok(target) if target == builder => {
                 log::info!("desktop members: hooked the member name builder @ {site:#x}");
@@ -718,11 +636,7 @@ fn install_builder(
         let Some(target) = callee_at(image, site) else {
             continue;
         };
-        // SAFETY: `target` is the call's own two-argument add, stored before
-        // the call can reach the detour.
         let _ = orig.set(unsafe { std::mem::transmute::<usize, AddNameFn>(target) });
-        // SAFETY: runs from `prepare` before Discord threads execute, with no
-        // island code; the detour forwards both arguments.
         match unsafe { image.hook_call(site, &[], detour) } {
             Ok(_) => log::info!("desktop members: hooked the member name add @ {site:#x}"),
             Err(err) => log::warn!("desktop members: member name add hook failed: {err}"),
@@ -730,26 +644,19 @@ fn install_builder(
     }
 }
 
-/// `(row, name) -> row`, adding a plain member row's name node.
 #[cfg(x86_desktop)]
 static ORIG_NODE_ADD: OnceLock<AddNameFn> = OnceLock::new();
-/// Where [`node_add_detour`] reads the user id, `[frame+id]`.
 #[cfg(x86_desktop)]
 static NODE_USER_ID: AtomicUsize = AtomicUsize::new(0);
 
-/// Points the call adding a plain member row's name at [`node_add_detour`].
 #[cfg(x86_desktop)]
 fn install_node_row(image: &Image<'static>, row: rows::NodeRow) {
     let Some(target) = callee_at(image, row.add) else {
         return;
     };
     NODE_USER_ID.store(row.id, Ordering::Release);
-    // SAFETY: `target` is the call's own two-argument add, stored before the
-    // call can reach the detour.
     let _ = ORIG_NODE_ADD.set(unsafe { std::mem::transmute::<usize, AddNameFn>(target) });
     let island = row.frame.island(raven_hook::x86::Abi::of(image).arg(2));
-    // SAFETY: runs from `prepare` before Discord threads execute; the island
-    // only sets the third argument register, which the add does not read.
     match unsafe { image.hook_call(row.add, &island, node_add_detour as *const () as usize) } {
         Ok(_) => log::info!(
             "desktop members: hooked the plain member name add @ {:#x}",
@@ -759,8 +666,6 @@ fn install_node_row(image: &Image<'static>, row: rows::NodeRow) {
     }
 }
 
-/// Adds a plain row's name, then the decorations for the user id at
-/// `[frame+id]`.
 #[cfg(x86_desktop)]
 unsafe extern "C" fn node_add_detour(
     row: *mut c_void,
@@ -770,13 +675,10 @@ unsafe extern "C" fn node_add_detour(
     let Some(orig) = ORIG_NODE_ADD.get() else {
         return row;
     };
-    // SAFETY: forwards the add's own arguments.
     let row = unsafe { orig(row, name) };
     if row.is_null() || frame.is_null() || !MEMBERS.active() {
         return row;
     }
-    // SAFETY: the locator found the row keeping the member's user id in this
-    // frame slot at the call.
     let user_id = unsafe {
         frame
             .add(NODE_USER_ID.load(Ordering::Relaxed))
@@ -792,8 +694,6 @@ unsafe extern "C" fn node_add_detour(
     }
 }
 
-/// Adds the built name to the row, then the decorations for the user id the
-/// builder took.
 #[cfg(x86_desktop)]
 unsafe extern "C" fn add_name_detour<const SITE: usize>(
     row: *mut c_void,
@@ -802,7 +702,6 @@ unsafe extern "C" fn add_name_detour<const SITE: usize>(
     let Some(orig) = ORIG_ADDS[SITE].get() else {
         return row;
     };
-    // SAFETY: forwards the add's own arguments.
     let row = unsafe { orig(row, parts) };
     let user_id = BUILT_FOR.replace(0);
     if user_id < MIN_SNOWFLAKE || row.is_null() || !MEMBERS.active() {
@@ -814,9 +713,6 @@ unsafe extern "C" fn add_name_detour<const SITE: usize>(
     }
 }
 
-/// Notes the user id the member name builder takes for [`add_name_detour`].
-/// Arguments past the builder's own are the caller's stack, read and passed
-/// back untouched.
 #[cfg(x86_desktop)]
 unsafe extern "C" fn builder_detour(
     user_id: u64,
@@ -832,7 +728,6 @@ unsafe extern "C" fn builder_detour(
         return std::ptr::null_mut();
     };
     BUILT_FOR.set(user_id);
-    // SAFETY: forwards the builder's own arguments.
     unsafe { orig(user_id, a1, a2, a3, a4, a5, a6, a7) }
 }
 
@@ -845,14 +740,10 @@ unsafe extern "C" fn name_child_detour(
     let Some(orig) = ORIG_NAME_CHILD.get().copied() else {
         return out;
     };
-    // SAFETY: forwards `Div::child`'s own arguments.
     let row = unsafe { orig(out, div, child) };
     if !MEMBERS.active() || row.is_null() || frame.is_null() {
         return row;
     }
-    // SAFETY: `frame` is the closure's environment, or what its decoded slot
-    // holding the environment is addressed from; the environment holds a
-    // pointer to the member's user id.
     let user_id = unsafe {
         let env = match CLOSURE_SLOT.load(Ordering::Relaxed) {
             ENV_IS_FRAME => frame,
@@ -874,8 +765,6 @@ unsafe extern "C" fn name_child_detour(
     row
 }
 
-/// Appends what the member decorations drew for `user_id` to `row`, `lead`
-/// pixels after the name.
 fn decorate(row: *mut c_void, user_id: u64, lead: f32) {
     if user_id < MIN_SNOWFLAKE {
         return;
@@ -885,7 +774,6 @@ fn decorate(row: *mut c_void, user_id: u64, lead: f32) {
     }
 }
 
-/// The text decorations drew for `user_id`, queueing them when unknown.
 fn lines_for(user_id: u64) -> Option<Vec<gpui::Piece>> {
     let lines = MEMBERS
         .lookup(user_id)?
@@ -924,13 +812,9 @@ mod arm64 {
 
     thread_local! {
        static ACTIVE_DM_USER: Cell<u64> = const { Cell::new(0) };
-       /// The user id the member name builder last took on this thread, until
-       /// the row adds that name.
        static BUILT_FOR: Cell<u64> = const { Cell::new(0) };
     }
 
-    /// The member name builder, `(user id, ..) -> node`, with every argument
-    /// register forwarded.
     type BuilderFn = unsafe extern "C" fn(
         u64,
         usize,
@@ -949,18 +833,12 @@ mod arm64 {
         f64,
         f64,
     ) -> *mut c_void;
-    /// `(row, &parts) -> row`, adding the built name to the row.
     type AddNameFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
-    /// One detour per function adding a built name, as rows call their own
-    /// copies.
     const ADDS: usize = 4;
 
     static ORIG_BUILDER: OnceLock<BuilderFn> = OnceLock::new();
     static ORIG_ADDS: [OnceLock<AddNameFn>; ADDS] = [const { OnceLock::new() }; ADDS];
 
-    /// Hooks the member name builder's entry, noting the user id, and the
-    /// entries of the functions its rows add the name with, which append the
-    /// decorations' icons after it.
     pub fn install_builder(
         image: &Image<'static>,
         builder: usize,
@@ -992,8 +870,6 @@ mod arm64 {
             );
             return;
         }
-        // SAFETY: called from `prepare` before Discord threads run; the builder
-        // returns its node in x0 and reads no stack argument, checked above.
         let Some(orig) = (unsafe {
             crate::hook::<BuilderFn>(
                 image,
@@ -1013,8 +889,6 @@ mod arm64 {
             add_name_detour::<3> as *const () as usize,
         ];
         for ((target, detour), slot) in targets.into_iter().zip(detours).zip(&ORIG_ADDS) {
-            // SAFETY: called from `prepare` before Discord threads run; each add
-            // takes the row and the parts' address and returns the row in x0.
             if let Some(orig) = unsafe {
                 crate::hook::<AddNameFn>(
                     image,
@@ -1052,7 +926,6 @@ mod arm64 {
             return std::ptr::null_mut();
         };
         BUILT_FOR.set(user_id);
-        // SAFETY: forwards the builder's own argument registers.
         unsafe {
             orig(
                 user_id, a1, a2, a3, a4, a5, a6, a7, f0, f1, f2, f3, f4, f5, f6, f7,
@@ -1067,7 +940,6 @@ mod arm64 {
         let Some(orig) = ORIG_ADDS[SITE].get() else {
             return row;
         };
-        // SAFETY: forwards the add's own arguments.
         let row = unsafe { orig(row, parts) };
         let user_id = BUILT_FOR.replace(0);
         if user_id < MIN_SNOWFLAKE || row.is_null() || !MEMBERS.active() {
@@ -1079,12 +951,8 @@ mod arm64 {
         }
     }
 
-    /// Hooks the member name closure, `(sret, row, env) -> Div`, reading the
-    /// user id behind `[env+env_user_id]`.
     pub fn install_member(image: &Image<'static>, closure: usize, env_user_id: usize) {
         MEMBER_ENV_USER_ID.store(env_user_id, Ordering::Release);
-        // SAFETY: called from `prepare` before Discord threads run;
-        // `member_name_detour` matches the closure's x86-style sret ABI.
         if let Some(orig) = unsafe {
             crate::hook_sret::<NameChildFn>(
                 image,
@@ -1100,15 +968,10 @@ mod arm64 {
         }
     }
 
-    /// Hooks the DM row and its `Div::child::<AnyElement>` (`child`), which
-    /// decorates only the call adding the name box.
     pub fn install_dm(image: &Image<'static>, row: &DmRow, child: usize) {
         DM_PROPS_SOME.store(row.some, Ordering::Release);
         DM_PROPS_USER.store(row.user, Ordering::Release);
         DM_NAME_RETURN.store(row.site + 4, Ordering::Release);
-        // SAFETY: called from `prepare` before Discord threads run; each detour
-        // matches its target's x86-style sret ABI, `div_child_any_detour` with
-        // the return address after `Div::child`'s two arguments.
         let hooked = unsafe {
             let Some(orig_row) = crate::hook_sret::<DmRowFn>(
                 image,
@@ -1148,13 +1011,10 @@ mod arm64 {
         let Some(orig) = ORIG_MEMBER_NAME.get().copied() else {
             return out;
         };
-        // SAFETY: forwards `member_name`'s own arguments.
         let result = unsafe { orig(out, row, env) };
         if !MEMBERS.active() || result.is_null() || env.is_null() {
             return result;
         }
-        // SAFETY: `env` holds a pointer to the member's `u64` user id at the
-        // decoded offset.
         let user_id = unsafe {
             let id_ptr = env
                 .cast::<u8>()
@@ -1182,8 +1042,6 @@ mod arm64 {
         };
         #[cfg(target_os = "macos")]
         if !a3.is_null() && crate::redraw::available() {
-            // SAFETY: this UI-thread DM render passes its live Window in x2
-            // and a Context in x3 that starts with the App pointer.
             unsafe {
                 let app = a3.cast::<*mut c_void>().read();
                 crate::redraw::observe_app(app);
@@ -1191,8 +1049,6 @@ mod arm64 {
             }
         }
         let user_id = if MEMBERS.active() && !props.is_null() {
-            // SAFETY: `props` holds the recipient's `Option<UserId>` at the
-            // decoded offsets; `some == 0` for group DMs.
             unsafe {
                 let some = props
                     .add(DM_PROPS_SOME.load(Ordering::Relaxed))
@@ -1211,7 +1067,6 @@ mod arm64 {
             0
         };
         let prev_user = ACTIVE_DM_USER.replace(user_id);
-        // SAFETY: forwards `dm_row`'s own arguments.
         let res = unsafe { orig(out, a0, props, a2, a3) };
         ACTIVE_DM_USER.set(prev_user);
         res
@@ -1226,7 +1081,6 @@ mod arm64 {
         let Some(orig) = ORIG_DIV_CHILD_ANY.get().copied() else {
             return out;
         };
-        // SAFETY: forwards `Div::child`'s own arguments.
         let row = unsafe { orig(out, div, child) };
         let user_id = ACTIVE_DM_USER.get();
         if ret == DM_NAME_RETURN.load(Ordering::Relaxed) && user_id != 0 && !row.is_null() {

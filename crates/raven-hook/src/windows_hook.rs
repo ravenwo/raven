@@ -12,19 +12,13 @@ use retour::RawDetour;
 
 use crate::{Error, Hook};
 
-/// Raven's Windows x64 detour backend. `retour` handles instruction
-/// relocation and trampoline allocation without a native build toolchain.
 pub struct WindowsHook {
     detour: Option<RawDetour>,
     target: usize,
     original: NonNull<c_void>,
 }
 
-// SAFETY: the trampoline and target are process-wide executable addresses;
-// `retour::RawDetour` itself is Send + Sync, and mutation is serialized by its
-// implementation.
 unsafe impl Send for WindowsHook {}
-// SAFETY: see the Send implementation; no thread-local state is held here.
 unsafe impl Sync for WindowsHook {}
 
 static TARGETS: OnceLock<Mutex<HashSet<usize>>> = OnceLock::new();
@@ -37,18 +31,11 @@ fn targets() -> std::sync::MutexGuard<'static, HashSet<usize>> {
 }
 
 impl WindowsHook {
-    /// Installs a hook and writes its trampoline to `slot` before enabling it.
-    ///
-    /// # Safety
-    ///
-    /// The pointers must identify a Windows x64 function and a detour with
-    /// the same ABI. `slot` must remain valid for the lifetime of the hook.
     pub unsafe fn attach_into(
         target: NonNull<c_void>,
         detour: NonNull<c_void>,
         slot: &'static AtomicPtr<c_void>,
     ) -> Result<Self, Error> {
-        // SAFETY: forwarded from the caller.
         unsafe { Self::attach_inner(target, detour, Some(slot)) }
     }
 
@@ -66,8 +53,6 @@ impl WindowsHook {
             });
         }
 
-        // SAFETY: the caller guarantees matching function ABIs and a valid
-        // executable target address.
         let raw = match unsafe {
             RawDetour::new(target.as_ptr() as *const (), detour.as_ptr() as *const ())
         } {
@@ -92,8 +77,6 @@ impl WindowsHook {
         if let Some(slot) = slot {
             slot.store(original.as_ptr(), Ordering::Release);
         }
-        // SAFETY: `raw` contains the relocated target and the caller promises
-        // the hook ABI matches the function.
         if let Err(error) = unsafe { raw.enable() } {
             targets().remove(&address);
             return Err(Error::Attach {
@@ -112,7 +95,6 @@ impl WindowsHook {
 
 impl Hook for WindowsHook {
     unsafe fn attach(target: NonNull<c_void>, detour: NonNull<c_void>) -> Result<Self, Error> {
-        // SAFETY: forwarded from the caller.
         unsafe { Self::attach_inner(target, detour, None) }
     }
 
@@ -124,8 +106,6 @@ impl Hook for WindowsHook {
         let Some(detour) = self.detour.take() else {
             return Ok(());
         };
-        // SAFETY: the caller guarantees no thread remains in this detour or
-        // trampoline, as required by `Hook::detach`.
         if let Err(error) = unsafe { detour.disable() } {
             self.detour = Some(detour);
             return Err(Error::Detach {
@@ -141,9 +121,6 @@ impl Hook for WindowsHook {
 
 impl Drop for WindowsHook {
     fn drop(&mut self) {
-        // Image::hook_entry intentionally drops its handle after installation:
-        // hooks stay active for the process lifetime. Keep the trampoline alive
-        // with the code patch so the detour can safely call the original.
         if let Some(detour) = self.detour.take() {
             std::mem::forget(detour);
         }
@@ -174,8 +151,6 @@ mod tests {
         let address = ORIGINAL.load(Ordering::Acquire);
         let original: unsafe extern "system" fn() -> usize =
             unsafe { std::mem::transmute(address) };
-        // SAFETY: the hook installs the trampoline for `target` before it
-        // enables this same-ABI replacement.
         (unsafe { original() }) + 2
     }
 
@@ -186,15 +161,10 @@ mod tests {
             unsafe { std::mem::transmute(target_address) };
         let target = NonNull::new(target_address).unwrap();
         let replacement = NonNull::new(replacement as *const () as *mut c_void).unwrap();
-        // SAFETY: both functions use the same Windows x64 ABI and remain
-        // mapped for the duration of this test.
         let hook = unsafe { WindowsHook::attach_into(target, replacement, &ORIGINAL) }
             .expect("install local inline hook");
-        // SAFETY: `target` is now the installed detour.
         let observed = unsafe { call_target() };
-        // SAFETY: the test has no other thread executing this hook.
         unsafe { hook.detach() }.expect("restore original function");
-        // SAFETY: detach restored the original function.
         let restored = unsafe { call_target() };
         assert_eq!(observed, 7);
         assert_eq!(restored, 5);

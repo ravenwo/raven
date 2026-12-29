@@ -1,7 +1,5 @@
 package raven:plugin@0.1.0;
 
-/// Needs the `presence` grant. Shows an activity on the profile through
-/// Discord's own local rich presence endpoint. Desktop only.
 interface presence {
    use types.{snowflake};
 
@@ -33,10 +31,6 @@ interface presence {
       buttons: list<activity-button>,
    }
 
-   /// Shows `activity` under the Discord application `application`. An
-   /// application of 0 is refused; Discord names the activity after the
-   /// application.
    show-activity: async func(application: snowflake, activity: activity) -> result<_, presence-error>;
-   /// Clears the activity this plugin showed, if any.
    clear-activity: async func();
 }

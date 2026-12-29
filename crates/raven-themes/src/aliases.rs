@@ -1,6 +1,3 @@
-//! High-level `.theme.css` palette aliases expanded into Discord Mana semantic
-//! token families, aware of dark vs light lightness direction and WCAG contrast.
-
 use std::collections::BTreeMap;
 
 use crate::{
@@ -8,13 +5,10 @@ use crate::{
     css::ThemeMode,
 };
 
-/// Non-color control variables that must never be passed as Mana color tokens.
 pub(crate) fn is_control_var(name: &str) -> bool {
     name == "--radius-scale"
 }
 
-/// High-level shorthand aliases that expand to semantic families rather than
-/// naming a Mana token directly.
 fn is_alias_only(name: &str) -> bool {
     matches!(
         name,
@@ -216,7 +210,6 @@ fn expand_text_and_borders(
             tokens.insert(name.to_owned(), color);
         }
 
-        // Discord's dark table keeps these white over surfaces themes recolor.
         if mode == ThemeMode::Light || normal.to_hsla().l < 0.5 {
             for (name, color) in [
                 ("control-secondary-text-default", normal),
@@ -290,8 +283,6 @@ fn expand_text_and_borders(
     }
 }
 
-/// Expands high-level aliases first, then applies every explicit `--<token>`
-/// color override on top so direct Mana tokens always take precedence.
 #[must_use]
 pub fn build_token_map(
     resolved_vars: &BTreeMap<String, String>,

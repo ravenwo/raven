@@ -1,12 +1,3 @@
-//! Tells the user when the site ships a newer Phoenix Unlock: a newer loader,
-//! or plugin bundles that differ from the installed ones. The site publishes
-//! both in `version.json` (`web/tools/bundle-plugins.ts`).
-//!
-//! Plugin updates download each changed `plugins/<name>.js`, or
-//! `plugins/<name>.wasm` where `version.json` lists one in `wasm_plugins`,
-//! verify its CRC-32 against `version.json` and hot-reload it. A loader
-//! update is the platform's ([`crate::Platform::update_loader`]).
-
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -20,48 +11,29 @@ use crate::{
     ChoiceSpec, Notice, atomic_file,
     permissions::{Permission, Permissions},
 };
-/// This build's version, `<UTC commit date>-<short hash>` (`build.rs`).
 pub const VERSION: &str = env!("RAVEN_VERSION");
 pub const SITE: &str = "https://raw.githubusercontent.com/ravenwo/raven/main/";
-/// The stable channel's assets. Every channel's URL is built from this by
-/// [`Channel::assets`]; use [`assets`] for the running install's.
 pub const ASSETS: &str = "https://raw.githubusercontent.com/ravenwo/raven/main/";
-/// The released Windows launchers.
 pub const RELEASES: &str = "https://github.com/ravenwo/raven/releases/latest/download/";
-/// The worker serves `web/discord.json` from main between site releases.
-/// Stable reads it until its archive holds a `discord.json`
-/// ([`discord_builds`]), and stable phones always do
-/// ([`Channel::android_builds`]).
 pub const DISCORD_BUILDS: &str = "https://raw.githubusercontent.com/ravenwo/raven/main/web/discord.json";
-/// The public plugin index generated from `catalog/plugins` in Raven's plugins
-/// repository.
 pub const PUBLIC_PLUGIN_CATALOG: &str =
     "https://raw.githubusercontent.com/ravenwo/plugins/main/catalog/index.json";
-/// Only plugins served from Raven's official plugins repository are listed.
 const OFFICIAL_PLUGIN_SOURCE: &str = "https://raw.githubusercontent.com/ravenwo/plugins/";
 const BUNDLED_PLUGIN_CATALOG: &str = include_str!("../../../plugins/catalog.json");
 
-/// Where `bundle-plugins.ts` reads the version from the loader the site ships.
 #[used]
 static MARKER: &str = concat!("raven-version:", env!("RAVEN_VERSION"), ";");
 
-/// Where an install takes Raven from. The site serves each channel's
-/// `version.json`, loaders and plugins under its own path, and the launchers
-/// read the same `channel=` line of `launcher.conf` this does.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Channel {
-    /// Releases from `main`, at the site's root.
     #[default]
     Stable,
-    /// Builds of the `prerelease` branch, under `prerelease/`, with
-    /// changes before they reach a release.
     Prerelease,
 }
 
 impl Channel {
     pub const ALL: [Self; 2] = [Self::Stable, Self::Prerelease];
 
-    /// The name `launcher.conf` and `RAVEN_CHANNEL` use.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -85,7 +57,6 @@ impl Channel {
             .find(|channel| channel.name() == name.trim())
     }
 
-    /// The channel's base URL, ending in `/`.
     #[must_use]
     pub fn assets(self) -> String {
         match self {
@@ -94,17 +65,11 @@ impl Channel {
         }
     }
 
-    /// The channel's `web/discord.json`, from the build its `version.json`
-    /// came from.
     #[must_use]
     pub fn discord_builds(self) -> String {
         format!("{}discord.json", self.assets())
     }
 
-    /// Where the channel's phones find the Android build to update Discord
-    /// to. `discord.yml` adds each one it checks against stable's release to
-    /// main's copy between releases, so stable phones read that instead of
-    /// waiting for the next release's.
     #[must_use]
     pub fn android_builds(self) -> String {
         match self {
@@ -113,14 +78,11 @@ impl Channel {
         }
     }
 
-    /// The channel this build was published on. Prerelease builds carry
-    /// `-pre.<run>` in their version (`build.rs`).
     #[must_use]
     pub fn of_build() -> Self {
         Self::of_version(VERSION)
     }
 
-    /// The channel loader `version` was published on.
     #[must_use]
     pub fn of_version(version: &str) -> Self {
         if version.contains("-pre.") {
@@ -130,8 +92,6 @@ impl Channel {
         }
     }
 
-    /// The last `channel=` line of `launcher.conf`'s `text`. A missing or
-    /// unknown one is stable, so a typo never strands an install.
     #[must_use]
     pub fn from_conf(text: &str) -> Self {
         text.lines()
@@ -145,24 +105,16 @@ impl Channel {
     }
 }
 
-/// The channel this run takes updates from: what `launcher.conf` said when
-/// first asked, or what [`select_channel`] set since.
 static CHANNEL: Mutex<Option<Channel>> = Mutex::new(None);
 
-/// Where every platform keeps the channel, beside the desktop launchers'
-/// other settings.
 const CONF: &str = "launcher.conf";
 
-/// The channel this run's update checks, plugin downloads and catalog use.
-/// Desktop keeps the one it started with until Discord restarts, since the
-/// launcher fetched the running loader from it.
 #[must_use]
 pub fn channel() -> Channel {
     let mut current = CHANNEL.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(channel) = *current {
         return channel;
     }
-    // Before the runtime starts there is no home to read, and nothing fetches.
     let Some(state) = crate::state() else {
         return Channel::default();
     };
@@ -179,29 +131,19 @@ pub fn channel() -> Channel {
     channel
 }
 
-/// The running install's base URL, ending in `/`.
 #[must_use]
 pub fn assets() -> String {
     channel().assets()
 }
 
-/// The running channel's `discord.json`, the Discord builds its release is
-/// tested with. Blocks on the network.
 pub fn discord_builds() -> Result<Vec<u8>, crate::fetch::FetchError> {
     discord_builds_of(channel())
 }
 
-/// `channel`'s `discord.json`, which may not be the running one: switching
-/// channels checks the Discord build the target is tested with first.
-/// Blocks on the network.
 pub fn discord_builds_of(channel: Channel) -> Result<Vec<u8>, crate::fetch::FetchError> {
     discord_builds_with(channel, crate::fetch::get)
 }
 
-/// [`discord_builds`] over `get`. Archives built before the channels had
-/// their own (v0.7.1) have none, so stable then takes main's from
-/// [`DISCORD_BUILDS`]. Prerelease never does: main's pins are what it is
-/// meant to move past.
 fn discord_builds_with(
     channel: Channel,
     get: impl Fn(&str) -> Result<Vec<u8>, crate::fetch::FetchError>,
@@ -214,11 +156,6 @@ fn discord_builds_with(
     }
 }
 
-/// Switches this run to `channel` and saves it in `launcher.conf`.
-///
-/// The file's other lines stay. This is for mobile, where the in-app updater
-/// moves the loader over; desktop saves through its launcher config and
-/// switches on the next start.
 pub fn select_channel(channel: Channel) -> Result<(), String> {
     let state = crate::state().ok_or("the runtime has not started")?;
     let path = state.home.join(CONF);
@@ -230,7 +167,6 @@ pub fn select_channel(channel: Channel) -> Result<(), String> {
     atomic_file::replace(&path, with_channel(&text, channel).as_bytes())
         .map_err(|err| format!("{}: {err}", path.display()))?;
     *CHANNEL.lock().unwrap_or_else(PoisonError::into_inner) = Some(channel);
-    // What the last check found and the catalog came from the other channel.
     *FOUND.lock().unwrap_or_else(PoisonError::into_inner) = None;
     *CATALOG.lock().unwrap_or_else(PoisonError::into_inner) = Catalog::Unfetched;
     log::info!("update channel: {}", channel.name());
@@ -238,7 +174,6 @@ pub fn select_channel(channel: Channel) -> Result<(), String> {
     Ok(())
 }
 
-/// `conf` with its `channel=` lines replaced by one for `channel`.
 fn with_channel(conf: &str, channel: Channel) -> String {
     let mut text = conf
         .lines()
@@ -257,20 +192,11 @@ fn with_channel(conf: &str, channel: Channel) -> String {
     text
 }
 
-/// What replaces the running loader with the site's newer one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum LoaderUpdates {
-    /// [`crate::Platform::update_loader`] does in-app, bringing the site's
-    /// plugins along.
     InApp,
-    /// The user does, as [`crate::Platform::loader_update_hint`] says, and the
-    /// site's plugins wait for it.
     #[default]
     ByHand,
-    /// Nothing: a development build, loaded from this path when the platform
-    /// can tell, which every restart loads again. Offering it the site's loader
-    /// would repeat after each restart, so it is never offered, and site
-    /// plugins update unless they declare a newer `min-raven`.
     Development(Option<PathBuf>),
 }
 
@@ -285,7 +211,6 @@ impl LoaderUpdates {
         matches!(self, Self::Development(_))
     }
 
-    /// The line the update page shows for a development build.
     #[must_use]
     pub fn development_note(&self) -> Option<String> {
         let Self::Development(path) = self else {
@@ -303,20 +228,14 @@ impl LoaderUpdates {
     }
 }
 
-/// How the running platform's loader is updated.
 fn loader_updates() -> LoaderUpdates {
     crate::platform().map_or_else(LoaderUpdates::default, crate::Platform::loader_updates)
 }
 
-/// Whether the site's `loader` is one to install over `running`: a newer
-/// build, or after a channel switch any build other than this one, which may
-/// be older.
 fn wanted(loader: &str, running: &str, channel: Channel) -> bool {
     loader > running || (Channel::of_version(running) != channel && loader != running)
 }
 
-/// Whether to offer the site's `loader` to an install whose `running` loader
-/// `updates` replaces.
 fn offered(loader: &str, running: &str, channel: Channel, updates: &LoaderUpdates) -> bool {
     !updates.development() && wanted(loader, running, channel)
 }
@@ -333,24 +252,16 @@ pub(crate) struct Site {
     plugins: BTreeMap<String, u32>,
     #[serde(default)]
     wasm_plugins: BTreeMap<String, u32>,
-    /// Each plugin's `version`, which decides whether it updates.
     #[serde(default)]
     plugin_versions: BTreeMap<String, String>,
-    /// Discord builds this loader no longer runs on, and the older release
-    /// the launchers install for each (`web/tools/bundle-plugins.ts`).
     #[serde(default)]
     discord_loaders: BTreeMap<String, DiscordLoader>,
 }
 
-/// The loader the site keeps for a Discord build the newest one dropped.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct DiscordLoader {
-    /// The release it shipped in, `v0.7.1`.
     pub release: String,
-    /// Its loader version, what [`VERSION`] reads in it.
     pub version: String,
-    /// Its loader's CRC-32 for each `distros` key it serves. A platform
-    /// missing here still pins the build, so its newest loader runs on it.
     pub crcs: BTreeMap<String, u32>,
 }
 
@@ -364,9 +275,6 @@ impl Site {
         Ok(site)
     }
 
-    /// The CRC-32 of the site's copy of plugin `name` when it should replace
-    /// the installed one, which declares `version` and whose code has CRC-32
-    /// `running`, and whether the site's copy is a component.
     fn update_for(
         &self,
         name: &str,
@@ -375,8 +283,6 @@ impl Site {
         wasm: bool,
     ) -> Option<(u32, bool)> {
         let component = self.wasm_plugins.get(name);
-        // A site that lists only the JS build predates the component, so a
-        // component never goes back to it.
         if component.is_none() && wasm {
             return None;
         }
@@ -417,27 +323,16 @@ impl Site {
     }
 }
 
-/// What the site has that this install lacks.
 #[derive(Clone)]
 pub struct Update {
-    /// The site's version, when it is newer than [`VERSION`].
     pub loader: Option<String>,
-    /// Expected CRC-32 for each loader binary listed in `version.json`.
     pub loader_crcs: BTreeMap<String, u32>,
-    /// Installed plugins the site has a newer version of, or other code for
-    /// when either side has no version [`newer_version`] reads.
     pub plugins: Vec<String>,
-    /// Expected CRC-32 for each plugin in [`Self::plugins`].
     pub plugin_crcs: BTreeMap<String, u32>,
-    /// The plugins in [`Self::plugins`] the site ships as components.
     pub wasm: BTreeSet<String>,
-    /// Where the plugins in [`Self::plugins`] installed from a repository
-    /// (`crate::repos`) come from instead of the site.
     pub origins: BTreeMap<String, crate::repos::Download>,
 }
 
-/// A plugin the site offers, as `plugins/index.json` lists it, or one a
-/// repository the user added lists.
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub struct Listed {
     pub name: String,
@@ -448,15 +343,12 @@ pub struct Listed {
     pub platform: crate::PluginPlatform,
     #[serde(default)]
     pub format: Format,
-    /// The index of the repository that lists it, `None` for the site's.
     #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
-    /// Where that repository serves it.
     #[serde(skip)]
     pub download: Option<crate::repos::Download>,
 }
 
-/// How the site ships a plugin.
 #[derive(Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Format {
@@ -475,7 +367,6 @@ impl Format {
     }
 }
 
-/// The site's plugin list, fetched when the install page first opens.
 #[derive(Clone)]
 pub enum Catalog {
     Unfetched,
@@ -486,24 +377,15 @@ pub enum Catalog {
 
 static CATALOG: Mutex<Catalog> = Mutex::new(Catalog::Unfetched);
 static FOUND: Mutex<Option<Update>> = Mutex::new(None);
-/// The launchers' CRC-32s from the last `version.json`, kept apart from
-/// [`FOUND`] since a launcher refresh alone is no update to tell anyone about.
 static LAUNCHERS: Mutex<BTreeMap<String, u32>> = Mutex::new(BTreeMap::new());
-/// What the last `version.json` keeps for the running Discord build, when
-/// the site's newest loader no longer runs on it.
 static KEPT: Mutex<Option<DiscordLoader>> = Mutex::new(None);
 static PROGRESS: Mutex<Progress> = Mutex::new(Progress::Idle);
 
-/// How far a plugin update got.
 enum Outcome {
     Installed,
-    /// The user kept the running copy over an update that adds these.
     Declined(Vec<Permission>),
 }
 
-/// Asks whether `plugin`'s update may also reach what it `adds`, in the
-/// platform's in-app dialog, which leaves Discord usable while it waits. No
-/// way to ask, or no answer, keeps the running copy.
 fn allowed(plugin: &str, adds: &[Permission]) -> bool {
     let Some(platform) = crate::platform() else {
         return false;
@@ -529,28 +411,23 @@ fn allowed(plugin: &str, adds: &[Permission]) -> bool {
     matches!(picked, Ok(Some(0)))
 }
 
-/// What the one update slot is doing. Only a [`Slot`] leaves `Idle`.
 enum Progress {
     Idle,
     Running(String),
     Finished(String),
 }
 
-/// The claim on the update slot. Dropping it releases the slot, with the line
-/// [`Slot::finish`] left or none.
 #[must_use]
 pub struct Slot {
     result: Option<String>,
 }
 
 impl Slot {
-    /// Shows `step` while the update runs.
     pub fn step(&self, step: impl Into<String>) {
         *progress() = Progress::Running(step.into());
         crate::refresh_settings();
     }
 
-    /// Releases the slot with `result` shown.
     pub fn finish(mut self, result: Option<String>) {
         self.result = result;
     }
@@ -570,7 +447,6 @@ fn progress() -> MutexGuard<'static, Progress> {
     PROGRESS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Claims the update slot showing `step`. `None` when an update already runs.
 pub fn begin(step: impl Into<String>) -> Option<Slot> {
     let mut progress = progress();
     if matches!(*progress, Progress::Running(_)) {
@@ -582,12 +458,10 @@ pub fn begin(step: impl Into<String>) -> Option<Slot> {
     Some(Slot { result: None })
 }
 
-/// The update the last check found, if any.
 pub fn found() -> Option<Update> {
     FOUND.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// The step the running update shows, or the line the last one left.
 #[must_use]
 pub fn status() -> Option<String> {
     match &*progress() {
@@ -596,7 +470,6 @@ pub fn status() -> Option<String> {
     }
 }
 
-/// Whether an update holds the slot.
 #[must_use]
 pub fn busy() -> bool {
     matches!(*progress(), Progress::Running(_))
@@ -609,8 +482,6 @@ pub fn catalog() -> Catalog {
         .clone()
 }
 
-/// Fetches the site's plugin list in the background, unless it is loaded or
-/// on its way. A failed fetch is retried on the next call.
 pub fn fetch_catalog() {
     {
         let mut catalog = CATALOG.lock().unwrap_or_else(PoisonError::into_inner);
@@ -643,8 +514,6 @@ pub fn fetch_catalog() {
     });
 }
 
-/// Whether the official catalog lists `item`: it names a SHA-256 and its
-/// download lives in Raven's plugins repository.
 fn official_catalog_item(item: &Listed) -> bool {
     item.download.as_ref().is_some_and(|download| {
         download.sha256.is_some() && download.url.starts_with(OFFICIAL_PLUGIN_SOURCE)
@@ -671,8 +540,6 @@ fn bundled_plugin_names() -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
-/// Installs a plugin the site lists. Site plugins can call API an older loader
-/// lacks, so they wait until the loader is current.
 pub fn install_listed(name: &str) -> Result<crate::installer::Installed, crate::Error> {
     let item = match catalog() {
         Catalog::Loaded(listed) => listed.into_iter().find(|item| item.name == name),
@@ -693,8 +560,6 @@ pub fn install_listed(name: &str) -> Result<crate::installer::Installed, crate::
     ))
 }
 
-/// Installs `item` from the catalog that lists it: the site's, or the
-/// repository [`Listed::repo`] names.
 pub fn install_item(item: &Listed) -> Result<crate::installer::Installed, crate::Error> {
     match (&item.repo, &item.download) {
         (Some(repo), Some(download)) => crate::repos::install(repo, &item.name, download),
@@ -702,17 +567,11 @@ pub fn install_item(item: &Listed) -> Result<crate::installer::Installed, crate:
     }
 }
 
-/// Whether a plugin that needs loader `min_raven` is held back on this one.
-/// Versions are `<UTC date>-<hash>`, which sort by date first as strings.
 #[must_use]
 pub fn outdated(min_raven: &str) -> bool {
-    // An unversioned build (`0`, as Nix checks build) comes from this tree's
-    // own source, which has whatever a plugin beside it needs.
     VERSION != "0" && min_raven > VERSION
 }
 
-/// Asks the site what this install lacks, and remembers it for [`found`].
-/// `None` means up to date.
 fn query() -> Result<Option<Update>, String> {
     let site = Site::fetch()?;
     let kept = crate::platform()
@@ -723,19 +582,11 @@ fn query() -> Result<Option<Update>, String> {
                 .filter(|loader| loader.crcs.contains_key(running.distro))
                 .cloned()
         });
-    // On a Discord build the site's newest loader no longer runs on, the
-    // launcher keeps the loader it lists for it, and the site's plugins are
-    // the newest loader's.
     let updates = loader_updates();
     let channel = channel();
-    // A development build is never offered the site's loader, but the site's
-    // plugins may need it, so each changed one is checked for what it declares.
     let screen = updates.development() && wanted(&site.loader, VERSION, channel);
     let loader = (kept.is_none() && offered(&site.loader, VERSION, channel, &updates))
         .then(|| site.loader.clone());
-    // Plugins come along with an in-app loader update, so one tap brings both.
-    // Elsewhere the site's plugins would run on this older loader, so they wait
-    // for the new one.
     let plugins_wait = kept.is_some() || (loader.is_some() && !updates.in_app());
     KEPT.lock()
         .unwrap_or_else(PoisonError::into_inner)
@@ -748,8 +599,6 @@ fn query() -> Result<Option<Update>, String> {
     } else {
         crate::plugins()
     };
-    // A plugin installed from a repository updates from there only, even when
-    // the site ships one of the same name.
     let sources = crate::repos::sources();
     let mut from_repos = Vec::new();
     let mut origins = BTreeMap::new();
@@ -818,7 +667,6 @@ fn query() -> Result<Option<Update>, String> {
     Ok(update)
 }
 
-/// Older manifests also use a leading v or omit trailing zero components.
 fn plugin_version(version: &str) -> Option<semver::Version> {
     let version = version.trim();
     let version = version.strip_prefix('v').unwrap_or(version);
@@ -831,15 +679,12 @@ fn plugin_version(version: &str) -> Option<semver::Version> {
     })
 }
 
-/// Unparseable versions leave legacy site and repository updates to the CRC.
 pub(crate) fn newer_version(listed: &str, running: &str) -> Option<bool> {
     let listed = plugin_version(listed)?;
     let running = plugin_version(running)?;
     Some(listed.cmp_precedence(&running).is_gt())
 }
 
-/// Whether the site's copy of plugin `name` declares a `min-raven` newer
-/// than this loader. One that can't be read counts as needing it.
 fn needs_newer_loader(name: &str, wasm: bool, crc: u32) -> bool {
     let declared = if wasm {
         download_component(name, Some(crc)).map(|bytes| crate::wasm::min_raven(&bytes))
@@ -864,20 +709,15 @@ fn needs_newer_loader(name: &str, wasm: bool, crc: u32) -> bool {
     }
 }
 
-/// Asks the site on this thread, for callers that act on the answer right
-/// away. `Ok(None)` means up to date.
 pub fn check_blocking() -> Result<Option<Update>, String> {
     query()
 }
 
-/// The loader the site keeps for the running Discord build, which its newest
-/// loader no longer runs on, from the last check.
 #[must_use]
 pub fn kept_loader() -> Option<DiscordLoader> {
     KEPT.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// The desktop launchers' CRC-32s from the last check, empty before one.
 #[must_use]
 pub fn launcher_crcs() -> BTreeMap<String, u32> {
     LAUNCHERS
@@ -886,16 +726,12 @@ pub fn launcher_crcs() -> BTreeMap<String, u32> {
         .clone()
 }
 
-/// Downloads `plugins/<asset>` and checks that it starts with `magic` and
-/// has CRC-32 `expected_crc`, for files `version.json` lists without a
-/// version marker (the desktop launchers).
 pub fn download_verified(asset: &str, magic: &[u8], expected_crc: u32) -> Result<Vec<u8>, String> {
     let bytes = fetch_asset(asset)?;
     verify_asset(asset, magic, expected_crc, &bytes)?;
     Ok(bytes)
 }
 
-/// [`download_verified`] from the latest GitHub release instead of the site.
 pub fn download_released(asset: &str, magic: &[u8], expected_crc: u32) -> Result<Vec<u8>, String> {
     let bytes = crate::fetch::get(&format!("{RELEASES}{asset}"))
         .map_err(|err| format!("download {asset}: {err}"))?;
@@ -925,8 +761,6 @@ fn check_crc(asset: &str, expected: u32, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Downloads loader `asset` for `version` and checks that it starts with
-/// `magic` (the platform's executable header) and passes [`verify_loader`].
 pub fn download_loader(
     asset: &str,
     magic: &[u8],
@@ -941,12 +775,10 @@ pub fn download_loader(
     Ok(bytes)
 }
 
-/// Asks the site in the background. Failures (offline) are only logged.
 pub fn check() {
     thread::spawn(check_and_notify);
 }
 
-/// [`query`], logging when it finds nothing.
 fn query_logged() -> Result<Option<Update>, String> {
     let answer = query();
     match &answer {
@@ -968,7 +800,6 @@ fn announce(update: &Update) {
     }
 }
 
-/// [`check`] on this thread, for callers with more to do once it answers.
 pub fn check_and_notify() {
     let Ok(Some(update)) = query_logged() else {
         return;
@@ -986,8 +817,6 @@ pub fn check_and_notify() {
     }
 }
 
-/// Checks the site on demand for a user click, updating status and showing a
-/// toast on completion.
 pub fn check_now() {
     if SITE.contains(".invalid/") {
         if let Some(slot) = begin("Checking for updates...") {
@@ -1034,10 +863,6 @@ pub fn check_now() {
     });
 }
 
-/// Checks the site again and applies what this install lacks.
-///
-/// Updates changed plugins over-the-air first (hot-reloading them live), then
-/// runs the in-app APK self-updater if a newer loader is available.
 pub fn apply() {
     let Some(slot) = begin("Checking for updates...") else {
         log::info!("update apply: already running");
@@ -1045,8 +870,6 @@ pub fn apply() {
         return;
     };
     thread::spawn(move || {
-        // The last check ran when Discord started, and the site may have shipped
-        // since, so what it found can be out of date by the time this runs.
         let update = query().unwrap_or_else(|err| {
             log::info!("update apply: {err}, using the last check");
             found()
@@ -1057,8 +880,6 @@ pub fn apply() {
             crate::toast("Raven is up to date");
             return;
         };
-        // The site's plugins are built against its loader and can call API this
-        // one lacks, so with a loader update they wait in `plugins.next/` for it.
         if let Some(version) = &update.loader
             && let Some(platform) = crate::platform()
         {
@@ -1101,9 +922,6 @@ pub fn apply() {
             forget_updated(&updated_plugins);
         }
 
-        // A failed plugin used to go unreported whenever the loader update below
-        // still had to run, since only `update.loader.is_none()` printed it.
-        // The slot is released either way, and the failure keeps its line.
         let mut lines = Vec::new();
         if !failed.is_empty() {
             let msg = format!("Plugin update failed: {}", failed.join("; "));
@@ -1126,7 +944,6 @@ pub fn apply() {
     });
 }
 
-/// Drops `updated` from what [`found`] still offers.
 fn forget_updated(updated: &[String]) {
     let mut guard = FOUND.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(pending) = guard.as_mut() {
@@ -1142,8 +959,6 @@ fn forget_updated(updated: &[String]) {
     }
 }
 
-/// Copies from before the `@permissions` line load with no permissions, so an
-/// update that declares some installs at launch instead of waiting for a tap.
 fn restore_permissions(update: &Update) -> Vec<String> {
     if update.loader.is_some() {
         return Vec::new();
@@ -1179,13 +994,11 @@ fn restore_permissions(update: &Update) -> Vec<String> {
     restored
 }
 
-/// A plugin as the site ships it.
 enum Fetched {
     Js(String),
     Wasm(Vec<u8>),
 }
 
-/// Downloads `name` in the form `update` lists it.
 fn download(name: &str, update: &Update) -> Result<Fetched, String> {
     let crc = update.plugin_crcs.get(name).copied();
     if let Some(origin) = update.origins.get(name) {
@@ -1203,8 +1016,6 @@ fn download(name: &str, update: &Update) -> Result<Fetched, String> {
     download_plugin(name, crc).map(Fetched::Js)
 }
 
-/// Installs `fetched` as plugin `name`, asking `allow` first when it reaches
-/// past what the user agreed to.
 fn install_update(
     name: &str,
     fetched: Fetched,
@@ -1235,7 +1046,6 @@ fn install_update(
     Ok(Outcome::Installed)
 }
 
-/// What `fetched` as plugin `name` adds past [`same_reach`].
 fn vet(name: &str, fetched: &Fetched) -> Result<Vec<Permission>, String> {
     let newer = match fetched {
         Fetched::Js(source) => source
@@ -1248,10 +1058,6 @@ fn vet(name: &str, fetched: &Fetched) -> Result<Vec<Permission>, String> {
     Ok(same_reach(name, &newer))
 }
 
-/// What an update declares past the running copy and the bundled one, since
-/// the user agreed only to what those reach. A running JS copy that declares
-/// nothing was installed before the `@permissions` line, so its update takes
-/// what it declares.
 fn same_reach(name: &str, newer: &Permissions) -> Vec<Permission> {
     let Some(current) = crate::reach(name) else {
         return Vec::new();
@@ -1271,8 +1077,6 @@ fn same_reach(name: &str, newer: &Permissions) -> Vec<Permission> {
     added
 }
 
-/// Verifies a downloaded loader binary against its exact embedded version
-/// marker and the CRC-32 published for `asset` in `version.json`.
 pub fn verify_loader(
     asset: &str,
     version: &str,
@@ -1294,7 +1098,6 @@ pub fn verify_loader(
     check_crc(asset, expected, bytes)
 }
 
-/// The site's `plugins/<name>.js`, checked against its CRC-32.
 pub fn download_plugin(name: &str, expected_crc: Option<u32>) -> Result<String, String> {
     let asset = format!("{name}.js");
     let bytes = fetch_asset(&asset)?;
@@ -1304,21 +1107,15 @@ pub fn download_plugin(name: &str, expected_crc: Option<u32>) -> Result<String, 
     String::from_utf8(bytes).map_err(|err| format!("invalid UTF-8: {err}"))
 }
 
-/// The site's `plugins/<name>.wasm`, checked against its CRC-32.
 fn download_component(name: &str, expected_crc: Option<u32>) -> Result<Vec<u8>, String> {
     let asset = format!("{name}.wasm");
     let expected = expected_crc.ok_or_else(|| format!("{asset}: version.json lists no CRC-32"))?;
     download_verified(&asset, crate::WASM_MAGIC, expected)
 }
 
-/// Where plugins for a loader not installed yet wait, with that loader's
-/// version in [`STAGED_FOR`].
 const STAGED: &str = "plugins.next";
 const STAGED_FOR: &str = "loader";
 
-/// Downloads `update`'s plugins into `STAGED` for loader `version`, and
-/// returns the ones that failed. A failed one stays as it is, and the next
-/// check offers it again.
 #[must_use]
 pub fn stage_plugins(version: &str, update: &Update) -> Vec<String> {
     let Some(state) = crate::state() else {
@@ -1342,7 +1139,6 @@ pub fn stage_plugins(version: &str, update: &Update) -> Vec<String> {
             if crate::reach(name).is_none() {
                 return Err(format!("{name} was uninstalled"));
             }
-            // The user is asked about it at the next Update this loader runs.
             let adds = vet(name, &fetched)?;
             if !adds.is_empty() {
                 return Ok(Outcome::Declined(adds));
@@ -1370,8 +1166,6 @@ pub fn stage_plugins(version: &str, update: &Update) -> Vec<String> {
     failed
 }
 
-/// A local edit or uninstall supersedes a staged update, including one
-/// retained after a failed startup adoption.
 pub fn discard_staged(home: &Path, name: &str) -> Result<(), crate::Error> {
     for extension in ["js", "wasm"] {
         let path = home.join(STAGED).join(format!("{name}.{extension}"));
@@ -1387,8 +1181,6 @@ fn remove_if_exists(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Moves the plugins staged for this loader, or an older one, into `plugins`.
-/// Plugins staged for a newer loader, whose install was not finished, wait.
 pub fn adopt_staged(home: &Path, plugins: &Path) {
     let dir = home.join(STAGED);
     let version = match fs::read_to_string(dir.join(STAGED_FOR)) {
@@ -1440,8 +1232,6 @@ pub fn adopt_staged(home: &Path, plugins: &Path) {
                 return Err(io::Error::new(ErrorKind::InvalidData, "not a regular file"));
             }
             fs::rename(&path, plugins.join(entry.file_name()))?;
-            // The component replaces the plugin's JS build, which would otherwise
-            // stay on disk.
             if component {
                 let js = plugins.join(path.with_extension("js").file_name().unwrap_or_default());
                 remove_if_exists(&js)?;
@@ -1513,7 +1303,6 @@ mod tests {
             })
         );
         assert_eq!(site.discord_loaders.get("2.0.100825"), None);
-        // A site from before the map lists none.
         let old: Site = serde_json::from_str(r#"{"loader": "1", "plugins": {}}"#).unwrap();
         assert!(old.discord_loaders.is_empty());
     }
@@ -1533,8 +1322,6 @@ mod tests {
     }
 
     fn stage_dir() -> std::path::PathBuf {
-        // macOS clocks tick in microseconds, so tests starting together can
-        // read the same stamp.
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let stamp = std::time::SystemTime::now()
@@ -1627,7 +1414,6 @@ mod tests {
          }"#,
         )
         .unwrap();
-        // A component this loader refused to run, as the wasm host lists it.
         assert_eq!(
             site.update_for("member-count", Some("1.0.0"), Some(1), true),
             Some((2, true))
@@ -1699,8 +1485,6 @@ mod tests {
             "https://raw.githubusercontent.com/ravenwo/raven/main/prerelease/discord.json"
         );
         let asked = Mutex::new(Vec::new());
-        // A site that answers `missing` with `status` and every other URL with
-        // the URL itself.
         let site = |missing: &'static str, status: i32| {
             let asked = &asked;
             move |url: &str| {
@@ -1727,14 +1511,12 @@ mod tests {
             );
             assert_eq!(take(), [url]);
         }
-        // Stable's archive from before it had one.
         let stable_url: &'static str = "https://raw.githubusercontent.com/ravenwo/raven/main/discord.json";
         assert_eq!(
             discord_builds_with(Channel::Stable, site(stable_url, 404)).unwrap(),
             DISCORD_BUILDS.as_bytes()
         );
         assert_eq!(take(), [stable.clone(), DISCORD_BUILDS.to_owned()]);
-        // Only a missing copy falls back, and only on stable.
         assert!(discord_builds_with(Channel::Stable, site(stable_url, 503)).is_err());
         assert_eq!(take(), [stable]);
         let prerelease_url: &'static str = "https://raw.githubusercontent.com/ravenwo/raven/main/prerelease/discord.json";
@@ -1769,8 +1551,6 @@ mod tests {
         assert!(wanted(&format!("{VERSION}z"), VERSION, same));
     }
 
-    /// Every combination of who updates the loader, which channel the install
-    /// follows, and how the site's loader compares with the running one.
     #[test]
     fn offers_the_site_loader_only_to_installs_that_take_it() {
         const RUNNING: &str = "2026.12.07.1200-abc1234";
@@ -1779,8 +1559,6 @@ mod tests {
         let dev =
             LoaderUpdates::Development(Some(PathBuf::from("target/release/raven_loader.dll")));
         let cases = [
-            // Managed (in-app) and by hand behave alike: a newer loader, or after
-            // a channel switch any other one.
             (LoaderUpdates::InApp, Channel::Stable, NEWER, true),
             (LoaderUpdates::InApp, Channel::Stable, OLDER, false),
             (LoaderUpdates::InApp, Channel::Stable, RUNNING, false),
@@ -1790,7 +1568,6 @@ mod tests {
             (LoaderUpdates::ByHand, Channel::Stable, NEWER, true),
             (LoaderUpdates::ByHand, Channel::Prerelease, OLDER, true),
             (LoaderUpdates::ByHand, Channel::Stable, RUNNING, false),
-            // A development build never is, whatever the site has.
             (dev.clone(), Channel::Stable, NEWER, false),
             (dev.clone(), Channel::Stable, OLDER, false),
             (dev.clone(), Channel::Stable, RUNNING, false),
@@ -1811,7 +1588,6 @@ mod tests {
                 "{updates:?} on {channel:?} offered {site} over {RUNNING}"
             );
         }
-        // A prerelease build on the prerelease channel takes only newer ones.
         let pre = "2026.12.07.1200-abc1234-pre.42";
         assert!(!offered(
             OLDER,

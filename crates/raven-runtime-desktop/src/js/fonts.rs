@@ -1,6 +1,3 @@
-//! `raven.fonts` on desktop: Discord's fonts swapped through
-//! [`crate::gpui_font`].
-
 use rquickjs::{Ctx, Function, Object, prelude::Opt};
 
 use crate::{

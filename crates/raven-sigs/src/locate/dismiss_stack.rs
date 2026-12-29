@@ -1,51 +1,22 @@
-//! mana's dismiss stack (`mana_gpui::components::dismiss::Stacks`), which
-//! Escape closes the top entry of before any keybinding runs.
-//!
-//! Layers register an entry every frame they render, by element id, and an
-//! entry is gone once its element stops registering. A modal registered this
-//! way closes on Escape before whatever it is drawn over, User Settings
-//! included.
-
 use crate::{
     Found,
     index::{Funcs, Index, Op, Step, op::Value},
 };
 
-/// What registering an entry takes, copied from the modal User Settings
-/// registers for a failed connection check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DismissStack {
-    /// `build(out: *mut Config, name: *const u8, len, kind: u8, closure:
-    /// *const C)`, which moves `closure` into the entry's on-dismiss
-    /// `Rc<dyn Fn(&mut Window, &mut App)>`.
     pub build: usize,
-    /// `register(config: *mut Config, window, cx: &mut App)`, which takes the
-    /// config and must run while a view renders.
     pub register: usize,
-    /// The modal kind, which the stack dismisses before layers.
     pub kind: u8,
-    /// The on-dismiss vtable `build` stores in the config, `{drop, size,
-    /// align, call_once, call_mut, call}`.
     pub on_dismiss: usize,
 }
 
-/// Element names of modals User Settings registers, tried in order. macOS
-/// builds from 2498 no longer register the first.
 const MODALS: [&[u8]; 2] = [b"connection-verify-error", b"oauth2-authorize-page"];
-/// The global every registration reads.
 const STACKS: &[u8] = b"mana_gpui::components::dismiss::Stacks";
-/// The closure sizes a vtable is believed for.
 const CLOSURE_CAP: usize = 0x400;
-/// `Fn::call` in a `Box<dyn Fn>` or `Rc<dyn Fn>` vtable.
 const CALL: usize = 0x28;
 
-/// `lea name; .. mov len; .. mov kind; call build; .. call register`.
-///
-/// `register` takes the config `build` filled. Before build 2383 it also
-/// handed it to the function that reads `STACKS` (itself on Windows, through
-/// a callee on Linux); 2383 renamed the global and only its setup names it.
 pub fn dismiss_stack(ix: &Index<'_>) -> Found<DismissStack> {
-    // `build` returns through its config, in `x8` on arm64.
     let (name_arg, kind_arg, out_reg, config_reg) = (
         ix.isa.slot_arg(0).ok_or("no name argument register")?,
         ix.isa.slot_arg(2).ok_or("no kind argument register")?,
@@ -68,8 +39,6 @@ pub fn dismiss_stack(ix: &Index<'_>) -> Found<DismissStack> {
                 };
                 let mut kind = None;
                 let mut calls = Vec::new();
-                // Where the config register last pointed before each call, `build`'s
-                // return slot and then `register`'s first argument.
                 let mut configs = Vec::new();
                 let mut config = None;
                 for (index, step) in steps.iter().enumerate() {
@@ -133,7 +102,6 @@ pub fn dismiss_stack(ix: &Index<'_>) -> Found<DismissStack> {
     crate::one("User Settings' dismiss stack registration", &found)
 }
 
-/// Whether `func` calls one of `targets` within `depth` calls.
 fn reaches(ix: &Index<'_>, func: usize, targets: &Funcs<'_>, depth: usize) -> bool {
     depth > 0
         && ix.function(func).is_some_and(|func| {
@@ -144,14 +112,8 @@ fn reaches(ix: &Index<'_>, func: usize, targets: &Funcs<'_>, depth: usize) -> bo
         })
 }
 
-/// The one closure vtable `build` loads: a sized, aligned value with a `call`.
-///
-/// It is the one stored through the config pointer (the label's formatting
-/// loads another), tracked from the first argument through moves.
 fn on_dismiss_vtable(ix: &Index<'_>, build: usize) -> Option<usize> {
     let build = ix.function(build)?;
-    // arm64 ELF builds and macOS from 2.0.101056 move the config aside in an
-    // outlined stub.
     let steps = build.flat_steps();
     let caller_saved = ix.isa.caller_saved();
     let mut config = 1u32 << ix.isa.slot()?;
@@ -159,9 +121,6 @@ fn on_dismiss_vtable(ix: &Index<'_>, build: usize) -> Option<usize> {
     for (at, step) in steps.iter().enumerate() {
         match step.op {
             Op::Addr { reg, target } => {
-                // Up to where `reg` is next written, which on arm64 skips the
-                // `adrp` half of an `adrp; add` pair. The config registers move
-                // along, so a store goes through what holds the config then.
                 let mut held = config & !(1 << reg);
                 let stored = steps[at + 1..].iter().take(2).find_map(|next| {
                     let config = held;
@@ -197,8 +156,6 @@ fn on_dismiss_vtable(ix: &Index<'_>, build: usize) -> Option<usize> {
     }
 }
 
-/// `config`, the registers holding the config, after `step`: a move copies a
-/// held source, and any other write, a call's clobbers included, drops it.
 const fn follow(config: u32, step: &Step, caller_saved: u32) -> u32 {
     match step.op {
         Op::Move { dst, src } if config & (1 << src) != 0 => config | 1 << dst,

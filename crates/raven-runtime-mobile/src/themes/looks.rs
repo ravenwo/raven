@@ -1,8 +1,3 @@
-//! Who set the theme showing, so a plugin stopping takes back only its own,
-//! and the theme files Raven's home keeps. The same rules as desktop's
-//! `looks`: applying a file saves it for the next start, CSS a plugin passes
-//! lasts until something replaces it, and clearing forgets the saved file.
-
 use std::{
    path::PathBuf,
    sync::{
@@ -26,16 +21,13 @@ use raven_themes::{
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum Owner {
-   /// The Themes page, which no plugin can release.
    Settings,
    Js(String),
-   /// The id of the look a wasm plugin holds.
    Wasm(u64),
 }
 
 struct Held {
    owner: Owner,
-   /// The themes folder file, `None` for CSS a plugin passed.
    file:  Option<String>,
 }
 
@@ -64,7 +56,6 @@ fn save(config: &ThemeConfig) {
    }
 }
 
-/// Shows `file` from the themes folder and saves it for the next start.
 pub fn apply_file(owner: Owner, file: &str) -> Result<(), String> {
    super::ready().map_err(|off| off.to_string())?;
    let raw = read_contained_theme(&themes_dir(), file)?;
@@ -82,8 +73,6 @@ pub fn apply_file(owner: Owner, file: &str) -> Result<(), String> {
    Ok(())
 }
 
-/// Shows `css` until something replaces it. Returns whether it themes
-/// anything, and changes nothing on a build theming is off on.
 pub fn set_css(owner: Owner, css: &str) -> bool {
    if super::ready().is_err() {
       return false;
@@ -104,7 +93,6 @@ pub fn owns_file(owner: &Owner) -> bool {
       .is_some_and(|held| &held.owner == owner && held.file.is_some())
 }
 
-/// Reads the active file again, for a plugin that edited it.
 pub fn reload() -> Result<(), String> {
    super::show(load_active_spec(&themes_dir(), &config()).as_slice())
       .map_err(|off| off.to_string())?;
@@ -112,13 +100,10 @@ pub fn reload() -> Result<(), String> {
    Ok(())
 }
 
-/// What was picked for `file`'s `@param`s.
 pub fn picked(file: &str) -> Picked {
    config().picked(file)
 }
 
-/// Saves `picked` for `file`'s `@param`s in `themes.json`, forgetting them
-/// when empty, and shows them when `file` is the theme showing.
 pub fn set_picked(file: &str, picked: Picked) {
    let mut config = config();
    if picked.is_empty() {
@@ -136,8 +121,6 @@ pub fn quick_css() -> String {
    config().quick_css
 }
 
-/// Brings back Discord's colors, or quick CSS alone, and forgets the saved
-/// theme.
 pub fn clear() {
    hold(None);
    forget_saved();
@@ -148,8 +131,6 @@ fn hold(held: Option<Held>) {
    *HELD.lock().unwrap_or_else(PoisonError::into_inner) = held;
 }
 
-/// Shows `layers` once who holds them is known, so every open page lists the
-/// theme showing.
 fn show(layers: &[ThemeSpec]) {
    if let Err(off) = super::show(layers) {
       log::warn!("themes: {off}");
@@ -164,7 +145,6 @@ fn forget_saved() {
    }
 }
 
-/// Clears the theme where `owner` set it last.
 pub fn release(owner: &Owner) {
    let held = HELD
       .lock()
@@ -176,7 +156,6 @@ pub fn release(owner: &Owner) {
    }
 }
 
-/// The file showing, whether a plugin applied it or Discord started with it.
 pub fn active_file() -> Option<String> {
    let held = HELD
       .lock()
@@ -186,7 +165,6 @@ pub fn active_file() -> Option<String> {
    held.unwrap_or_else(|| config().active)
 }
 
-/// Checks `bytes` imported as `name` and saves them into the themes folder.
 pub fn import(name: &str, bytes: &[u8]) -> Result<String, String> {
    let theme = import::prepare(name, bytes).map_err(|err| format!("Not imported: {err}"))?;
    let replaced = import::save(&themes_dir(), &theme).map_err(|err| err.to_string())?;
@@ -199,8 +177,6 @@ pub fn import(name: &str, bytes: &[u8]) -> Result<String, String> {
    Ok(format!("Updated {}", theme.file))
 }
 
-/// Imports the theme `url` serves, over HTTPS only (every redirect too) and
-/// without Discord's session.
 pub fn download(url: &str) -> Result<String, String> {
    if !url.starts_with("https://") {
       return Err("Theme links must start with https://".to_owned());
@@ -220,7 +196,6 @@ pub fn download(url: &str) -> Result<String, String> {
    import(url, &response.body)
 }
 
-/// Deletes `file`, clearing it first when it is showing.
 pub fn delete(file: &str) -> Result<String, String> {
    if active_file().as_deref() == Some(file) {
       clear();
@@ -229,17 +204,14 @@ pub fn delete(file: &str) -> Result<String, String> {
    Ok(format!("Deleted {file}"))
 }
 
-/// A theme file in the themes folder.
 pub struct Listed {
    pub file:        String,
    pub name:        String,
    pub description: Option<String>,
    pub author:      Option<String>,
-   /// The settings its `@param` tags give.
    pub params:      Vec<Param>,
 }
 
-/// Installed Raven stylesheets and JSON manifests.
 pub fn list() -> Vec<Listed> {
    list_themes(&themes_dir())
       .into_iter()

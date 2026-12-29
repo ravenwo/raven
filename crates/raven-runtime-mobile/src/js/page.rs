@@ -1,6 +1,3 @@
-//! Profile tab pages drawn from blocks, and full-screen pages from
-//! `phoenix.ui.openPage`.
-
 use raven_runtime::js::{
    Engine,
    checked_icon,
@@ -25,11 +22,8 @@ use crate::{
    },
 };
 
-/// Profiles whose page callbacks a tab keeps.
 const PAGES_CAP: usize = 64;
 
-/// Runs handler `index` of the page contribution `id` drew at `place`,
-/// with the text of the box it belongs to, if any.
 pub fn ui_block(
    engine: &Engine,
    id: ContributionId,
@@ -55,7 +49,6 @@ pub fn ui_block(
    });
 }
 
-/// Runs button `index` on plugin full-screen page `page`.
 pub fn page_press(engine: &Engine, page: u32, index: u32) {
    engine.with(|ctx| {
       let Some((plugin, handler)) = ctx.userdata::<Mobile<'_>>().and_then(|registry| {
@@ -72,7 +65,6 @@ pub fn page_press(engine: &Engine, page: u32, index: u32) {
    });
 }
 
-/// Drops button callbacks for a closed plugin full-screen page.
 pub fn page_closed(engine: &Engine, page: u32) {
    engine.with(|ctx| {
       if let Some(registry) = ctx.userdata::<Mobile<'_>>() {
@@ -81,8 +73,6 @@ pub fn page_closed(engine: &Engine, page: u32) {
    });
 }
 
-/// A profile tab's `render` result as the page it draws. Its callbacks stay
-/// here, numbered in the order the blocks name them.
 pub fn page_of<'js>(
    ctx: &Ctx<'js>,
    id: ContributionId,
@@ -121,7 +111,6 @@ pub fn page_of<'js>(
    Outcome::Page(blocks)
 }
 
-/// The `{label, danger?, color?, onPress?}` objects in `object[key]`.
 fn actions_of<'js>(
    object: &Object<'js>,
    key: &str,

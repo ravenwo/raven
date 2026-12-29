@@ -1,6 +1,3 @@
-//! `#[derive(Settings)]` and `#[derive(Choice)]`: a plugin's settings page as
-//! a struct, read back typed.
-
 use proc_macro2::TokenStream;
 use quote::{
    format_ident,
@@ -16,12 +13,10 @@ use syn::{
    spanned::Spanned,
 };
 
-/// What a field's type makes of it on the settings page.
 enum Shape {
    Switch,
    Text,
    Number,
-   /// A `#[derive(Choice)]` enum.
    Select,
 }
 
@@ -53,7 +48,6 @@ struct Setting {
    default:     Option<Expr>,
    multiline:   bool,
    secret:      bool,
-   /// What the switch holds while on: a `Tweak` variant or a view id to hide.
    holds:       Option<TokenStream>,
 }
 
@@ -96,7 +90,6 @@ impl Setting {
       Ok(setting)
    }
 
-   /// The field's key, its `Spec`, and the expression loading it.
    fn tokens(
       self,
       field: &syn::Field,
@@ -209,12 +202,10 @@ pub fn derive_settings(input: &DeriveInput) -> syn::Result<TokenStream> {
    }
    Ok(quote! {
       impl #ty {
-         /// Puts the settings page up, replacing any earlier one.
          fn define() {
             #settings::define(&[#(#specs),*]);
          }
 
-         /// Every setting as saved, or its default.
          fn load() -> Self {
             Self {
                #(#loads),*
@@ -222,7 +213,6 @@ pub fn derive_settings(input: &DeriveInput) -> syn::Result<TokenStream> {
          }
       }
 
-      /// One setting of [`#ty`], as `setting_changed` names it.
       #[derive(Clone, Copy, PartialEq, Eq)]
       enum #key_ty {
          #(#variants),*
@@ -306,7 +296,6 @@ pub fn derive_choice(input: &DeriveInput) -> syn::Result<TokenStream> {
    })
 }
 
-/// `blur_images` as `BlurImages`.
 fn pascal(snake: &str) -> String {
    snake
       .split('_')

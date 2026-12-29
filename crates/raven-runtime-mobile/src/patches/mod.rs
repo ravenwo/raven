@@ -1,15 +1,3 @@
-//! Plugin UI spliced into Phoenix's screens: buttons in the chat header and
-//! the message box, lines under messages, rows in the message long-press
-//! menu, profile sections and tabs, and slash commands in the `/` suggestions.
-//!
-//! - Rust's batches are mirrored (children, accessibility ids), and plugin
-//!   nodes go next to stable accessibility ids, cloned from Phoenix's own
-//!   neighbours.
-//! - No plugin code runs on the threads that carry UI batches or view events.
-//!   Rust's store thread can hold the engine while it emits a batch, and the
-//!   main thread can be waited on with the UI lock held. Plugin callbacks run
-//!   on a worker, and their results reach the screen as follow-up batches.
-
 mod aids;
 pub mod double_tap;
 pub mod banners;
@@ -99,7 +87,6 @@ use crate::{
    },
 };
 
-/// Plugin node ids count up from here, clear of Rust's and the settings page's.
 const FIRST_ID: i32 = 0x5800_0000;
 const FORCE_VALUE: Prop = Prop::named("forceValue");
 const RESULTS_CAP: usize = 4096;
@@ -121,8 +108,6 @@ impl fmt::Display for ContributionId {
    }
 }
 
-/// Something a plugin added to a [`Target`]. Its callbacks stay in the
-/// engine.
 pub struct Contribution {
    pub id:          ContributionId,
    pub plugin:      String,
@@ -132,22 +117,18 @@ pub struct Contribution {
    pub tint:        Option<i64>,
    pub danger:      bool,
    pub priority:    i32,
-   /// Shown only where the plugin's `visible` says so.
    pub conditional: bool,
 }
 
-/// What a contribution's nodes are about.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Place {
    Screen,
    Message(String),
-   /// A row with no message id, `offset` message rows after `anchor`'s.
    MessageNear {
       anchor: String,
       offset: i32,
    },
    User(Option<String>),
-   /// A DM, whose one recipient member decorations are about.
    Channel(String),
 }
 
@@ -155,30 +136,21 @@ pub enum Place {
 pub struct Rendered {
    pub text:  String,
    pub color: Option<i64>,
-   /// Under a message's content: the color of its author and text (32-bit
-   /// ARGB).
    pub tint:  Option<i64>,
-   /// Images drawn after names by member and header decorations.
    pub icons: Vec<String>,
 }
 
-/// A plugin's answer for one place: the text it renders, or whether its row
-/// shows.
 #[derive(Clone)]
 pub enum Outcome {
    Text(Option<Rendered>),
    Shown(bool),
-   /// A profile tab's page.
    Page(Vec<Block>),
-   /// A wasm profile tab's page, drawn from its tree as phone page `page`.
    Tree {
       page: u32,
       root: PageNode,
    },
 }
 
-/// A piece of a profile tab's page. `handler` indexes the callbacks the
-/// engine kept for the page.
 #[derive(Clone)]
 pub enum Block {
    Text {
@@ -191,23 +163,16 @@ pub enum Block {
       title:    String,
       subtitle: Option<String>,
       text:     String,
-      /// Small images after the title, like badges.
       badges:   Vec<String>,
-      /// Images under the text.
       images:   Vec<String>,
-      /// A row under the text. Actions without a handler are plain text.
       actions:  Vec<BlockAction>,
-      /// A column at the entry's end, like votes.
       side:     Vec<BlockAction>,
-      /// Runs on a long press of the entry.
       hold:     Option<u32>,
    },
-   /// Buttons side by side.
    Buttons(Vec<BlockAction>),
    Input {
       placeholder: String,
       handler:     u32,
-      /// A send button, which submits like the keyboard's send key.
       send:        bool,
    },
    Button {
@@ -221,20 +186,16 @@ pub enum Block {
 pub struct BlockAction {
    pub label:   String,
    pub danger:  bool,
-   /// 32-bit ARGB, over `danger`.
    pub color:   Option<i64>,
    pub handler: Option<u32>,
 }
 
-/// What plugins made of a message about to be sent.
 pub enum Sent {
    Cancel,
    Text(String),
    Unchanged,
 }
 
-/// A synchronous Rust-side prop patch applied inside `rewrite` with zero JS
-/// overhead per batch.
 struct PropPatch {
    id:       u64,
    plugin:   String,
@@ -259,14 +220,12 @@ struct NodeWatcher {
    matcher: NodeMatch,
 }
 
-/// What plugin callbacks receive as `ctx`.
 #[derive(Default)]
 pub struct UiContext {
    pub channel_id:      Option<String>,
    pub message_id:      Option<String>,
    pub user_id:         Option<String>,
    pub current_user_id: Option<String>,
-   /// The message as Phoenix cached it, JSON.
    pub message:         Option<String>,
 }
 
@@ -277,60 +236,41 @@ enum Handler {
       place:        Place,
       dismiss:      bool,
    },
-   /// A command row in the `/` suggestions.
    Pick(String),
-   /// A plugin's profile tab.
    Tab { contribution: ContributionId },
-   /// A press in a profile tab's page.
    Block {
       contribution: ContributionId,
       index:        u32,
    },
-   /// A text box in a profile tab's page.
    Input {
       contribution: ContributionId,
       index:        u32,
    },
-   /// A profile tab page's content, which reports its height.
    Page { contribution: ContributionId },
-   /// The send button of a text box in a profile tab's page.
    Send {
       contribution: ContributionId,
       index:        u32,
    },
-   /// A row of a plugin menu sheet, or with `index` -1 the sheet itself,
-   /// which says when it was swiped away.
    Choice { menu: u32, index: i32 },
-   /// An entry in a profile tab's page that takes long presses.
    Hold {
       contribution: ContributionId,
       index:        u32,
    },
-   /// Back button of a plugin full-screen page.
    PageBack(u32),
-   /// Action button on a plugin full-screen page.
    PageButton { page: u32, index: u32 },
-   /// A press on node `key` of a wasm plugin's page, a toggle's with the
-   /// state it turns to.
    Tree {
       page:   u32,
       key:    u32,
       toggle: Option<bool>,
    },
-   /// A text box on a wasm plugin's page.
    TreeInput { page: u32, key: u32 },
-   /// An entry of a radio list, a select or a segmented control on a wasm
-   /// plugin's page, picked by a press.
    TreePick {
       page:  u32,
       key:   u32,
       value: String,
    },
-   /// Tap on an in-app notification banner card.
    BannerPress(u32),
-   /// Tap on an in-app notification banner's dismiss button.
    BannerDismiss(u32),
-   /// Events on a raw JS-mounted subtree (`phoenix.ui.mount`).
    Mounted {
       mount:   u32,
       press:   Option<u32>,
@@ -338,7 +278,6 @@ enum Handler {
    },
 }
 
-/// A node to create, with the handler its subtree answers presses with.
 pub struct Draft {
    kind:  ViewKind,
    props: Props,
@@ -348,9 +287,6 @@ pub struct Draft {
 }
 
 impl Draft {
-   /// Drops `WPatch` props, which index the words table of the batch the
-   /// template came in, and the iOS host rejects the whole batch when one
-   /// points elsewhere.
    fn from_node(node: &Node) -> Self {
       Self {
          kind:  node.kind.clone(),
@@ -382,13 +318,9 @@ impl Draft {
 enum SlotKind {
    Target(Target),
    Suggestions,
-   /// A plugin menu sheet.
    Menu(u32),
-   /// A plugin full-screen page pushed onto a navigator.
    Page(u32),
-   /// A native top in-app notification banner attached to the root view.
    Banner(u32),
-   /// A raw JS-mounted subtree (`phoenix.ui.mount`).
    Mounted(u32),
 }
 
@@ -399,10 +331,8 @@ enum Before {
    End,
 }
 
-/// Plugin nodes living under one of Phoenix's parents.
 struct Slot {
    kind:   SlotKind,
-   /// The Phoenix node the slot was opened for.
    anchor: i32,
    parent: i32,
    before: Before,
@@ -421,15 +351,11 @@ struct Patches {
    interceptors:   usize,
    pickers:        usize,
    sticker_picks:  usize,
-   /// Whether a wasm plugin takes emoji presses.
    wasm_emoji:     bool,
-   /// Whether a wasm plugin takes sticker presses.
    wasm_stickers:  bool,
    event_hooks:    Vec<EventHookMeta>,
    node_watchers:  Vec<NodeWatcher>,
    prop_rules:     Vec<PropPatch>,
-   /// Live lists discovered for each `PatchTarget::List` prop patch (by patch
-   /// id).
    patched_lists:  HashMap<i32, HashSet<u64>>,
    slots:          Vec<Slot>,
    anchors:        HashMap<Target, HashSet<i32>>,
@@ -437,52 +363,26 @@ struct Patches {
    results:        HashMap<(ContributionId, Place), Outcome>,
    pending:        HashSet<(ContributionId, Place)>,
    next_id:        i32,
-   /// The channel last seen open.
    channel:        Option<String>,
    suggestions:    commands::Suggestions,
-   /// Sends plugins already saw, let through once when Rust gets them back.
    resent:         Vec<Vec<u8>>,
-   /// The user a member or header decoration's place is about, once the
-   /// worker read it from Phoenix's cache.
    users:          HashMap<Place, Option<String>>,
-   /// Member slots that take the room a stretched name had, by parent.
    grown:          HashSet<i32>,
-   /// Ops for Phoenix's own nodes, sent after the batch that creates them.
    late:           Vec<Op>,
-   /// Message text color plugins asked for, by message id.
    tints:          HashMap<String, i64>,
-   /// Phoenix's author and content text nodes: their message and props as
-   /// Phoenix set them.
    texts:          HashMap<i32, (String, Props)>,
-   /// The plugin tab open on each profile pager.
    shown:          HashMap<i32, ContributionId>,
-   /// The height Rust last gave each pager.
    rust_heights:   HashMap<i32, Value>,
-   /// The height of each plugin page, by pager.
    page_heights:   HashMap<(i32, ContributionId), f64>,
-   /// What is typed in the text boxes of plugin pages, so a redraw keeps it.
    typed:          HashMap<(ContributionId, Place, u32), String>,
-   /// A plugin tab's text and bar, by the tab.
    tab_parts:      HashMap<i32, (i32, i32)>,
-   /// Open menu sheets and who waits for them.
    menus:          HashMap<u32, menu::Answer>,
-   /// Pagers whose own tab labels we color, since a plugin tab was opened:
-   /// their animation stops at Phoenix's last tab and would light it up.
    static_tabs:    HashSet<i32>,
-   /// Accessibility ids hidden by `phoenix.ui.hide`, with active refcount.
    hidden:         HashMap<String, usize>,
-   /// `(handle, plugin, aid)` entries for `phoenix.ui.hide`.
    hidden_entries: Vec<(u64, String, String)>,
-   /// Node ids on which `phoenix.ui.hide` currently holds `hidden: true`
-   /// (`View.GONE`). Reconciled on every batch so dynamic swaps (like
-   /// `"Record Voice Message"` -> `"send"` inside the same wrapper) restore
-   /// visibility automatically.
    hidden_nodes:   HashSet<i32>,
-   /// Banners waiting for the root view / cold-start settle delay.
    banner_queue:   BannerQueue,
-   /// Tap actions for currently visible in-app notification banners, by id.
    banner_actions: HashMap<u32, BannerAction>,
-   /// The tree drawn on each open wasm page, by page.
    trees:          HashMap<u32, pages::Shown>,
 }
 
@@ -494,17 +394,11 @@ static PATCHES: LazyLock<Mutex<Patches>> = LazyLock::new(|| {
       ..Patches::default()
    })
 });
-/// Set once a plugin adds anything, so builds without UI plugins never
-/// decode a batch.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// Your messages' text as Discord has it, by the text plugin hooks turned it
-/// into. Phoenix fills the edit box from the hooked text, and saving it would
-/// post what the plugins added.
 static ORIGINALS: Mutex<VecDeque<(String, String)>> = Mutex::new(VecDeque::new());
 static GUARDING: AtomicBool = AtomicBool::new(false);
 const ORIGINALS_CAP: usize = 256;
 
-/// Remembers that a plugin hook turned your message `original` into `shown`.
 pub fn remember_original(shown: String, original: String) {
    let mut originals = ORIGINALS.lock().unwrap_or_else(PoisonError::into_inner);
    originals.retain(|(known, _)| *known != shown);
@@ -520,7 +414,6 @@ fn patches() -> MutexGuard<'static, Patches> {
    PATCHES.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The channel on screen and the signed-in user, from Phoenix's store.
 pub fn here() -> raven_runtime::Here {
    let context = worker::press_context(&Place::Screen);
    raven_runtime::Here {
@@ -530,7 +423,6 @@ pub fn here() -> raven_runtime::Here {
    }
 }
 
-/// Hooks the UI bridge and starts the worker that runs plugin callbacks.
 pub fn start() {
    let Some(receiver) = take_jobs() else {
       log::warn!("patches: already started");
@@ -538,8 +430,6 @@ pub fn start() {
    };
    emoji::install();
    bridge::install(Box::new(PatchSink));
-   // The chat header and message box are built once, before the first
-   // gateway event would attach the bridge.
    #[cfg(target_os = "android")]
    bridge::jni::attach();
    let spawned = thread::Builder::new()
@@ -557,7 +447,6 @@ pub fn start() {
    }
 }
 
-/// Adds `contribution` and draws it wherever its target is on screen.
 pub fn add(contribution: Contribution) {
    ACTIVE.store(true, Ordering::Release);
    let target = contribution.target;
@@ -587,8 +476,6 @@ pub fn remove(id: ContributionId) {
    queue(Job::Refresh(target));
 }
 
-/// Draws `id` again, asking its plugin anew: everywhere, or only at `place`,
-/// where the old result stays up until the new one is in.
 pub fn update(id: ContributionId, place: Option<Place>) {
    let mut state = patches();
    if let Some(place) = place {
@@ -612,8 +499,6 @@ pub fn update(id: ContributionId, place: Option<Place>) {
    queue(Job::Refresh(target));
 }
 
-/// Draws member or header decoration `id` again for `user`: anew where it
-/// is on screen, and when it next shows elsewhere.
 pub fn update_user(id: ContributionId, user: &str) {
    let mut state = patches();
    let Some(target) = state
@@ -659,7 +544,6 @@ pub fn update_user(id: ContributionId, user: &str) {
    }
 }
 
-/// What [`update_button`] does to a button's tint.
 #[derive(Clone, Copy)]
 pub enum TintChange {
    Keep,
@@ -667,7 +551,6 @@ pub enum TintChange {
    Set(i64),
 }
 
-/// Updates a button contribution's icon, label, or tint and redraws its target.
 pub fn update_button(
    id: ContributionId,
    icon: Option<String>,
@@ -694,13 +577,10 @@ pub fn update_button(
    queue(Job::Refresh(target));
 }
 
-/// The current Phoenix root view id, if seen.
 pub fn root_id() -> Option<i32> {
    patches().mirror.root()
 }
 
-/// Runs `with` on the mirrored view tree under `root`, or under the root node
-/// when `root` is `None`, for the debug inspector (`GET /tree`).
 pub fn with_tree<R>(
    root: Option<i32>,
    depth: usize,
@@ -711,13 +591,10 @@ pub fn with_tree<R>(
    with(id.map(|id| TreeJson::new(&state.mirror, id, depth)))
 }
 
-/// A plugin settled a `render` or `visible` it returned as a promise.
 pub fn evaluated(contribution: ContributionId, place: Place, outcome: Outcome) {
    queue(Job::Evaluated(contribution, place, outcome));
 }
 
-/// How many `onSend` interceptors plugins hold, so sends are taken only
-/// while one exists.
 pub fn set_interceptors(count: usize) {
    if count > 0 {
       ACTIVE.store(true, Ordering::Release);
@@ -725,8 +602,6 @@ pub fn set_interceptors(count: usize) {
    patches().interceptors = count;
 }
 
-/// How many `onEmojiPick` handlers plugins hold, so picker presses are taken,
-/// and Nitro-locked emojis offered, only while one exists.
 pub fn set_emoji_pickers(count: usize) {
    if count > 0 {
       ACTIVE.store(true, Ordering::Release);
@@ -738,8 +613,6 @@ pub fn set_emoji_pickers(count: usize) {
    emoji::unlock(unlocked);
 }
 
-/// How many `onStickerPick` handlers plugins hold, so sticker presses in the
-/// picker are taken only while one exists.
 pub fn set_sticker_pickers(count: usize) {
    if count > 0 {
       ACTIVE.store(true, Ordering::Release);
@@ -747,7 +620,6 @@ pub fn set_sticker_pickers(count: usize) {
    patches().sticker_picks = count;
 }
 
-/// Whether a wasm plugin takes `picker`'s presses.
 pub fn set_wasm_picker(picker: raven_runtime::Picker, on: bool) {
    if on {
       ACTIVE.store(true, Ordering::Release);
@@ -772,7 +644,6 @@ impl Patches {
    }
 }
 
-/// Drops everything `plugin` added.
 pub fn forget(plugin: &str) {
    let mut state = patches();
    let targets = state

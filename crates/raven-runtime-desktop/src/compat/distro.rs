@@ -1,8 +1,3 @@
-//! Discord's Phoenix packages (`full.distro`, a brotli-compressed tar), shared
-//! by the launcher's Discord install (`crates/raven-launcher`) and the
-//! Updater tab's downloads (`crates/raven-runtime-desktop/src/discord_update.rs`),
-//! which includes this file.
-
 use std::{
     fmt::Write as _,
     fs,
@@ -10,11 +5,8 @@ use std::{
     path::{Component, Path},
 };
 
-/// Discord's packages are a few hundred MB, so a wrong size can't fill the
-/// disk.
 pub const MAX_SIZE: u64 = 1 << 30;
 
-/// Whether `url` is a package on Discord's own updater host.
 pub fn allowed_url(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
@@ -22,9 +14,6 @@ pub fn allowed_url(url: &str) -> bool {
     let Some((host, path)) = rest.split_once('/') else {
         return false;
     };
-    // `?`, `#`, `@` or `\` would end the host before the suffix for the HTTP
-    // client, so `https://evil.example?.dl2.discordapp.net/distro/phoenix/`
-    // would reach evil.example.
     host.ends_with(".dl2.discordapp.net")
         && host
             .bytes()
@@ -32,8 +21,6 @@ pub fn allowed_url(url: &str) -> bool {
         && path.starts_with("distro/phoenix/")
 }
 
-/// Unpacks the `files/` of a package read from `package` into `to`, skipping
-/// any path that would leave it.
 pub fn unpack(package: impl Read, to: &Path) -> io::Result<()> {
     let mut archive = tar::Archive::new(brotli_decompressor::Decompressor::new(package, 1 << 16));
     for entry in archive.entries()? {
@@ -61,7 +48,6 @@ pub fn unpack(package: impl Read, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// `bytes` as lowercase hex, to compare a SHA-256 with a listed one.
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut out, byte| {
         let _ = write!(out, "{byte:02x}");

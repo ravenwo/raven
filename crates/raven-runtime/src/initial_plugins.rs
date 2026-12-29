@@ -1,7 +1,3 @@
-//! Android website selections and migration of plugins embedded by older
-//! patchers. Completion belongs to app data so removing an installed file never
-//! opts it in again.
-
 use std::{
     collections::BTreeMap,
     fs,
@@ -27,8 +23,6 @@ enum Status {
 
 type Record = BTreeMap<String, Status>;
 
-/// Serialize the final file operation with manual installs, updates and
-/// removals. Network access and permission prompts run outside this lock.
 pub(crate) fn file_lock() -> MutexGuard<'static, ()> {
     static FILES: Mutex<()> = Mutex::new(());
     FILES.lock().unwrap_or_else(PoisonError::into_inner)
@@ -61,8 +55,6 @@ fn present(home: &Path, name: &str) -> Result<bool, Error> {
     Ok(false)
 }
 
-/// The file plugin `name` runs from in `home/plugins`, and the version it
-/// declares.
 fn installed(home: &Path, name: &str) -> Result<Option<(PathBuf, Option<String>)>, Error> {
     for ext in ["wasm", "js"] {
         let path = home.join("plugins").join(format!("{name}.{ext}"));
@@ -90,8 +82,6 @@ fn catalog_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
-/// Called before either engine scans the plugin directory. Existing local
-/// copies take precedence even when a plugin switched between JS and Wasm.
 pub fn prepare(home: &Path, selected: Vec<String>, legacy: Vec<Plugin>) -> Result<(), Error> {
     if selected.is_empty() && legacy.is_empty() {
         return Ok(());
@@ -148,7 +138,6 @@ pub fn prepare(home: &Path, selected: Vec<String>, legacy: Vec<Plugin>) -> Resul
     save(home, &entries)
 }
 
-/// A manual removal supersedes an outstanding first-launch download.
 pub(crate) fn finish_pending(home: &Path, name: &str) -> Result<(), Error> {
     let mut entries = record(home)?;
     if entries.get(name) == Some(&Status::Pending) {
@@ -214,8 +203,6 @@ fn download_pending(home: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Resume after both engines are ready, including after an offline first
-/// launch.
 pub fn start_downloads() {
     let Some(state) = crate::state() else { return };
     if state.home.join(RECORD).is_file() {

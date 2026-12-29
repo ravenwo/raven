@@ -1,22 +1,4 @@
 #!/bin/sh
-# Raven for Discord Phoenix on macOS: installer, launcher updater, uninstaller.
-#
-# Usage:
-#   raven-macos.sh [--payload <dir>] [--discord <Discord Phoenix.app>] [--yes]
-#   raven-macos.sh --launcher-only <Discord Phoenix.app>
-#   raven-macos.sh --uninstall [--yes]
-#   raven-macos.sh --version
-#
-# Install mode copies the loader and plugins that sit beside this script (the
-# payload folder, or the folder this script is in) into
-# ~/Library/Application Support/Raven, makes a copy of Discord Phoenix.app
-# named Raven.app, points its Info.plist LSEnvironment at the loader, ad-hoc
-# signs it so dyld loads the loader, and installs it to ~/Applications (or
-# /Applications when that folder is writable). Raven.app keeps its own
-# script at Contents/MacOS/raven, which the runtime reads `home=`, `discord=`
-# and `site=` from.
-#
-# The release build replaces @RAVEN_VERSION@ in this file with the version.
 
 version='@RAVEN_VERSION@'
 
@@ -107,12 +89,10 @@ done
 
 [ "$(uname -s)" = 'Darwin' ] || die 'this installer runs on macOS only'
 
-# Single-quoted shell value, for launcher lines the runtime reads.
 shell_quote() {
     printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
-# Decimal CRC-32 of a file, the same crc32fast::hash gives the runtime.
 crc32_of() {
     if command -v python3 >/dev/null 2>&1; then
         python3 -c 'import sys, zlib; print(zlib.crc32(open(sys.argv[1], "rb").read()) & 0xffffffff)' "$1"
@@ -153,11 +133,6 @@ write_entitlements() {
 PLIST
 }
 
-# Writes <Raven.app>/Contents/MacOS/raven. The in-app updater reads `discord`,
-# `site` and `home` from this file (recovery.rs `script_value`), so the
-# assignments stay single-quoted at column 0. `$1` is the bundle folder to
-# write into; `$2` (default `$1`) is the final Raven.app path the launcher opens,
-# which differs while a fresh copy is still staged.
 write_launcher() {
     app="${2:-$1}"
     dest="$1/Contents/MacOS/raven"
@@ -189,7 +164,6 @@ plist_set_string() {
     fi
 }
 
-# Points Raven.app's Info.plist at the loader and makes it a separate app.
 edit_info_plist() {
     plist="$1/Contents/Info.plist"
     [ -f "$plist" ] || die "Discord Phoenix has no Info.plist at $plist"
@@ -260,7 +234,6 @@ install_raven() {
 
     mkdir -p "$home" || die "cannot create $home"
 
-    # 1. The loader, ad-hoc signed so dyld accepts it.
     cp -f "$payload/$asset" "$loader.installing" || die "cannot copy $asset to $home"
     if ! /usr/bin/codesign --force --sign - "$loader.installing" >/dev/null 2>&1; then
         rm -f "$loader.installing"
@@ -270,7 +243,6 @@ install_raven() {
     printf '%s\n' "$version" > "$home/version"
     record_installer_crc
 
-    # 2. Plugins and the Liquid Glass theme, where the runtime reads them.
     if [ -d "$payload/plugins" ]; then
         mkdir -p "$rendered_discord/plugins"
         for plugin in "$payload"/plugins/*.wasm "$payload"/plugins/*.json; do
@@ -284,7 +256,6 @@ install_raven() {
         fi
     fi
 
-    # 3. Raven.app: a copy of Discord Phoenix with the loader in LSEnvironment.
     write_entitlements "$home/Raven.entitlements"
     staging="$home/Raven.app"
     rm -rf "$staging"
@@ -319,8 +290,6 @@ update_launcher_only() {
         fi
     done
     [ -n "$target" ] || die 'Raven.app is not installed'
-    # Keep the update site the installed launcher names (a prerelease channel
-    # sets its own), unless the caller passed RAVEN_SITE.
     if [ -z "$site" ] && [ -f "$target/Contents/MacOS/raven" ]; then
         site=$(sed -n "s/^site='\(.*\)'$/\1/p" "$target/Contents/MacOS/raven" | head -n 1)
     fi

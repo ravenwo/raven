@@ -1,6 +1,3 @@
-//! Checks a theme a user imports from a file or a link and saves it into the
-//! themes folder under a safe name.
-
 use std::{
     fs,
     io::{self, Write as _},
@@ -9,11 +6,8 @@ use std::{
 
 use crate::{spec::ThemeSpec, store::valid_theme_file};
 
-/// The largest theme accepted. Real themes are a few kilobytes of variables.
 pub const MAX_THEME_BYTES: usize = 1 << 20;
 
-/// File stems longer than this are cut, so a long URL cannot make a name the
-/// file system refuses.
 const MAX_STEM: usize = 64;
 
 #[derive(Debug, flub::Error)]
@@ -42,7 +36,6 @@ pub enum ImportError {
     BadName { file: String },
 }
 
-/// A theme that parsed and themes something, ready to save as `file`.
 #[derive(Debug)]
 pub struct Imported {
     pub file: String,
@@ -50,8 +43,6 @@ pub struct Imported {
     pub spec: ThemeSpec,
 }
 
-/// The file name a link or a picked path ends in, without its query or
-/// fragment.
 #[must_use]
 pub fn source_name(source: &str) -> &str {
     let end = source.find(['?', '#']).unwrap_or(source.len());
@@ -59,8 +50,6 @@ pub fn source_name(source: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-/// Keeps letters, digits, `-` and `_`, turns spaces and dots into single
-/// dashes, and drops everything else.
 fn slug(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
@@ -79,13 +68,10 @@ fn slug(text: &str) -> String {
     cut.to_owned()
 }
 
-/// Whether `name` holds a JSON manifest rather than a stylesheet.
 fn is_json(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".json")
 }
 
-/// A safe `<stem>.theme.css` or `<stem>.theme.json` name for a theme imported
-/// as `name`, falling back to the theme's own `@name` and then to `theme`.
 #[must_use]
 pub fn theme_file_name(name: &str, meta_name: &str) -> String {
     let lower = name.to_ascii_lowercase();
@@ -106,8 +92,6 @@ pub fn theme_file_name(name: &str, meta_name: &str) -> String {
     format!("{stem}.{ext}")
 }
 
-/// Parses `bytes` imported as `name` (a file name or link) and names it, or
-/// says why it is not a theme.
 pub fn prepare(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
     if bytes.len() > MAX_THEME_BYTES {
         return Err(ImportError::TooLarge);
@@ -132,8 +116,6 @@ pub fn prepare(name: &str, bytes: &[u8]) -> Result<Imported, ImportError> {
     })
 }
 
-/// Writes `theme` into `dir` through a temporary file, replacing a theme of
-/// the same name. Returns whether one was replaced.
 pub fn save(dir: &Path, theme: &Imported) -> Result<bool, ImportError> {
     let file = &theme.file;
     if !valid_theme_file(file) {
@@ -158,7 +140,6 @@ pub fn save(dir: &Path, theme: &Imported) -> Result<bool, ImportError> {
     Ok(replaced)
 }
 
-/// Removes theme `file` from `dir`.
 pub fn delete(dir: &Path, file: &str) -> Result<(), ImportError> {
     if !valid_theme_file(file) {
         return Err(ImportError::BadName {

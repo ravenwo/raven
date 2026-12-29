@@ -1,6 +1,3 @@
-//! The menu a GIF in the GIF picker opens on a right click, built on
-//! mana-html's hosted `ContextMenu`, and the GIF it opens on.
-
 use std::ops::Range;
 
 use crate::{
@@ -19,53 +16,32 @@ use crate::{
     one, only,
 };
 
-/// Room the runtime reserves for a hosted menu item.
 pub const ITEM_CAP: usize = 0x200;
-/// Room the runtime reserves for a hosted `ContextMenu`.
 pub const MENU_CAP: usize = 0x200;
-/// Room the runtime reserves for an item's entry, which takes the handler.
 pub const ENTRY_CAP: usize = 0x100;
-/// Room the runtime reserves for the icon `with_icon` reads.
 pub const ICON_CAP: usize = 0x20;
 
-/// The id of the menu's own "Copy Link" row.
 const COPY_LINK: &[u8] = b"gif-picker-copy-link";
-/// The id of the menu's "Favorite" row, which a second, copy-only menu lacks.
 const FAVORITE: &[u8] = b"gif-picker-favorite";
-/// The id of the element a picker GIF's menu hangs on.
 const RESULT_MENU: &[u8] = b"gif-result-menu";
 
-/// The GIF picker's menu builder and the hosted item constructors its "Copy
-/// Link" row goes through.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GifMenu {
-    /// `build(out, url: &String) -> out`, the `ContextMenu` built in `out`.
     pub build: usize,
-    /// `item_new(out, id, id_len, label: &SharedString) -> out`.
     pub item_new: usize,
-    /// `with_icon(out, item, &icon) -> out`.
     pub with_icon: usize,
-    /// The icon `with_icon` reads: this word first, the icon's `u16` at
-    /// `icon`.
     pub icon_tag: u64,
     pub icon: usize,
-    /// `on_click(out, entry, rc, vtable) -> out`, moving the item's entry at
-    /// `entry`, `entry_size` bytes, with the `Rc<dyn Fn>` set.
     pub on_click: usize,
     pub entry: usize,
     pub entry_size: usize,
-    /// `push(out, menu, item) -> out`, moving the menu and the item in and the
-    /// menu out.
     pub push: usize,
     pub item_size: usize,
     pub menu_size: usize,
 }
 
-/// `GifItem`, the picker's GIF, and its clone, which the tile render makes of
-/// each GIF it draws.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GifItem {
-    /// `clone(out, item) -> out`.
     pub clone: usize,
     pub url: usize,
     pub src: usize,
@@ -74,7 +50,6 @@ pub struct GifItem {
     pub height: usize,
 }
 
-/// The four argument registers every function here takes.
 fn args(ix: &Index<'_>) -> Found<[Reg; 4]> {
     match [0, 1, 2, 3].map(|n| ix.isa.arg(n)) {
         [Some(first), Some(second), Some(third), Some(fourth)] => {
@@ -88,7 +63,6 @@ fn val(regs: &Regs, reg: Reg) -> Val {
     regs[usize::from(reg)]
 }
 
-/// The stack slot `value` points at.
 const fn slot(value: Val) -> Option<isize> {
     match value {
         Val::Stack(at) => Some(at),
@@ -96,7 +70,6 @@ const fn slot(value: Val) -> Option<isize> {
     }
 }
 
-/// The one function loading `text`, and the address it loads.
 fn loaded_once(ix: &Index<'_>, text: &[u8], what: &str) -> Found<(usize, usize)> {
     only(
         ix.text(text)
@@ -111,9 +84,6 @@ fn loaded_once(ix: &Index<'_>, text: &[u8], what: &str) -> Found<(usize, usize)>
     )
 }
 
-/// The function loading Copy Link's id, and that id. Builds from 101557 also
-/// build a copy-only menu, so the picker's is the one loading Favorite's id
-/// too, or called by the one that does.
 fn builder(ix: &Index<'_>) -> Found<(usize, usize)> {
     let loads = ix
         .text(COPY_LINK)
@@ -127,7 +97,6 @@ fn builder(ix: &Index<'_>) -> Found<(usize, usize)> {
     if loads.len() <= 1 {
         return only(loads, "GIF picker menu builder");
     }
-    // Windows pools the ids without a NUL, where `literal` finds no start.
     let favorites = ix
         .text(FAVORITE)
         .into_iter()
@@ -135,8 +104,6 @@ fn builder(ix: &Index<'_>) -> Found<(usize, usize)> {
         .chain(ix.literal(FAVORITE).iter().copied())
         .map(|func| func.start)
         .collect::<Vec<_>>();
-    // Windows x64 builds the Copy Link menu in a helper the picker's builder
-    // calls before adding Favorite.
     let picks = |build: usize| {
         favorites.contains(&build)
             || ix.func(build).is_ok_and(|func| {
@@ -154,7 +121,6 @@ fn builder(ix: &Index<'_>) -> Found<(usize, usize)> {
     )
 }
 
-/// Each call's step and target.
 fn calls(steps: &[Step]) -> Vec<(usize, usize)> {
     steps
         .iter()
@@ -166,7 +132,6 @@ fn calls(steps: &[Step]) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// A store into a stack slot: the field, its size, and what it wrote.
 struct Stored {
     field: isize,
     size: u8,
@@ -174,7 +139,6 @@ struct Stored {
     imm: Option<u64>,
 }
 
-/// The stores into the stack slot `base` in `steps[range]`.
 fn stores_into(steps: &[Step], regs: &[Regs], range: Range<usize>, base: isize) -> Vec<Stored> {
     range
         .filter_map(|at| {
@@ -201,20 +165,6 @@ fn stores_into(steps: &[Step], regs: &[Regs], range: Range<usize>, base: isize) 
         .collect()
 }
 
-/// The builder is the one function naming "Copy Link"'s id. It builds that
-/// row `item_new(id) -> with_icon(icon) -> on_click(closure)` and pushes it
-/// into the menu it returns:
-///
-/// ```text
-/// lea rsi, [id]; push 0x14; pop rdx; lea rcx, [label]; call item_new
-/// mov word ptr [icon + 8], 0x177; mov qword ptr [icon], 6
-/// lea rdi, [b]; lea rsi, [item]; lea rdx, [icon]; call with_icon
-/// lea rdi, [item]; lea rsi, [b]; mov rdx, rsp; call on_click::<F>
-/// mov rdi, rbx; lea rsi, [menu]; lea rdx, [item]; call push
-/// ```
-///
-/// `on_click::<F>` is the closure's own copy, so [`setter`] finds the
-/// handler setter it ends in.
 pub fn gif_menu(ix: &Index<'_>) -> Found<GifMenu> {
     let [out, first, second, _] = args(ix)?;
     let (id, build) = builder(ix)?;
@@ -230,8 +180,6 @@ pub fn gif_menu(ix: &Index<'_>) -> Found<GifMenu> {
         .ok_or("GIF picker menu: no item named Copy Link's id")?;
     let (new_at, item_new) = calls[named];
     let item = slot(val(&regs[new_at], out)).ok_or("GIF picker menu: the item is not a local")?;
-    // 2.0.101321 pushes into a local menu and extends it into the return slot
-    // after.
     let &[
         (icon_at, with_icon),
         (click_at, wrapper),
@@ -295,16 +243,6 @@ pub fn gif_menu(ix: &Index<'_>) -> Found<GifMenu> {
     })
 }
 
-/// The handler setter behind the closure's `on_click::<F>`, with the entry it
-/// moves, as `(setter, entry, size)`. The wrapper copies the item's entry to
-/// a local, its last word through a register, and hands it to a callee that
-/// boxes the closure and calls the setter with its `Rc` and vtable:
-///
-/// ```text
-/// mov rax, [item + entry + size - 8]; lea rsi, [local]; mov [rsi + size - 8], rax
-/// call box::<F>
-///    lea rcx, [vtable]; call on_click
-/// ```
 fn setter(ix: &Index<'_>, wrapper: usize) -> Found<(usize, usize, usize)> {
     let [_, first, _, fourth] = args(ix)?;
     let steps = seeded_steps(ix, ix.func(wrapper)?.flat_steps(), &[(first, 0)]);
@@ -329,7 +267,6 @@ fn setter(ix: &Index<'_>, wrapper: usize) -> Found<(usize, usize, usize)> {
                 let entry = usize::try_from(from - field).ok()?;
                 return Some((entry, usize::try_from(field).ok()? + 8, callee));
             }
-            // macOS x64 copies the whole entry with `rep movsb`.
             copied
                 .iter()
                 .filter(|copy| copy.step < at && slot(copy.dest) == Some(local))
@@ -352,8 +289,6 @@ fn setter(ix: &Index<'_>, wrapper: usize) -> Found<(usize, usize, usize)> {
     Ok((setter, entry, size))
 }
 
-/// The item and menu sizes from `push`'s copies, as `(item, menu)`: the
-/// menu's is the one into the return slot, every other one an item's.
 fn push_sizes(ix: &Index<'_>, push: usize) -> Found<(usize, usize)> {
     let [out, ..] = args(ix)?;
     let steps = seeded_steps(ix, ix.func(push)?.flat_steps(), &[(out, 0)]);
@@ -371,7 +306,6 @@ fn push_sizes(ix: &Index<'_>, push: usize) -> Found<(usize, usize)> {
     Ok((item, menu))
 }
 
-/// `GifItem`'s field offsets.
 struct Fields {
     url: usize,
     src: usize,
@@ -380,7 +314,6 @@ struct Fields {
     height: usize,
 }
 
-/// `GifItem`'s fields from its serializer.
 fn serde_fields(ix: &Index<'_>) -> Found<Fields> {
     let names: [&[u8]; 6] = [b"url", b"src", b"gif_src", b"width", b"height", b"video"];
     let fields = serde_layout::serializer(ix, b"GifItem", &names)?.steps();
@@ -402,10 +335,6 @@ fn serde_fields(ix: &Index<'_>) -> Found<Fields> {
     Ok(found)
 }
 
-/// `GifItem`'s fields from what the tile render hands its menu, on builds
-/// from 101321, which dropped `GifItem`'s serde impl. `pick(out, &gif)`
-/// clones the url, tests src's text, takes `gif_src` unless it is empty, and
-/// copies width and height as one word.
 fn picked_fields(ix: &Index<'_>, render: usize, menu_name: usize) -> Found<Fields> {
     let [_, second, _, fourth] = args(ix)?;
     let steps = seeded_steps(ix, ix.func(render)?.flat_steps(), &[(fourth, 0)]);
@@ -469,19 +398,6 @@ fn picked_fields(ix: &Index<'_>, render: usize, menu_name: usize) -> Found<Field
     })
 }
 
-/// `GifItem`'s fields from its serializer, and its clone from the tile render.
-///
-/// The render hangs the menu on each GIF. It clones the GIF into a local, then
-/// clones that local's url for the menu just before naming it:
-///
-/// ```text
-/// lea rdi, [gif]; mov rsi, item; call GifItem::clone
-/// lea rdi, [url]; lea rsi, [gif + url]; call String::clone
-/// lea rax, ["gif-result-menu"]
-/// ```
-///
-/// From build 100825 the render borrows the GIF as its fourth argument, and
-/// each caller clones it into a local and moves that into the slot it passes.
 pub fn gif_item(ix: &Index<'_>) -> Found<GifItem> {
     let [out, first, _, fourth] = args(ix)?;
     let (menu_name, render) = loaded_once(ix, RESULT_MENU, "GIF tile render")?;
@@ -545,8 +461,6 @@ pub fn gif_item(ix: &Index<'_>) -> Found<GifItem> {
     })
 }
 
-/// `value` at `steps[at]`, following each reload of a spilled word back to
-/// the last store into its slot before it.
 fn unspilled(steps: &[Step], regs: &[Regs], mut at: usize, mut value: Val) -> Val {
     for _ in 0..4 {
         let Val::Spilled { slot: spill, bias } = value else {
@@ -580,9 +494,6 @@ fn unspilled(steps: &[Step], regs: &[Regs], mut at: usize, mut value: Val) -> Va
     Val::Unknown
 }
 
-/// The clone each caller of the tile render makes of the GIF it lends it:
-/// `clone(local)`, then that local, or a copy of it, passed as the render's
-/// fourth argument.
 fn borrowed_clone(
     ix: &Index<'_>,
     render: usize,
@@ -602,8 +513,6 @@ fn borrowed_clone(
         let Some(lent) = slot(unspilled(&steps, &regs, call, val(&regs[call], fourth))) else {
             continue;
         };
-        // The local the GIF was cloned into: the lent slot, or the source of a
-        // copy into it.
         let mut cloned = vec![lent];
         let copied = copies(ix, &steps[..call], &regs[..call]);
         while let Some(src) = copied.iter().find_map(|copy| {
@@ -617,7 +526,6 @@ fn borrowed_clone(
             if !slot(val(&regs[at], out)).is_some_and(|at| cloned.contains(&at)) {
                 continue;
             }
-            // From 101321 some callers clone through `Option<&GifItem>::cloned`.
             let inner = ix
                 .func(callee)
                 .map_or_else(|_| Vec::new(), |func| func.calls());
@@ -636,7 +544,6 @@ fn borrowed_clone(
     only(found, "GIF tile render callers' GifItem clone")
 }
 
-/// Whether `clone(out, item)` stores the `u32` width and height into `out`.
 fn copies_size(ix: &Index<'_>, clone: usize, width: usize, height: usize) -> Found<bool> {
     let [out, ..] = args(ix)?;
     let steps = seeded_steps(ix, ix.func(clone)?.flat_steps(), &[(out, 0)]);

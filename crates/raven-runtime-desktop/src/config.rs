@@ -1,7 +1,3 @@
-//! `launcher.conf` in Raven's home: `key=value` lines that the launchers
-//! read too (`crates/raven-launcher`, `scripts/raven-{linux,macos}.sh`), so it stays
-//! plain enough for `/bin/sh` and needs no parser crate there.
-
 use std::{
     path::PathBuf,
     sync::{Mutex, PoisonError},
@@ -11,23 +7,13 @@ use raven_runtime::update::Channel;
 use raven_ui_desktop::Autostart;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// The launcher.conf keys are flags by design, apart from the channel; the
-// launchers read them as plain booleans.
 #[expect(clippy::struct_excessive_bools, reason = "the config's keys are flags")]
 pub struct LauncherConfig {
-    /// The first-launch modal was answered or dismissed.
     pub onboarded: bool,
-    /// The OS starts Raven's launcher at login.
     pub auto_start: bool,
-    /// Windows opens Discord in the tray at login.
     pub start_minimized: bool,
-    /// The launcher downloads a newer loader before each start.
     pub auto_update: bool,
-    /// The loader rewrites `build_expiry`'s state so the build never reads
-    /// as expired. On by default; an alpha install outlives its build stamp.
     pub patch_build_expiry: bool,
-    /// Where the launcher fetches the loader from on its next start, which
-    /// the runtime's update checks follow from then on.
     pub channel: Channel,
 }
 
@@ -45,7 +31,6 @@ impl Default for LauncherConfig {
 }
 
 impl LauncherConfig {
-    /// Reads `text`, keeping the default for every key it lacks or can't read.
     #[must_use]
     pub fn parse(text: &str) -> Self {
         let mut config = Self::default();
@@ -103,9 +88,6 @@ fn path() -> Option<PathBuf> {
     raven_runtime::state().map(|state| state.home.join("launcher.conf"))
 }
 
-/// The config in `home`, for the startup paths that run before the runtime's
-/// state exists: the defaults when no config exists yet, `None` when one
-/// exists but cannot be read.
 #[must_use]
 pub fn read(home: &std::path::Path) -> Option<LauncherConfig> {
     match std::fs::read_to_string(home.join("launcher.conf")) {
@@ -115,18 +97,12 @@ pub fn read(home: &std::path::Path) -> Option<LauncherConfig> {
     }
 }
 
-/// The file as last read or written, since the settings page reads it every
-/// frame.
 static CURRENT: Mutex<Option<LauncherConfig>> = Mutex::new(None);
 
-/// Keeps config and login entry writes in order across save workers.
 static SAVE: Mutex<()> = Mutex::new(());
 
-/// Set when the config file exists but could not be read, so save refuses to
-/// overwrite a file whose contents were never seen.
 static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The saved config, or the defaults when there is none yet.
 pub fn load() -> LauncherConfig {
     *CURRENT
         .lock()
@@ -149,13 +125,11 @@ fn load_from_disk() -> LauncherConfig {
     )
 }
 
-/// Changes the config [`load`] returns from now on, without saving it.
 pub fn update(change: impl FnOnce(&mut LauncherConfig)) {
     let mut current = CURRENT.lock().unwrap_or_else(PoisonError::into_inner);
     change(current.get_or_insert_with(load_from_disk));
 }
 
-/// Writes the current config and updates the OS login entry to match it.
 fn save() -> Result<(), String> {
     let _writing = SAVE.lock().unwrap_or_else(PoisonError::into_inner);
     let config = load();
@@ -163,8 +137,6 @@ fn save() -> Result<(), String> {
         return Err("launcher.conf could not be read, leaving it untouched".to_owned());
     }
     let path = path().ok_or("the runtime has not started")?;
-    // Written aside and moved, so a crash mid-write never leaves a partial
-    // config a next start would read without its keys.
     let tmp = path.with_extension("conf.tmp");
     std::fs::write(&tmp, config.render())
         .and_then(|()| std::fs::rename(&tmp, &path))
@@ -172,8 +144,6 @@ fn save() -> Result<(), String> {
     raven_ui_desktop::set_autostart(config.autostart()).map_err(|err| err.to_string())
 }
 
-/// Saves `channel` as the one the launcher starts from next, keeping the
-/// old one when it can't be saved. Blocks on the file and login entry.
 pub fn save_channel(channel: Channel) -> Result<(), String> {
     let before = load().channel;
     update(|config| config.channel = channel);
@@ -182,7 +152,6 @@ pub fn save_channel(channel: Channel) -> Result<(), String> {
     Ok(())
 }
 
-/// Saves the current config, logging and toasting what failed.
 pub fn save_or_report() {
     if let Err(err) = save() {
         log::warn!("launcher.conf: {err}");

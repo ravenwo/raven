@@ -1,13 +1,3 @@
-//! Discord's own mute, deafen and leave-voice entry points, for
-//! `raven.discord.voice`.
-//!
-//! Each starts its op a few single-caller steps below the buttons. Walking up
-//! from the op's type name, mute and deafen end at the first function not
-//! called from exactly one place: click listeners call it, or on Windows only
-//! a table of function pointers holds it. Leaving ends below the small
-//! function passing the `"leave voice"` label, its only caller. Mute and deafen
-//! take `(source: u8, cx: &mut App)`, leaving `(cx, label: *const u8, len)`.
-
 use crate::{
     Found,
     index::{Func, Index},
@@ -21,8 +11,6 @@ const MUTE_OP: &[u8] = b"discord_desktop_voice::voice::mute_toggles::voice_op<di
 const DEAFEN_OP: &[u8] = b"discord_desktop_voice::voice::mute_toggles::voice_op<discord_desktop_voice::voice::mute_toggles::toggle_deafen::";
 const LEAVE_OP: &[u8] = b"discord_desktop_voice::voice::op_runner::run<discord_desktop_voice::voice::op_runner::account_op_then<discord_desktop_voice::voice::watch_and_leave::op_offering_feedback<discord_desktop_voice::voice::watch_and_leave::disconnect::";
 pub const LEAVE_LABEL: &str = "leave voice";
-/// The largest click listener calling a toggle entry, a tail call of 12 to
-/// 18 bytes on the pinned builds.
 const LISTENER: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -44,9 +32,6 @@ pub fn voice_controls(ix: &Index<'_>) -> Found<VoiceControls> {
     Ok(found)
 }
 
-/// The toggle entry: two or more click listeners call it (Linux and macOS),
-/// or nothing calls it and exactly one function takes its address, Windows'
-/// table of the buttons' functions.
 fn toggle(ix: &Index<'_>, op: &[u8]) -> Found<usize> {
     let func = walk(ix, op, |_| false)?;
     let callers = func
@@ -67,7 +52,6 @@ fn toggle(ix: &Index<'_>, op: &[u8]) -> Found<usize> {
     }
 }
 
-/// The leave entry, whose callers all load the `"leave voice"` label.
 fn leave(ix: &Index<'_>) -> Found<usize> {
     let labelled = ix.literal(LEAVE_LABEL.as_bytes());
     let is_label = |func: &Func<'_>| labelled.iter().any(|label| label.start == func.start);
@@ -83,8 +67,6 @@ fn leave(ix: &Index<'_>) -> Found<usize> {
     }
 }
 
-/// Walks up from the op's task while each function has exactly one caller,
-/// stopping below a caller `stop` picks.
 fn walk<'ix>(ix: &'ix Index<'ix>, op: &[u8], stop: impl Fn(&Func<'_>) -> bool) -> Found<Func<'ix>> {
     let mut func = ix.literal(op).one("a voice op")?;
     for _ in 0..6 {

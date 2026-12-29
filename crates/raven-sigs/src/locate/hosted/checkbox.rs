@@ -1,9 +1,3 @@
-//! Discord's `hosted::Checkbox`, the box with its label beside it.
-//!
-//! Read off a dialog that builds one by `new(id, label, checked)`, sets a
-//! flag byte in place, then `on_change`, and hands it to a `div.child`
-//! wrapper that calls `into_any_element`.
-
 use crate::{
     Found,
     index::{
@@ -22,36 +16,22 @@ use crate::{
     },
 };
 
-/// Dialogs building a checked `Checkbox`. 101056 inlines the leave group DM
-/// one.
 const ANCHORS: [&[u8]; 3] = [
     b"leave-group-dm-silently",
     b"suppressed-dont-show-again",
     b"ptt-permission-dont-show-again",
 ];
-/// The type names `into_any_element` gives the component.
 const NAMES: [&[u8]; 2] = [b"leyline::hosted::Checkbox", b"mana_html::hosted::Checkbox"];
 
-/// Discord's `Checkbox` builders. Each takes its return slot first.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Checkbox {
-    /// `Checkbox::new(sret, id ptr, id len, &label, checked)`, keeping the id
-    /// as a `&'static str`, moving the label `SharedString` and taking
-    /// `checked` as a bool.
     pub new: usize,
-    /// `into_any_element(sret, &self, &Location)`.
     pub into_any: usize,
-    /// `Option<Rc<dyn Fn(bool, &mut Window, &mut App)>>`, data pointer and
-    /// then vtable. The bool is the one the host's `CheckboxMsg` carries.
     pub on_change: usize,
-    /// The bool the leave group DM and "don't show again" checkboxes set to
-    /// true in place right after `new`.
     pub flag: usize,
     pub size: usize,
 }
 
-/// The builders, or `None` on a build that inlines `new`, which then has
-/// none to call.
 pub fn checkbox(ix: &Index<'_>) -> Found<Option<Checkbox>> {
     let mut misses = Vec::new();
     let mut inlines = false;
@@ -98,8 +78,6 @@ fn read(ix: &Index<'_>, anchor: &[u8]) -> Found<Option<Checkbox>> {
         .ok_or("Checkbox::on_change not found")?;
     let set = &calls[set];
 
-    // The flag's byte goes straight into the frame in between, beside drop
-    // flags Windows keeps past the Checkbox.
     let flag = steps
         .iter()
         .zip(&regs)
@@ -137,8 +115,6 @@ fn read(ix: &Index<'_>, anchor: &[u8]) -> Found<Option<Checkbox>> {
         ));
     };
 
-    // The wrapper takes what `on_change` returned as the child. macOS arm64
-    // 2498 copies the Checkbox with `memcpy` first, which takes it too.
     let into_any = calls
         .iter()
         .skip_while(|call| call.at <= set.at)
@@ -171,10 +147,6 @@ fn read(ix: &Index<'_>, anchor: &[u8]) -> Found<Option<Checkbox>> {
     }))
 }
 
-/// The flag a setter stores from its bool argument into the Checkbox in its
-/// first argument, set to true by a call before `on_change`. macOS x86-64
-/// 2.0.101557 keeps the setter, which moves the Checkbox into its return slot
-/// as `memcpy` calls between also do.
 fn set_flag(ix: &Index<'_>, calls: &[Site], built: Val, size: usize) -> Vec<usize> {
     let (Some(this), Some(value)) = (ix.isa.slot_arg(0), ix.isa.slot_arg(1)) else {
         return Vec::new();
@@ -213,7 +185,6 @@ fn set_flag(ix: &Index<'_>, calls: &[Site], built: Val, size: usize) -> Vec<usiz
     found
 }
 
-/// The calls in `steps` from `from` on, with their return slots.
 fn slotted(ix: &Index<'_>, steps: &[Step], regs: &[Regs], from: usize) -> Vec<Site> {
     let slot = ix.isa.slot();
     steps
@@ -237,8 +208,6 @@ fn slotted(ix: &Index<'_>, steps: &[Step], regs: &[Regs], from: usize) -> Vec<Si
         .collect()
 }
 
-/// Whether `func` loads one of [`NAMES`] and its length, rather than the
-/// `CheckboxGroup` or `CheckboxMsg` names that share the prefix.
 fn names_checkbox(ix: &Index<'_>, func: &Func<'_>) -> bool {
     let steps = func.flat_steps();
     let regs = regs_of(ix, &steps);
@@ -266,7 +235,6 @@ fn names_checkbox(ix: &Index<'_>, func: &Func<'_>) -> bool {
     })
 }
 
-/// A call with the return slot it passes and where it sits.
 struct Site {
     at: usize,
     slot: Val,

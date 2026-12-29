@@ -1,5 +1,3 @@
-//! What draws the server list's entries.
-
 use raven_hook::arm64::Insn;
 
 use crate::{
@@ -9,50 +7,26 @@ use crate::{
     one,
 };
 
-/// Home's element id, the server list's first entry.
 pub const HOME: &[u8] = b"rail-home";
-/// A server folder's element id.
 pub const FOLDER: &[u8] = b"rail-folder";
-/// The list's element id, which the server list's render names it with.
 pub const LIST: &[u8] = b"rail-list";
-/// The list state's source, whose `RefCell` borrow panics `remeasure` names.
 const LIST_SOURCE: &str = "virtual_list/state.rs";
-/// The places that draw an entry, all in the server list's own code with its
-/// `Rail`: the list's closure and two others that look an entry up first,
-/// which macOS builds fold into one. Build 101557 draws through five closures,
-/// one per kind of entry.
 const ENTRY_CALLERS: std::ops::RangeInclusive<usize> = 2..=5;
-/// What a hashbrown table's control bytes span past its bucket mask: one, and
-/// a group, 16 bytes with SSE2 on x86-64 and 8 on arm64.
 const fn ctrl_tail(isa: Isa) -> isize {
     if matches!(isa, Isa::Aarch64) { 9 } else { 17 }
 }
 
-/// The server list's `ListState`, and the method that forgets the heights it
-/// measured for its entries.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct List {
-    /// `fn(out: &mut Div, &Rail, window, cx) -> out`, the server list's render.
     pub render: usize,
-    /// Where `Rail` keeps its `ListState`, a pointer to the box of an
-    /// `Rc<RefCell<_>>`.
     pub field: isize,
-    /// Where that box keeps the `RefCell`'s borrow count.
     pub borrow: isize,
-    /// `ListState::remeasure(&self)`, which lays every entry out anew.
     pub remeasure: usize,
 }
 
-/// `fn(out: &mut AnyElement, &Rail, index: usize, u32, bool, window, cx) ->
-/// out`, which draws the server list's entry `index`: Home first, then the
-/// notifications, the servers and the folders.
-///
-/// It is the one function that loads both Home's and a folder's element ids,
-/// with `ENTRY_CALLERS` callers.
 pub fn item(ix: &Index<'_>) -> Found<usize> {
     let home = loader(ix, HOME)?;
     let folder = loader(ix, FOLDER)?;
-    // Build 2383 draws folders in a callee of the entry's own.
     let outlined = || {
         ix.func(folder)
             .is_ok_and(|folder| folder.callers().iter().all(|caller| caller.start == home))
@@ -72,13 +46,6 @@ pub fn item(ix: &Index<'_>) -> Found<usize> {
     Ok(home)
 }
 
-/// The server list's render, the field its `ListState` sits in and the
-/// method that forgets the heights it measured.
-///
-/// The render calls a few of the list's methods with the field's address.
-/// Each opens with the `RefCell`'s borrow check. Among the functions in
-/// `LIST_SOURCE`, `remeasure` is the one that borrows the state mutably and
-/// fills a table's control bytes with `0xFF`, emptying the heights it keeps.
 pub fn list(ix: &Index<'_>) -> Found<List> {
     let render = loader(ix, LIST)?;
     ix.func(render)?
@@ -86,7 +53,6 @@ pub fn list(ix: &Index<'_>) -> Found<List> {
         .one("the server list render's caller")?;
     let this = ix.isa.slot_arg(0).ok_or("no register for self")?;
     let first = ix.isa.arg(0).ok_or("no register for the first argument")?;
-    // `first = &self.field`, then a call with it.
     let mut field_arg = None;
     let mut methods = Vec::new();
     flow::follow(
@@ -133,11 +99,6 @@ pub fn list(ix: &Index<'_>) -> Found<List> {
     })
 }
 
-/// Where a method of a `ListState` keeps its `RefCell`'s borrow count,
-/// whether it borrows mutably, and the register holding the state: `s =
-/// [self]`, then `[s+b]` checked against 0 and set to -1, or loaded and
-/// checked against `isize::MAX`. Both checks read through `s`, so they stop at
-/// its first write or call.
 fn borrows(ix: &Index<'_>, func: usize) -> Option<(isize, bool, Reg)> {
     let first = ix.isa.arg(0)?;
     let head = ix.func(func).ok()?.head(24);
@@ -167,7 +128,6 @@ fn borrows(ix: &Index<'_>, func: usize) -> Option<(isize, bool, Reg)> {
     {
         return Some((offset, true, state));
     }
-    // arm64 may load the `isize::MAX` it compares with before the count.
     let count_at = rest
         .iter()
         .position(|step| matches!(step.op, Op::Load { base, size: 8, .. } if base == state))?;
@@ -186,8 +146,6 @@ fn borrows(ix: &Index<'_>, func: usize) -> Option<(isize, bool, Reg)> {
     }
 }
 
-/// Whether arm64 code takes the borrow count `[state + offset]` it loaded into
-/// `count`: `cbnz count` away, then -1 stored back through a register.
 fn taken_if_zero(steps: &[Step], count: Reg, state: Reg, offset: isize) -> bool {
     let Some((first, rest)) = steps.split_first() else {
         return false;
@@ -199,8 +157,6 @@ fn taken_if_zero(steps: &[Step], count: Reg, state: Reg, offset: isize) -> bool 
         })
 }
 
-/// Whether `count`, loaded at `steps[count_at]`, is compared with
-/// `isize::MAX` set in another register, before either changes.
 fn compared_to_max(ix: &Index<'_>, steps: &[Step], count_at: usize, count: Reg) -> bool {
     let after = until_written(&steps[count_at + 1..], count);
     after.iter().enumerate().any(|(at, cmp)| {
@@ -213,7 +169,6 @@ fn compared_to_max(ix: &Index<'_>, steps: &[Step], count_at: usize, count: Reg) 
     })
 }
 
-/// Whether `step` is a `cmp` of registers `a` and `b`, either way round.
 fn compares(ix: &Index<'_>, step: &Step, a: Reg, b: Reg) -> bool {
     use iced_x86::{Decoder, DecoderOptions, Mnemonic, Register};
     let operands = match step.native {
@@ -236,11 +191,6 @@ fn compares(ix: &Index<'_>, step: &Step, a: Reg, b: Reg) -> bool {
     operands == (Some(a), Some(b)) || operands == (Some(b), Some(a))
 }
 
-/// Whether `steps` empty a hashbrown table kept in the state, as
-/// `RawTable::clear` does: `memset(ctrl, 0xFF, bucket_mask + ctrl_tail)` with
-/// `ctrl = [s + c]` and `bucket_mask = [s + c + 8]`, `s` the borrowed state.
-/// `s` holds the state from the borrow to the call, with no call before it, and
-/// each argument keeps its value until the call.
 fn clears(ix: &Index<'_>, steps: &[Step], state: Reg) -> bool {
     let (Some(first), Some(table), Some(fill), Some(len)) =
         (ix.isa.arg(0), ix.isa.arg(0), ix.isa.arg(1), ix.isa.arg(2))
@@ -307,12 +257,10 @@ fn clears(ix: &Index<'_>, steps: &[Step], state: Reg) -> bool {
    })
 }
 
-/// Where the `jmp [slot]` thunk at `target` leads, or `target` itself.
 fn through_thunk(ix: &Index<'_>, target: usize) -> usize {
     let Ok(func) = ix.func(target) else {
         return target;
     };
-    // macOS thunks open `push rbp; mov rbp, rsp; pop rbp` before the jump.
     let head = func.head(4);
     let jump = match x86_frame(ix, &head) {
         0 => head.first(),
@@ -326,7 +274,6 @@ fn through_thunk(ix: &Index<'_>, target: usize) -> usize {
     }
 }
 
-/// `steps` up to the first call or write to `reg`.
 fn until_written(steps: &[Step], reg: Reg) -> &[Step] {
     let end = steps
         .iter()
@@ -335,8 +282,6 @@ fn until_written(steps: &[Step], reg: Reg) -> &[Step] {
     &steps[..end]
 }
 
-/// The one function loading `key`. Ids sit back to back without a NUL, so
-/// this counts loads of the id's first byte, as `counts` does.
 pub(crate) fn loader(ix: &Index<'_>, key: &[u8]) -> Found<usize> {
     let name = String::from_utf8_lossy(key);
     let mut funcs = ix

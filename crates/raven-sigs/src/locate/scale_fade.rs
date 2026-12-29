@@ -1,6 +1,3 @@
-//! Mana's `ScaleFade` motion wrapper on arm64: `into_any_element` and the
-//! struct layout `mana_modal_layer` builds the modal's scale with.
-
 use std::{collections::HashSet, ops::Range};
 
 use raven_hook::arm64::Insn;
@@ -16,8 +13,6 @@ use crate::{
 
 const MODAL_SCALE: &[u8] = b"modal-scale";
 
-/// Decoded layout of `mana_gpui::components::motion::effects::ScaleFade` and
-/// its `ElementId` field.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct ScaleFadeLayout {
     pub size: usize,
@@ -33,46 +28,28 @@ pub struct ScaleFadeLayout {
     pub scale_from: usize,
     pub origin: usize,
     pub fade: usize,
-    /// The flag that makes the wrapper `size_full`. Only later modal layers
-    /// set it.
     pub size_full: Option<usize>,
 }
 
-/// Discord's `ScaleFade::into_any_element`, its `Location` static, and its
-/// decoded struct layout.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct ScaleFade {
     pub into_any: usize,
-    /// `None` where `into_any` takes no `Location` (Linux arm64).
     pub caller_loc: Option<usize>,
     pub layout: ScaleFadeLayout,
 }
 
-/// What `mana_modal_layer` stores into its stack frame between loading
-/// `"modal-scale"` and calling `into_any`, as raw `sp` offsets.
 #[derive(Default)]
 struct Frame {
-    /// The `sret` slot of the last call, the child element.
     child_tmp: Option<usize>,
-    /// Where the `"modal-scale"` pointer is stored.
     ptr_slot: Option<usize>,
     byte_imm: Vec<(usize, u8)>,
     qwords: Vec<(usize, Option<u64>)>,
-    /// `(from, to)` for each 16-byte vector copy.
     vector_copies: Vec<(usize, usize)>,
-    /// The `(0.0, 1.0)` range stored as one `d` register.
     opacity_range: Option<usize>,
-    /// `(register, offset)` of each float stored into the `ScaleFade`.
     floats: Vec<(usize, usize)>,
-    /// The 4-byte zero stored into the `ScaleFade`.
     origin: Option<usize>,
 }
 
-/// `ScaleFade::into_any_element` and the struct layout it takes.
-///
-/// `into_any` is the one callee of `mana_modal_layer` that loads the type
-/// name. The layout is what `mana_modal_layer` writes into the struct it
-/// passes, between the `"modal-scale"` load and that call.
 pub fn scale_fade(ix: &Index<'_>) -> Found<ScaleFade> {
     let anchor = one("modal-scale", &ix.text(MODAL_SCALE))?;
     let parent = ix.loaders(anchor..anchor + 1).one("mana_modal_layer")?;
@@ -131,8 +108,6 @@ pub fn scale_fade(ix: &Index<'_>) -> Found<ScaleFade> {
         return Err("ScaleFade caller_loc (x1) not found".to_owned());
     }
 
-    // `fcmp sN, #0.0` clamps `progress` for the modal scrim, either on its
-    // register or on an `fcsel sN, sA, sB` choosing between it and another.
     let mut clamped = [false; 32];
     let mut selected = [0_u32; 32];
     for step in &steps[..call_at] {
@@ -152,8 +127,6 @@ pub fn scale_fade(ix: &Index<'_>) -> Found<ScaleFade> {
     }
 
     let fields = base..base + size;
-    // Windows arm64 2.0.101557 sets the name's length 20 instructions ahead
-    // of the load.
     let window = &steps[anchor_at.saturating_sub(24)..call_at];
     Ok(ScaleFade {
         into_any: into_any.start,
@@ -163,7 +136,6 @@ pub fn scale_fade(ix: &Index<'_>) -> Found<ScaleFade> {
 }
 
 impl Frame {
-    /// The `ScaleFade` fields at `fields` of the frame, and its `ElementId`'s.
     fn layout(&self, fields: &Range<usize>, clamped: &[bool; 32]) -> Found<ScaleFadeLayout> {
         let base = fields.start;
         let ptr_slot = self.ptr_slot.ok_or("modal-scale ptr slot not found")?;
@@ -225,8 +197,6 @@ impl Frame {
             (false, true) => (o1, o0),
             _ => return Err("ScaleFade progress/scale_from ambiguous".to_owned()),
         };
-        // A halfword store can set `size_full` with the fade flag, which sits
-        // after it.
         let mut flags = self
             .byte_imm
             .iter()
@@ -255,7 +225,6 @@ impl Frame {
     }
 }
 
-/// `(register, address)` of an `adrp`/`add` pair's `add`.
 const fn paired(step: &Step) -> Option<(Reg, usize)> {
     match (step.op, step.native) {
         (Op::Addr { reg, target }, Native::Arm64(Insn::AddImm { .. })) => Some((reg, target)),
@@ -263,8 +232,6 @@ const fn paired(step: &Step) -> Option<(Reg, usize)> {
     }
 }
 
-/// The register `mana_modal_layer` addresses its frame from: `sp`, or the
-/// base pointer `x19` its prologue copies `sp` into on PE arm64.
 fn frame_base(ix: &Index<'_>, steps: &[Step]) -> Reg {
     const BASE_POINTER: Reg = 19;
     const PROLOGUE: usize = 24;
@@ -276,8 +243,6 @@ fn frame_base(ix: &Index<'_>, steps: &[Step]) -> Reg {
     if copied { BASE_POINTER } else { sp }
 }
 
-/// `ScaleFade`'s byte size: the end of the furthest `[x0 + offset]` load in
-/// `into_any`, or else its `memcpy` length (`mov w2, #size; bl`).
 fn size(into_any: &Func<'_>) -> Found<usize> {
     let steps = into_any.steps();
     let mut end = 0;
@@ -289,14 +254,12 @@ fn size(into_any: &Func<'_>) -> Found<usize> {
                 size,
                 ..
             }) => end = end.max(offset + size),
-            // `ldp qA, qB, [x0, #imm7 * 16]`.
             Native::Arm64(Insn::Other(word)) if word & 0xFFC0_03E0 == 0xAD40_0000 => {
                 let imm7 = ((word >> 15) & 0x7F) as usize;
                 if imm7 & 0x40 == 0 {
                     end = end.max(imm7 * 16 + 32);
                 }
             }
-            // `ldr q, [x0, #imm12 * 16]`.
             Native::Arm64(Insn::Other(word)) if word & 0xFFC0_03E0 == 0x3DC0_0000 => {
                 end = end.max(((word >> 10) & 0xFFF) as usize * 16 + 16);
             }
@@ -325,8 +288,6 @@ fn size(into_any: &Func<'_>) -> Found<usize> {
     Ok(end)
 }
 
-/// Whether straight-line `steps` read `x1` as an argument before anything
-/// overwrites it.
 fn reads_x1(steps: &[Step]) -> bool {
     const X1: Reg = 1;
     steps
@@ -351,8 +312,6 @@ fn reads_x1(steps: &[Step]) -> bool {
         })
 }
 
-/// The bytes halfword stores set in the frame, through `sp` or a register
-/// pointing into the frame, as flag bytes side by side can be set at once.
 fn halfword_flags(ix: &Index<'_>, window: &[Step], sp: Reg) -> Vec<(usize, u8)> {
     let mut bytes = Vec::new();
     let mut from_frame = [None::<isize>; 32];
@@ -386,17 +345,12 @@ fn halfword_flags(ix: &Index<'_>, window: &[Step], sp: Reg) -> Vec<(usize, u8)> 
     bytes
 }
 
-/// Reads [`Frame`] off `window`, whose `sp` holds still.
 fn frame(ix: &Index<'_>, window: &[Step], sp: Reg, anchor: usize, fields: &Range<usize>) -> Frame {
     let zero = ix.isa.zero();
-    // Where `x8` points into the frame when the walk can't tell, from `sp`
-    // being a base register.
     let mut sret = None;
     let base = |offset: usize| fields.contains(&offset).then(|| offset - fields.start);
     let mut frame = Frame::default();
-    // The stack slot each `q` register was loaded from.
     let mut vectors = [None::<usize>; 32];
-    // The `d` registers holding the `(0.0, 1.0)` range.
     let mut ranges = [false; 32];
     frame.byte_imm = halfword_flags(ix, window, sp);
     flow::walk(ix.isa, window, |_, step, regs| {
@@ -424,7 +378,6 @@ fn frame(ix: &Index<'_>, window: &[Step], sp: Reg, anchor: usize, fields: &Range
                         if regs[usize::from(value)] == Val::Addr(anchor) {
                             frame.ptr_slot = Some(offset);
                         }
-                        // The `(0.0, 1.0)` range as one `mov` of its bits.
                         if held == Some(u64::from(1.0f32.to_bits()) << 32) {
                             frame.opacity_range = base(offset).or(frame.opacity_range);
                         }
@@ -459,9 +412,7 @@ fn frame(ix: &Index<'_>, window: &[Step], sp: Reg, anchor: usize, fields: &Range
         let from_sp = (word >> 5) & 0x1F == u32::from(sp);
         let imm12 = ((word >> 10) & 0xFFF) as usize;
         match word & 0xFFC0_0000 {
-            // `ldr q, [sp, #imm12 * 16]`.
             0x3DC0_0000 if from_sp => vectors[rt] = Some(imm12 * 16),
-            // `stp qA, qB, [sp, #imm7 * 16]`.
             0xAD00_0000 if from_sp => {
                 let imm7 = ((word >> 15) & 0x7F) as usize;
                 if imm7 & 0x40 == 0
@@ -470,13 +421,11 @@ fn frame(ix: &Index<'_>, window: &[Step], sp: Reg, anchor: usize, fields: &Range
                     frame.vector_copies.push((src, imm7 * 16));
                 }
             }
-            // `str q, [sp, #imm12 * 16]`.
             0x3D80_0000 if from_sp => {
                 frame
                     .vector_copies
                     .extend(vectors[rt].map(|src| (src, imm12 * 16)));
             }
-            // `ldr d, [xN, #imm12 * 8]`.
             0xFD40_0000 => {
                 let Val::Addr(page) = regs[((word >> 5) & 0x1F) as usize] else {
                     ranges[rt] = false;
@@ -489,11 +438,9 @@ fn frame(ix: &Index<'_>, window: &[Step], sp: Reg, anchor: usize, fields: &Range
                         bytes.as_chunks::<4>().0 == [0.0f32.to_le_bytes(), 1.0f32.to_le_bytes()]
                     });
             }
-            // `str d, [sp, #imm12 * 8]`.
             0xFD00_0000 if from_sp && ranges[rt] => {
                 frame.opacity_range = base(imm12 * 8).or(frame.opacity_range);
             }
-            // `str s, [sp, #imm12 * 4]`.
             0xBD00_0000 if from_sp => frame.floats.extend(base(imm12 * 4).map(|at| (rt, at))),
             _ => {}
         }

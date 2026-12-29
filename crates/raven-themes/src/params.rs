@@ -1,36 +1,14 @@
-//! Settings a theme gives with `@param` header tags, which the Themes tab
-//! shows for it and saves in `themes.json`.
-//!
-//! ```text
-//! @param speed number 1 0.25..4 Speed
-//! @param glow color #ff7a3c Glow
-//! @param trails switch on Trails
-//! @param mood select calm|wild Mood
-//! ```
-//!
-//! A tag gives a name, a kind, the default (the options of a select, the
-//! first being the default), a `min..max` range for a number, then the label.
-//! The theme's CSS reads each one as `var(--param-<name>)`: a number as
-//! itself, a color as `#rrggbb`, a switch as `1` or `0` and a select as the
-//! picked option. A background shader reads them as `raven.param.<name>`,
-//! which is why names are ones WGSL takes.
-
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// How many parameters a theme may give, and options a select may have.
 pub const MAX_PARAMS: usize = 16;
 pub const MAX_OPTIONS: usize = 16;
-/// How long a name may be.
 const MAX_NAME: usize = 32;
 
-/// What `themes.json` keeps for one theme: a value by parameter name, as
-/// [`Param::accept`] takes it.
 pub type Picked = BTreeMap<String, Value>;
 
-/// One `@param` tag.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Param {
     pub name: String,
@@ -40,10 +18,8 @@ pub struct Param {
     pub kind: ParamKind,
 }
 
-// `parse` and `push` keep every number finite, so equality is total.
 impl Eq for Param {}
 
-/// What a parameter holds, with its default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum ParamKind {
@@ -61,21 +37,17 @@ pub enum ParamKind {
     Switch {
         default: bool,
     },
-    /// The first option is the default.
     Select {
         options: Vec<String>,
     },
 }
 
 impl Param {
-    /// The custom property the theme's CSS reads it as.
     #[must_use]
     pub fn var(&self) -> String {
         format!("--param-{}", self.name)
     }
 
-    /// `value` as this parameter holds it: a number kept in its range, a
-    /// color as `#rrggbb`, or None when it isn't one this parameter takes.
     #[must_use]
     pub fn accept(&self, value: &Value) -> Option<Value> {
         match &self.kind {
@@ -95,7 +67,6 @@ impl Param {
         }
     }
 
-    /// What it holds until something else is picked.
     #[must_use]
     pub fn default_value(&self) -> Value {
         match &self.kind {
@@ -110,8 +81,6 @@ impl Param {
         }
     }
 
-    /// What it holds with `picked`: the value saved for it when it still
-    /// takes that, else its default.
     #[must_use]
     pub fn value(&self, picked: &Picked) -> Value {
         picked
@@ -120,7 +89,6 @@ impl Param {
             .unwrap_or_else(|| self.default_value())
     }
 
-    /// What `var(--param-<name>)` gives with `picked`.
     #[must_use]
     pub fn css(&self, picked: &Picked) -> String {
         match self.value(picked) {
@@ -132,7 +100,6 @@ impl Param {
     }
 }
 
-/// Reads one `@param` tag's value, None when it breaks a rule.
 #[must_use]
 pub fn parse(value: &str) -> Option<Param> {
     let mut words = value.split_whitespace();
@@ -142,8 +109,6 @@ pub fn parse(value: &str) -> Option<Param> {
     let mut rest: Vec<&str> = words.collect();
     let kind = match kind.as_str() {
         "number" => {
-            // A word with a number on either side of ".." is a range, so one
-            // that isn't finite refuses the tag instead of joining the label.
             let range = match rest.first().and_then(|word| word.split_once("..")) {
                 Some((min, max)) if min.parse::<f64>().is_ok() || max.parse::<f64>().is_ok() => {
                     rest.remove(0);
@@ -180,9 +145,6 @@ pub fn parse(value: &str) -> Option<Param> {
     })
 }
 
-/// Adds `param` to `params` unless it breaks a rule [`parse`] keeps (a
-/// `.theme.json` gives it unchecked), its name is taken or there are
-/// [`MAX_PARAMS`] already. Returns whether it was added.
 pub fn push(params: &mut Vec<Param>, param: Param) -> bool {
     let Some(param) = checked(param) else {
         return false;
@@ -194,8 +156,6 @@ pub fn push(params: &mut Vec<Param>, param: Param) -> bool {
     fits
 }
 
-/// `param` with an empty range dropped, its default in its range and a
-/// label, or None when its name or options can't be used.
 fn checked(mut param: Param) -> Option<Param> {
     if !identifier(&param.name) {
         return None;
@@ -231,16 +191,11 @@ fn checked(mut param: Param) -> Option<Param> {
     Some(param)
 }
 
-/// `number` kept between `min` and `max`, either of which may be missing.
 fn within(number: f64, min: Option<f64>, max: Option<f64>) -> f64 {
     let number = min.map_or(number, |min| number.max(min));
     max.map_or(number, |max| number.min(max))
 }
 
-/// WGSL's keywords and reserved words, sorted. naga refuses each as any
-/// name, a struct member's too, so a param named one would break the whole
-/// shader. From WGSL's keyword summary (2025-08-09 draft), as naga 30 lists
-/// it.
 const WGSL_RESERVED: [&str; 172] = [
     "NULL",
     "Self",
@@ -416,8 +371,6 @@ const WGSL_RESERVED: [&str; 172] = [
     "yield",
 ];
 
-/// A name both CSS and WGSL take, not a WGSL keyword, which can't clash
-/// with what a shader's prelude declares.
 fn identifier(name: &str) -> bool {
     let mut chars = name.chars();
     name.len() <= MAX_NAME
@@ -434,7 +387,6 @@ fn finite(word: &str) -> Option<f64> {
     word.parse::<f64>().ok().filter(|value| value.is_finite())
 }
 
-/// `#rgb` or `#rrggbb`.
 #[must_use]
 pub fn parse_hex(word: &str) -> Option<[u8; 3]> {
     let hex = word.trim().strip_prefix('#')?;
@@ -450,7 +402,6 @@ pub fn parse_hex(word: &str) -> Option<[u8; 3]> {
     Some([r, g, b])
 }
 
-/// `#rrggbb`.
 #[must_use]
 pub fn to_hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
@@ -523,7 +474,6 @@ mod tests {
                 max: Some(4.0),
             }
         );
-        // An empty range is no range, and the label keeps its words.
         let empty = param("x number 2 4..1 Two words");
         assert_eq!(
             empty.kind,
@@ -534,7 +484,6 @@ mod tests {
             }
         );
         assert_eq!(empty.label, "Two words");
-        // Dots without a number are words.
         assert_eq!(param("x number 2 Wait... longer").label, "Wait... longer");
     }
 
@@ -625,7 +574,6 @@ mod tests {
         assert_eq!(glow.css(&picked), "#aabbcc");
         assert_eq!(trails.css(&picked), "1");
         assert_eq!(mood.css(&picked), "wild");
-        // What a parameter doesn't take, as after the theme changed it.
         picked.insert("speed".to_owned(), json!("fast"));
         picked.insert("glow".to_owned(), json!(3));
         picked.insert("trails".to_owned(), json!("on"));

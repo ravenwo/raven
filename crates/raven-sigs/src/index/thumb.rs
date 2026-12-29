@@ -1,15 +1,7 @@
-//! The Thumb-2 forms armeabi-v7a Phoenix uses for calls, branches, field
-//! accesses and position-independent addresses.
-//!
-//! PIC code builds an address as `movw`/`movt` or a literal-pool load of an
-//! offset, then `add rN, pc`. The decoder keeps the last constant each
-//! register got and turns that `add` into [`Op::Addr`].
-
 use raven_hook::image::Image;
 
 use crate::index::op::{Native, Op, PAIR_REACH, Reg, Step, Value};
 
-/// `sp`, `r13`.
 const SP: Reg = 13;
 
 const fn sext(value: u32, bits: u32) -> i32 {
@@ -17,7 +9,6 @@ const fn sext(value: u32, bits: u32) -> i32 {
     (value << shift).cast_signed() >> shift
 }
 
-/// `ThumbExpandImm` of the 12-bit `i:imm3:imm8`.
 pub const fn expand(imm12: u32) -> u32 {
     let imm8 = imm12 & 0xFF;
     if imm12 >> 10 == 0 {
@@ -32,7 +23,6 @@ pub const fn expand(imm12: u32) -> u32 {
     }
 }
 
-/// The constant each register last got, and the step that set it.
 struct Constants {
     values: [(usize, u32); 16],
     step: usize,
@@ -115,13 +105,10 @@ pub fn decode(image: &Image<'_>, code: &[u8], start: usize, steps: &mut Vec<Step
     }
 }
 
-/// The registers a 16-bit instruction writes outside its [`Op`]: arithmetic,
-/// shifts, extends, literal loads and `ldm`/`pop` lists.
 const fn narrow_writes(hw: u32) -> u32 {
     let rd = match hw {
         ..0x2000 | 0xB200..0xB300 | 0xBA00..0xBB00 => hw & 7,
         0x2000..0x2800 | 0x3000..0x4000 | 0x4800..0x5000 | 0xA000..0xB000 => (hw >> 8) & 7,
-        // `tst`, `cmp` and `cmn` write only flags.
         0x4000..0x4400 if !matches!((hw >> 6) & 0xF, 8 | 10 | 11) => hw & 7,
         0x4400..0x4500 => ((hw >> 4) & 8) | (hw & 7),
         0xBC00..0xBE00 | 0xC800..0xD000 => return hw & 0xFF,
@@ -130,9 +117,6 @@ const fn narrow_writes(hw: u32) -> u32 {
     1 << rd
 }
 
-/// The registers a 32-bit instruction writes outside its [`Op`]:
-/// data-processing, multiplies, literal loads and `ldm`/`pop` lists. An `rd`
-/// of 15 is a compare and writes only flags.
 const fn wide_writes(hw1: u32, hw2: u32) -> u32 {
     let rd = (hw2 >> 8) & 0xF;
     match hw1 {
@@ -140,7 +124,6 @@ const fn wide_writes(hw1: u32, hw2: u32) -> u32 {
         _ if hw1 & 0xFE00 == 0xEA00 => 1 << rd,
         _ if hw1 & 0xFF00 == 0xFA00 && hw2 & 0xF000 == 0xF000 => 1 << rd,
         _ if hw1 & 0xFF80 == 0xFB00 => 1 << rd,
-        // Long multiplies write `RdLo` too, which divides leave as 15.
         _ if hw1 & 0xFF80 == 0xFB80 => 1 << rd | 1 << (hw2 >> 12),
         _ if hw1 & 0xFF7F == 0xF85F => 1 << (hw2 >> 12),
         _ if hw1 & 0xFE50 == 0xE810 => hw2,
@@ -249,7 +232,6 @@ fn narrow_op(
                 store: false,
             }
         }
-        // `ldr`, `ldrh`, `ldrb`, `ldrsb` and `ldrsh` of `[rn, rm]`.
         _ if hw & 0xF000 == 0x5000 && hw & 0xE00 >= 0x600 => Op::LoadIndexed {
             reg: low3(0),
             base: low3(3),
@@ -335,8 +317,6 @@ fn wide_op(
         }
     };
     let branches = hw1 & 0xF800 == 0xF000;
-    // `P U W` of the doubleword and 8-bit-offset forms: indexed before the
-    // access, added, written back.
     let (pair_pre, pair_up, pair_back) = (hw1 & 0x100 != 0, hw1 & 0x80 != 0, hw1 & 0x20 != 0);
     let imm8 = |scale: u32, add: bool| {
         let imm = ((hw2 & 0xFF) * scale) as isize;
@@ -405,8 +385,6 @@ fn wide_op(
             *writeback = Some((SP, if hw1 == 0xE92D { -moved } else { moved }));
             Op::Other
         }
-        // `sub`/`add sp, sp, #imm`, the modified immediate and the plain 12-bit
-        // forms.
         _ if hw1 & 0xFBEF == 0xF1AD && rd == u32::from(SP) && hw2 & 0x8000 == 0 => {
             sp_imm(expand(imm12), false)
         }
@@ -419,7 +397,6 @@ fn wide_op(
         _ if hw1 & 0xFBFF == 0xF20D && rd == u32::from(SP) && hw2 & 0x8000 == 0 => {
             sp_imm(imm12, true)
         }
-        // `ldrd`/`strd`, past the exclusive forms that share the encoding.
         _ if hw1 & 0xFE40 == 0xE840 && (pair_pre || pair_back) && rn != 15 => {
             let moved = imm8(4, pair_up);
             if pair_back {
@@ -463,8 +440,6 @@ fn wide_op(
             base: rn as Reg,
             offset: 0,
         },
-        // `ldr`/`str` with an 8-bit offset, indexed or negative, past the
-        // unprivileged `P U` = `1 1` forms.
         _ if hw1 & 0xFF80 == 0xF800
             && hw2 & 0x0800 != 0
             && rn != 15
@@ -493,7 +468,6 @@ fn wide_op(
                 }
             }
         }
-        // `ldr.w`, `ldrb.w` and `ldrh.w` of `[rn, rm, lsl #imm2]`.
         _ if matches!(hw1 & 0xFFF0, 0xF810 | 0xF830 | 0xF850) && hw2 & 0x0FC0 == 0 && rn != 15 => {
             Op::LoadIndexed {
                 reg: rt as Reg,

@@ -1,7 +1,3 @@
-//! phoenix on Desktop Phoenix: the access gate, the HTTP transport hooks, the
-//! Raven pages in User Settings, message accessories, member list
-//! decorations and the tray.
-
 #![cfg(any(windows, target_os = "macos", target_os = "linux"))]
 
 mod accessories;
@@ -155,13 +151,10 @@ use crate::{call_idle::Timer, composer::buttons, counts::Count, holds::Hold};
 
 struct Desktop;
 
-/// The slot each mounted wasm button is drawn in, by its id.
 static MOUNTED: LazyLock<Mutex<HashMap<u64, MountSlot>>> = LazyLock::new(Mutex::default);
 
-/// The modal each open wasm page is drawn in, by the page's id.
 static PAGES: LazyLock<Mutex<HashMap<u64, u64>>> = LazyLock::new(Mutex::default);
 
-/// What a wasm plugin's `floating-panel` record draws around its nodes.
 const fn panel_chrome(look: &FloatingPanelLook) -> floating_panels::Chrome {
     floating_panels::Chrome {
         drag_anywhere: look.drag_anywhere,
@@ -174,7 +167,6 @@ const fn panel_chrome(look: &FloatingPanelLook) -> floating_panels::Chrome {
     }
 }
 
-/// Wasm page `id`'s header tree, which only a floating panel draws.
 fn page_header(id: u64, page: &PageSpec) -> Option<Arc<floating_panels::HeaderExtra>> {
     page.header.as_ref().map(|root| {
         Arc::new(floating_panels::HeaderExtra {
@@ -184,15 +176,9 @@ fn page_header(id: u64, page: &PageSpec) -> Option<Arc<floating_panels::HeaderEx
     })
 }
 
-/// Wasm page `id` as a modal page holding its tree.
-/// `footer` for a page drawn as a modal; a floating panel has none, so its
-/// last button stays in the tree.
 fn page_modal(id: u64, page: &PageSpec, footer: bool) -> modal::PageModalSpec {
     let mut root = page.root.clone();
     let mut sections = Vec::with_capacity(3);
-    // A page's last child, when it is a primary button, is its main action:
-    // drawn in the footer as Discord's dialogs do, and run by Enter. A dialog
-    // has a footer of its own.
     let main = root
         .children
         .last()
@@ -210,8 +196,6 @@ fn page_modal(id: u64, page: &PageSpec, footer: bool) -> modal::PageModalSpec {
         root.children.pop();
         sections.push(modal::ModalSection::Footer(vec![modal::ModalButton {
             label,
-            // A footer draws Discord's own dialog button, which takes neither an
-            // icon nor a size.
             icon: None,
             size: None,
             danger: false,
@@ -243,13 +227,10 @@ fn page_modal(id: u64, page: &PageSpec, footer: bool) -> modal::PageModalSpec {
     modal::PageModalSpec {
         title: page.title.clone(),
         sections,
-        // A wasm page lays itself out in its own node tree.
         frames: Vec::new(),
     }
 }
 
-/// The buttons in a dialog's `footer` tree, in order. A disabled one draws as
-/// a secondary button and does nothing, so Enter skips it.
 fn footer_buttons(id: u64, node: &PageNode, buttons: &mut Vec<modal::ModalButton>) {
     if let PageKind::Button {
         label,
@@ -262,7 +243,6 @@ fn footer_buttons(id: u64, node: &PageNode, buttons: &mut Vec<modal::ModalButton
         let (key, disabled) = (node.key, *disabled);
         buttons.push(modal::ModalButton {
             label: label.clone(),
-            // Discord's own dialog button, which takes neither of these.
             icon: None,
             size: None,
             danger: *style == ButtonStyle::Danger && !disabled,
@@ -279,7 +259,6 @@ fn footer_buttons(id: u64, node: &PageNode, buttons: &mut Vec<modal::ModalButton
     }
 }
 
-/// A `POST /ui/choose` or `POST /ui/sheet` body.
 #[derive(serde::Deserialize)]
 struct DialogRequest {
     title: Option<String>,
@@ -306,8 +285,6 @@ struct DialogAnswer {
     index: i32,
 }
 
-/// `GET /health`: what each patch came to, and whether the first-launch
-/// modal's watchdog saw Discord draw.
 #[derive(serde::Serialize)]
 struct HealthReply {
     patches: Vec<health::Patch>,
@@ -316,21 +293,11 @@ struct HealthReply {
     drawn_slots: Vec<MountSlot>,
 }
 
-/// Whether Discord's code is x86-64, which every locator in
-/// `raven_sigs::desktop` and `http` decodes. On arm64 they are never run, so
-/// an x86 patch can never land in arm64 code, and what they locate stays off.
 pub(crate) const X86_CODE: bool = cfg!(target_arch = "x86_64");
 
-/// The hooked function `hooked` returned as `F`, or `None` after logging the
-/// error after `what`.
-///
-/// # Safety
-///
-/// `hooked` runs the hooked code with `F`'s ABI.
 unsafe fn typed<F: Copy>(hooked: Result<usize, raven_hook::Error>, what: &str) -> Option<F> {
     const { assert!(size_of::<F>() == size_of::<usize>()) };
     match hooked {
-        // SAFETY: forwarded from the caller.
         Ok(orig) => Some(unsafe { std::mem::transmute_copy::<usize, F>(&orig) }),
         Err(err) => {
             log::warn!("{what}: {err}");
@@ -339,68 +306,37 @@ unsafe fn typed<F: Copy>(hooked: Result<usize, raven_hook::Error>, what: &str) -
     }
 }
 
-/// Hooks `target` with `detour` and returns the trampoline as `F`, or logs the
-/// error after `what`.
-///
-/// # Safety
-///
-/// Runs before Discord's threads reach `target`, `detour` has its ABI, and `F`
-/// is its function pointer type.
 pub(crate) unsafe fn hook<F: Copy>(
     image: &Image<'static>,
     target: usize,
     detour: usize,
     what: &str,
 ) -> Option<F> {
-    // SAFETY: forwarded from the caller, and the trampoline runs `target`'s
-    // displaced instructions.
     unsafe { typed(image.hook_entry(target, detour), what) }
 }
 
-/// Points the one call at `site` to `detour` and returns the call's original
-/// target as `F`, or logs the error after `what`.
-///
-/// # Safety
-///
-/// Runs before Discord's threads reach `site`, `detour` takes the target's
-/// arguments, and `F` is the target's function pointer type.
 pub(crate) unsafe fn hook_call<F: Copy>(
     image: &Image<'static>,
     site: usize,
     detour: usize,
     what: &str,
 ) -> Option<F> {
-    // SAFETY: forwarded from the caller.
     unsafe { typed(image.hook_call(site, &[], detour), what) }
 }
 
-/// Hooks an sret function `target` with `detour` (written in the x86-64
-/// convention where the return slot is the first argument) and returns the
-/// trampoline as `F`, wrapping both ends with arm64 sret thunks on macOS.
-///
-/// # Safety
-///
-/// Runs before Discord's threads reach `target`, `detour` has its x86-style
-/// sret ABI, and `F` is its function pointer type.
 pub(crate) unsafe fn hook_sret<F: Copy>(
     image: &Image<'static>,
     target: usize,
     detour: usize,
     what: &str,
 ) -> Option<F> {
-    // SAFETY: forwarded from the caller.
     #[cfg(arm64_desktop)]
     let hooked = unsafe { image.hook_sret_entry(target, detour, None) };
-    // SAFETY: forwarded from the caller.
     #[cfg(not(arm64_desktop))]
     let hooked = unsafe { image.hook_entry(target, detour) };
-    // SAFETY: the trampoline runs `target`'s displaced instructions with `F`'s
-    // ABI.
     unsafe { typed(hooked, what) }
 }
 
-/// `addr` callable the x86 way with its return slot first, through an
-/// `sret_caller` thunk on arm64, where the slot goes in `x8`.
 pub(crate) fn sret_wrap(addr: usize) -> Result<usize, &'static str> {
     if X86_CODE {
         Ok(addr)
@@ -409,17 +345,8 @@ pub(crate) fn sret_wrap(addr: usize) -> Result<usize, &'static str> {
     }
 }
 
-/// The target and its swapped gateway registry, once [`prepare`] hooked them.
 static PREPARED: Mutex<Option<(Image<'static>, &'static GatewayRegistry)>> = Mutex::new(None);
 
-/// Hooks Discord from an APC queued by `DllMain` on Windows (outside the
-/// loader lock, since indexing joins threads) or the constructor on Linux and
-/// macOS, before its own code runs.
-///
-/// Desktop Phoenix settles on the access gate in its first frames and stops
-/// reading the gateway registry and HTTP vtables once started, so hooks swapped
-/// later from [`start`]'s thread never run. [`start`] picks up what this
-/// hooked.
 #[expect(
     clippy::too_many_lines,
     reason = "one line per feature, in install order"
@@ -556,9 +483,6 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
     feature("krisp", || krisp::install(&image));
     #[cfg(target_os = "linux")]
     feature("shortcuts", || {
-        // The same Wayland and XCB hooks answer the pointer, which GPUI keeps
-        // where no locator reaches and this OS answers nowhere else, so a
-        // track is offered only once one of them landed.
         if shortcuts::linux::install() {
             raven_ui_desktop::set_pointer_source(shortcuts::linux::pointer_now);
         }
@@ -569,7 +493,6 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
             .map_err(|err| err.to_string())
     });
     let registry = walked.map_or_else(
-        // Walked again for the runtime's own error.
         |_| raven_runtime::hook(&image),
         |entries| raven_runtime::hook_walked(&image, GatewayRegistry::from_entries(entries)),
     );
@@ -578,8 +501,6 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
         registry.as_ref().map(|_| ()).map_err(ToString::to_string),
     );
     if registry.is_ok() {
-        // Before the direct-call hooks: READY is found from the handler's first
-        // call, which reads as the hook's jump once the handler is hooked.
         feature("ready", || ready::install(&image, &ix));
         #[cfg(arm64_desktop)]
         feature("direct_calls", || route_direct_calls(&image));
@@ -598,13 +519,11 @@ pub fn prepare(home: &Path) -> Result<(), Error> {
     feature("message", || message::install(&ix));
     health::log_summary();
     located::save();
-    // The indexes are tens of MB and nothing reads them after startup.
     drop(ix);
     *PREPARED.lock().unwrap_or_else(PoisonError::into_inner) = Some((image, registry?));
     Ok(())
 }
 
-/// Opens the access gate for testing Discord without the plugin runtime.
 pub fn open_gate_only(home: &Path) -> Result<(), Error> {
     raven_runtime::set_platform(&Desktop);
     let image = raven_runtime::target()?;
@@ -625,10 +544,8 @@ pub fn open_gate_only(home: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// Starts phoenix inside Desktop Phoenix, on what [`prepare`] hooked.
 pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
     mana_theme::load_persisted(&home);
-    // `recovery` stages plugins for the loader it installs on every OS.
     raven_runtime::update::adopt_staged(&home, &home.join("plugins"));
     let prepared = PREPARED
         .lock()
@@ -646,26 +563,16 @@ pub fn start(home: PathBuf, bundled: Vec<Plugin>) -> Result<Started, Error> {
         observers::install(&image, &ix);
         raven_runtime::start_hooked(&Desktop, image, registry, home, bundled)
     })();
-    // Without a runtime `started` never runs, so the offer to update is made
-    // here.
     if started.is_err() && !health::snapshot().critical_failures().is_empty() {
         recovery::start();
     }
     started
 }
 
-/// Desktop Phoenix shows "This app isn't available for your account" from
-/// `libdiscord_ops_surfaces::client_access::ClientAccessGate`, and blocks the
-/// login on it. One function reads it (1 blocked, 2 no gate, also what a
-/// missing value reads as), and the gate is only considered while it is not 2:
-/// its small caller is `signed_in && access(..) != 2`. This makes it return 2.
-/// Discord settles on the gate within its first frames, so the loader calls
-/// this from `DllMain` or the constructor, before Discord's own code.
 fn open_access_gate(
     image: &Image<'static>,
     ix: &crate::located::LazyIndex<'_>,
 ) -> Result<(), String> {
-    /// `mov al, 2; ret`
     const ALLOWED: [u8; 3] = [0xB0, 0x02, 0xC3];
 
     let allowed = if X86_CODE {
@@ -676,8 +583,6 @@ fn open_access_gate(
     let access = located::ACCESS_GATE
         .get(ix)
         .inspect_err(|err| log::warn!("access gate: {err}, leaving it"))?;
-    // SAFETY: Discord's own code, written from `DllMain` or the constructor
-    // before it runs.
     match unsafe { image.write_code(access, allowed) } {
         Ok(()) => {
             log::info!("access gate: open");
@@ -690,20 +595,14 @@ fn open_access_gate(
     }
 }
 
-/// What opens beside the gate: message alerts a gated client drops, and on
-/// macOS the webview stacking hCaptcha needs.
 fn open_gate_extras(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
     health::feature("notification_gate", || close_enforced(image, ix));
-    // Linux's webviews have no frame to order under.
     #[cfg(target_os = "macos")]
     if !X86_CODE {
         health::feature("webview_pages", || keep_pages_over_frame(image, ix));
     }
 }
 
-/// Makes `client_access::enforced` answer false, so no check drops message
-/// alerts for a gated account, notifications and their sounds included.
-/// Builds that inline it get each inlined test's branch rewritten instead.
 fn close_enforced(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
     use raven_sigs::locate::{RETURN_FALSE, X86_RETURN_FALSE, apply_all};
     let answer: &[u8] = if X86_CODE {
@@ -720,13 +619,10 @@ fn close_enforced(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
                 raven_sigs::locate::access_enforced_inline(ix)
             })
             .map_err(|err| format!("{err}, message alerts stay off"))
-            // SAFETY: each patch rewrites one branch, and a thread at it takes
-            // either path, both of which Discord runs.
             .and_then(|patches| {
                 unsafe { apply_all(image, &patches, true) }.map_err(|err| err.to_string())
             })
         },
-        // SAFETY: as for the access function in `open_access_gate`.
         |at| unsafe { image.write_code(at, answer) }.map_err(|err| err.to_string()),
     );
     match written {
@@ -735,9 +631,6 @@ fn close_enforced(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
     }
 }
 
-/// Keeps macOS embedded webviews above `GPUIView` so mouse clicks reach
-/// interactive modals like hCaptcha (release builds ignore
-/// `LIBDISCORD_MAC_PAGES_OVER_FRAME`).
 #[cfg(target_os = "macos")]
 fn keep_pages_over_frame(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
     use raven_sigs::locate::macos::PagesGate;
@@ -752,13 +645,11 @@ fn keep_pages_over_frame(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
         }
     };
     let written = match &gate {
-        // SAFETY: Discord's own code, written from the constructor before it runs.
         PagesGate::Func(func) => unsafe {
             image.write_code(*func, &raven_sigs::locate::RETURN_FALSE)
         },
         PagesGate::Loads(loads) => loads.iter().try_for_each(|load| {
             let zero = (0x5280_0000_u32 | u32::from(load.reg)).to_le_bytes();
-            // SAFETY: as above, `mov w{reg}, #0` in place of the gate byte's `ldrb`.
             unsafe { image.write_code(load.at, &zero) }
         }),
     };
@@ -768,19 +659,12 @@ fn keep_pages_over_frame(image: &Image<'static>, ix: &located::LazyIndex<'_>) {
     }
 }
 
-/// Hooks every gateway handler's entry directly on arm64: some hosts call a
-/// handler directly past the registry (macOS deletes your own message that
-/// way). Each stub passes its own trampoline in `x3` so events missing from the
-/// registry still fall back to Discord's original handler.
 #[cfg(arm64_desktop)]
 fn route_direct_calls(image: &Image<'static>) {
     let detour = raven_runtime::gateway::entry_detour_with_fallback();
     let handlers = raven_runtime::gateway::handlers();
     let mut hooked = 0;
     for &handler in &handlers {
-        // SAFETY: runs from `prepare` before Discord's threads; the fallback
-        // stub passes `trampoline` in `x3` and preserves `x0..=x2`, and the
-        // registry is pointed at the trampoline before anything can call either.
         match unsafe { image.hook_entry_with_fallback(handler, detour) } {
             Ok(trampoline) => {
                 raven_runtime::gateway::call_handler_through(handler, trampoline);
@@ -795,9 +679,6 @@ fn route_direct_calls(image: &Image<'static>) {
     );
 }
 
-/// Rewrites `build_expiry`'s state to its own "not expiring" path, so a build
-/// past its 14-day window keeps connecting instead of dropping the gateway
-/// and blocking on "Build expired".
 fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_>) {
     let found = match located::BUILD_EXPIRY.get(ix) {
         Ok(found) => found,
@@ -806,8 +687,6 @@ fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
             return;
         }
     };
-    // The function's own "not expiring" tail, which reads nothing relative to
-    // where it runs.
     let Some(never) = image.read(found.tail, found.len).map(<[u8]>::to_vec) else {
         log::warn!(
             "build expiry: the tail at {:#x} is not mapped, leaving it",
@@ -815,8 +694,6 @@ fn remove_build_expiry(image: &Image<'static>, ix: &crate::located::LazyIndex<'_
         );
         return;
     };
-    // SAFETY: Discord's own code, written from `DllMain` or the constructor
-    // before it runs.
     match unsafe { image.write_code(found.state, &never) } {
         Ok(()) => log::info!("build expiry: off"),
         Err(err) => log::error!("build expiry: {err}"),
@@ -878,10 +755,6 @@ impl Platform for Desktop {
     }
 
     fn front_account(&self) -> FrontAccount {
-        // Discord's own record of the account switched to last, a file it
-        // writes on every switch. Asking a client instead runs Discord's
-        // command runner, which takes the store's lock and panics on a thread
-        // already holding it for write, as a plugin's gateway hook does.
         let Some(state) = raven_runtime::state() else {
             return FrontAccount::NotReady;
         };
@@ -917,9 +790,6 @@ impl Platform for Desktop {
 
     fn update_button(&self, id: u64, button: &ButtonSpec) {
         const ACCENT: u32 = 0xFF58_65F2;
-        // Danger looks like the account row's muted mic: a `status-danger` icon
-        // on a box that darkens the panel by about 22% (measured, no Mana token
-        // holds it).
         const DIMMED: u32 = 0x3800_0000;
 
         let slot = MOUNTED
@@ -962,8 +832,6 @@ impl Platform for Desktop {
                     Some(IconSpec::Mana(name)) => Some(name.as_str()),
                     Some(IconSpec::Svg(_) | IconSpec::Url(_)) | None => None,
                 };
-                // The toolbar draws only Mana icons, so anything else shows the
-                // plugin glyph.
                 let icon = context_menu::map_icon(name).or_else(|| context_menu::map_icon(None));
                 if let Some(icon) = icon {
                     toolbar::set(id, icon, label, 0);
@@ -1065,7 +933,6 @@ impl Platform for Desktop {
         page: &PageSpec,
         look: &FloatingPanelLook,
     ) -> Result<(), UiRefusal> {
-        // Without the builders a title needs a card draws nothing.
         if !floating_panels::supported() {
             return Err(UiRefusal::NotFoundInThisBuild);
         }
@@ -1073,12 +940,9 @@ impl Platform for Desktop {
             Arc::new(move || raven_runtime::wasm_page_event(id, PageEvent::Dismissed));
         floating_panels::open(
             id,
-            // A wasm plugin's panels close with its page resources, not by
-            // owner, and no plugin is named the empty string.
             "",
             page_modal(id, page, false),
             floating_panels::Look {
-                // The import refused a corner that is not finite.
                 at: look.at.unwrap_or((24.0, 80.0)),
                 minimized: look.minimized,
                 chrome: panel_chrome(look),
@@ -1090,8 +954,6 @@ impl Platform for Desktop {
     }
 
     fn set_floating_panel(&self, id: u64, look: &FloatingPanelLook) -> Result<(), UiRefusal> {
-        // One change under one lock: the close cross can take the panel away
-        // between separate ones.
         if !floating_panels::restyle(id, panel_chrome(look), look.minimized, look.at) {
             return Err(UiRefusal::NotFoundInThisBuild);
         }
@@ -1107,8 +969,6 @@ impl Platform for Desktop {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&id);
-            // Its nodes carry the page's own id, and its boxes are freed once
-            // the modal has faded, since its closing frames still draw them.
             modal::recycle_page_later(None, &[id]);
             raven_runtime::wasm_page_event(id, PageEvent::Dismissed);
         });
@@ -1122,7 +982,6 @@ impl Platform for Desktop {
 
     fn update_page(&self, id: u64, page: &PageSpec) {
         if floating_panels::holds(id) && floating_panels::update(id, page_modal(id, page, false)) {
-            // A panel's header is its own tree, replaced beside the body.
             floating_panels::set_header(id, page_header(id, page));
         } else {
             let shown = PAGES
@@ -1134,8 +993,6 @@ impl Platform for Desktop {
                 modal::replace_page(shown, page_modal(id, page, true));
             }
         }
-        // After the swap, so the next frame draws only the new trees. A panel's
-        // header is drawn as the page outside a modal.
         modal::retire_sliders(id, Some(&page.root));
         modal::retire_sliders(modal::page_outside_modal(id), page.header.as_ref());
     }
@@ -1401,7 +1258,6 @@ impl Platform for Desktop {
         api: &Object<'js>,
         messages: &Object<'js>,
     ) -> rquickjs::Result<()> {
-        // The console holds every permission, so it gets this too.
         if permissions.allows(Permission::Native) {
             api.set("native", js::native::object(ctx)?)?;
         }
@@ -1417,8 +1273,6 @@ impl Platform for Desktop {
     }
 
     fn started(&self, _first_run: bool, _plugins: &[String]) {
-        // The start thread usually gets here before Discord's first frame, so a
-        // hidden saved theme doesn't flash.
         looks::follow_plugin_looks();
         let Some(state) = raven_runtime::state() else {
             return;
@@ -1442,7 +1296,6 @@ impl Platform for Desktop {
             Ok(()) | Err(raven_ui_desktop::Error::Unsupported) => {}
             Err(err) => log::info!("discord startup stays with Discord: {err}"),
         }
-        // Read before an update this start installs replaces what it compares.
         let _ = managed::applied();
         let config = config::load();
         if config.auto_update {
@@ -1517,7 +1370,6 @@ impl Platform for Desktop {
     fn notify(&self, notice: Notice<'_>) {
         match notice {
             Notice::UpdateAvailable(update) => {
-                // The newest update notice, waiting for banners to draw.
                 static PENDING: Mutex<Option<(notices::Notice, String)>> = Mutex::new(None);
                 let mut parts = Vec::new();
                 if let Some(version) = &update.loader {
@@ -1544,8 +1396,6 @@ impl Platform for Desktop {
                 } else {
                     parts.join(" · ")
                 };
-                // The same buttons the Updater tab offers: Restart once the batch is
-                // staged, Apply Updates while it still needs installing.
                 let actions = if update.loader.is_some() && update_is_staged(update) {
                     vec![notices::NoticeAction::new(
                         "Restart",
@@ -1568,10 +1418,6 @@ impl Platform for Desktop {
                     actions,
                     ..notices::Notice::plain("Raven", "Raven update available", Some(&body))
                 };
-                // The startup check usually beats the overlay hook, and waiting for
-                // it here would hold up the launcher refresh that follows the check.
-                // One waiter shows the newest notice in PENDING, so checks that land
-                // while it waits don't stack banners.
                 let waiting = PENDING
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -1756,8 +1602,6 @@ impl Platform for Desktop {
             PageControl::Segmented => gpui::hosted::has_segmented(),
             PageControl::Progress => gpui::hosted::has_progress(),
             PageControl::Slider => gpui::hosted::has_slider() && modal::has_entities(),
-            // Drawn out of plain divs: its thumbs need a press listener and
-            // the pointer to follow.
             PageControl::Range => modal::listens() && raven_ui_desktop::has_pointer(),
             PageControl::Radio => gpui::hosted::has_radio(),
             PageControl::Checkbox => gpui::hosted::has_checkbox(),
@@ -1830,7 +1674,6 @@ impl Platform for Desktop {
     }
 }
 
-/// Forgets what was drawn at `decoration` for `id`, or for every item.
 fn redecorate(decoration: Decoration, id: Option<u64>) {
     match decoration {
         Decoration::MessageContent
@@ -1858,7 +1701,6 @@ fn screen() -> remote::Reply {
     )
 }
 
-/// One input for `POST /ui/input`, in points from the window's top left.
 #[cfg(all(target_os = "macos", debug_assertions))]
 #[derive(serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -1898,7 +1740,6 @@ enum Modifier {
     Command,
 }
 
-/// A named key, or one character like `"k"`.
 #[cfg(all(target_os = "macos", debug_assertions))]
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
@@ -1977,8 +1818,6 @@ fn input(body: &[u8]) -> remote::Reply {
     }
 }
 
-/// The debug shell's `/gpui/actions`: `GET` lists Discord's unit actions, and
-/// `POST` runs the one `{"name"}` names, as its keystroke would.
 #[cfg(any(x86_desktop, target_os = "macos"))]
 fn gpui_actions(method: &str, body: &[u8]) -> remote::Reply {
     #[derive(serde::Deserialize)]
@@ -2010,8 +1849,6 @@ fn gpui_actions(method: &str, body: &[u8]) -> remote::Reply {
     }
 }
 
-/// A GPUI action waits for a redraw of the main window, which only targeted
-/// redraw's targets can ask for.
 #[cfg(not(any(x86_desktop, target_os = "macos")))]
 fn gpui_actions(_method: &str, _body: &[u8]) -> remote::Reply {
     remote::err(
@@ -2020,7 +1857,6 @@ fn gpui_actions(_method: &str, _body: &[u8]) -> remote::Reply {
     )
 }
 
-/// The debug shell's `/themes/quick-css` routes.
 fn quick_css_route(method: &str, body: &[u8]) -> remote::Reply {
     #[derive(serde::Serialize)]
     struct QuickCssReply {
@@ -2054,7 +1890,6 @@ fn quick_css_route(method: &str, body: &[u8]) -> remote::Reply {
     }
 }
 
-/// The debug shell's `/themes/elements` routes.
 fn elements_route(method: &str, path: &str, body: &[u8]) -> Option<remote::Reply> {
     match (method, path) {
         ("GET", "/themes/elements") => Some(remote::ok_json(&elements::recorded())),
@@ -2064,7 +1899,6 @@ fn elements_route(method: &str, path: &str, body: &[u8]) -> Option<remote::Reply
     }
 }
 
-/// Starts or stops recording the IDs of the containers Discord lays out.
 fn record_elements(body: &[u8]) -> remote::Reply {
     #[derive(serde::Deserialize)]
     struct RecordBody {
@@ -2081,7 +1915,6 @@ fn record_elements(body: &[u8]) -> remote::Reply {
     remote::ok_json(&elements::record(body.record, body.reset))
 }
 
-/// Paints over the containers at an ID path, or stops with none.
 fn light_elements(body: &[u8]) -> remote::Reply {
     #[derive(serde::Deserialize)]
     struct LightBody {
@@ -2139,8 +1972,6 @@ fn dialog(body: &[u8], sheet: bool) -> remote::Reply {
     remote::ok_json(&DialogAnswer { index })
 }
 
-// Only record successful in-app installs. The launcher's version file can
-// disagree with the loader on disk after a failed replacement.
 static INSTALLED_UPDATE: Mutex<Option<InstalledUpdate>> = Mutex::new(None);
 
 struct InstalledUpdate {
@@ -2201,8 +2032,6 @@ fn install_update(
         return Ok(ready);
     }
     if !loader_is_installed(version) {
-        // The new loader runs with the Discord its release pins, which the
-        // restart installs together with it.
         #[cfg(any(windows, target_os = "linux"))]
         discord_update::stage_for_loader(&|step| slot.step(step))?;
         slot.step(format!("Downloading Raven {version}..."));
@@ -2216,8 +2045,6 @@ fn install_update(
     }
 
     slot.step("Staging plugin updates...");
-    // Staging replaces the previous batch, so its record is no longer valid
-    // even if the new batch fails partway through.
     if let Some(installed) = INSTALLED_UPDATE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)

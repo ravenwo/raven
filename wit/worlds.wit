@@ -4,11 +4,9 @@ interface lifecycle {
    use types.{snowflake};
 
    init: async func() -> result<_, string>;
-   /// What `host.defer` asked for.
    deferred: async func(tag: u32, id: snowflake);
 }
 
-/// Every plugin. A plugin adds a grant by including its world, so its imports are its grants.
 world base {
    import host;
    import log;
@@ -35,8 +33,6 @@ world with-rewrite {
 
 world with-discord-read {
    import discord;
-   // The `discord-handler` export takes an `entities.body`, so a plugin without the gateway
-   // grant still needs entities to build.
    import entities;
 }
 
@@ -65,8 +61,6 @@ world with-presence {
    import presence;
 }
 
-/// Everything a plugin can import or export. A plugin's own world exports only the handlers it
-/// implements; the host takes each one but `lifecycle` as optional.
 world plugin {
    include base;
    include with-rewrite;

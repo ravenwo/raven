@@ -1,10 +1,3 @@
-//! Discord's hosted components (`leyline::hosted`, `mana_html::hosted` on
-//! older builds), read off the call sites where Discord builds one.
-//!
-//! Each builder takes its return slot first (`x8` on arm64) and moves the
-//! component through. `into_any_element` is `#[track_caller]`, so its call
-//! loads a `Location`.
-
 pub mod badge;
 pub mod checkbox;
 pub mod progress;
@@ -21,7 +14,6 @@ use crate::{
     locate::{gpui::anchored, regs_of},
 };
 
-/// What `sigscan check` prints for a component a build may lack.
 #[must_use]
 pub fn shown(found: Option<&impl std::fmt::Debug>) -> String {
     found.map_or_else(
@@ -30,16 +22,12 @@ pub fn shown(found: Option<&impl std::fmt::Debug>) -> String {
     )
 }
 
-/// A call `page` makes, with what its argument registers hold.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Call {
     pub callee: usize,
-    /// The arguments past the return slot.
     pub args: [Val; 4],
 }
 
-/// The calls in `page`'s flattened steps from the load of `hit` on, with
-/// their arguments.
 pub(crate) fn calls_from(ix: &Index<'_>, page: &Func<'_>, hit: usize) -> Found<Vec<Call>> {
     let steps = page.flat_steps();
     let regs = regs_of(ix, &steps);
@@ -71,8 +59,6 @@ fn args(ix: &Index<'_>, regs: &Regs) -> [Val; 4] {
     })
 }
 
-/// The function loading `anchor`, the literal, and its calls from the load
-/// on.
 pub(crate) fn anchored_calls<'ix>(
     ix: &'ix Index<'ix>,
     anchor: &[u8],
@@ -82,8 +68,6 @@ pub(crate) fn anchored_calls<'ix>(
     Ok((page, hit, calls))
 }
 
-/// The first call of `calls` passing a `Location`, which is
-/// `into_any_element`'s.
 pub(crate) fn into_any(ix: &Index<'_>, calls: &[Call]) -> Found<(usize, usize)> {
     calls
         .iter()
@@ -97,8 +81,6 @@ pub(crate) fn into_any(ix: &Index<'_>, calls: &[Call]) -> Found<(usize, usize)> 
         .ok_or_else(|| "no into_any_element call".to_owned())
 }
 
-/// Whether `page` stores the literal at `hit` into a struct of its own
-/// rather than passing it to a builder: the build inlined the builder.
 pub(crate) fn inlined(ix: &Index<'_>, page: &Func<'_>, hit: usize) -> bool {
     let steps = page.flat_steps();
     let regs = regs_of(ix, &steps);
@@ -108,14 +90,10 @@ pub(crate) fn inlined(ix: &Index<'_>, page: &Func<'_>, hit: usize) -> bool {
     })
 }
 
-/// Whether `arg` is the address `at`.
 pub(crate) fn is_addr(arg: Val, at: usize) -> bool {
     arg == Val::Addr(at)
 }
 
-/// Where a builder that opens a `Vec` keeps it: the store of the dangling
-/// pointer `align` into the return slot, between the zero capacity and
-/// length.
 pub(crate) fn empty_vec(ix: &Index<'_>, builder: usize, align: u64) -> Found<usize> {
     let stored = slot_stores(ix, builder)?;
     let word = |offset: isize, value: u64| {
@@ -135,8 +113,6 @@ pub(crate) fn empty_vec(ix: &Index<'_>, builder: usize, align: u64) -> Found<usi
     usize::try_from(offset).map_err(|_| format!("{builder:#x} opens a Vec at {offset}"))
 }
 
-/// How far into its return slot `builder` writes, rounded up to `align`: the
-/// size of what it builds, when it fills it to the end.
 pub(crate) fn extent(ix: &Index<'_>, builder: usize, align: usize) -> Found<usize> {
     let end = slot_stores(ix, builder)?
         .iter()
@@ -146,17 +122,13 @@ pub(crate) fn extent(ix: &Index<'_>, builder: usize, align: usize) -> Found<usiz
     Ok(end.next_multiple_of(align))
 }
 
-/// A store into a builder's return slot.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Stored {
     pub offset: isize,
     pub size: usize,
-    /// The constant stored, where it is one.
     pub value: Option<u64>,
 }
 
-/// The stores `builder` makes into its return slot, followed through moves
-/// of the slot's register and callee-saved registers across calls.
 pub(crate) fn slot_stores(ix: &Index<'_>, builder: usize) -> Found<Vec<Stored>> {
     let steps = ix.func(builder)?.flat_steps();
     let regs = regs_of(ix, &steps);
@@ -229,8 +201,6 @@ pub(crate) fn slot_stores(ix: &Index<'_>, builder: usize) -> Found<Vec<Stored>> 
     Ok(stored)
 }
 
-/// The field an x86 `and qword [base + offset], 0` clears, which `Op` leaves
-/// out though Rust stores zero that way.
 fn zeroed(ix: &Index<'_>, step: &Step) -> Option<(crate::index::Reg, isize)> {
     use iced_x86::{Decoder, DecoderOptions, Mnemonic, OpKind};
     if !matches!(step.native, crate::index::Native::X86(Mnemonic::And)) {

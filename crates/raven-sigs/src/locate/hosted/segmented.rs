@@ -1,9 +1,3 @@
-//! Discord's `hosted::tabs::SegmentedControl`.
-//!
-//! Read off the Go Live quality upsell, which builds one by `new(id)`, two
-//! `SegmentedOption::new(value, label)`, `options`, `value`, `on_change` and
-//! `into_any_element`.
-
 use crate::{
     Found,
     index::{Index, flow::Val},
@@ -14,35 +8,20 @@ use crate::{
 };
 
 const ANCHOR: &[u8] = b"go-live-quality-upsell";
-/// A `Vec`'s dangling pointer before it allocates, its element's alignment.
 const OPTION_ALIGN: u64 = 8;
 
-/// Discord's `SegmentedControl` builders. Each takes its return slot first
-/// and moves the control in from its next argument.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Segmented {
-    /// `SegmentedControl::new(sret, id ptr, id len)`, keeping the id as a
-    /// `&'static str`.
     pub new: usize,
-    /// `SegmentedOption::new(sret, value ptr, value len, label ptr, label
-    /// len)`, both `&'static str`.
     pub option_new: usize,
-    /// `SegmentedControl::value(sret, self, ptr, len)`, the picked option's
-    /// value as a `&'static str`.
     pub value: usize,
-    /// `into_any_element(sret, &self, &Location)`.
     pub into_any: usize,
-    /// The `Vec<SegmentedOption>` `new` leaves empty.
     pub options: usize,
     pub option_size: usize,
-    /// `Option<Rc<dyn Fn(&SharedString, &mut Window, &mut App)>>`, data
-    /// pointer and then vtable.
     pub on_change: usize,
     pub size: usize,
 }
 
-/// The builders, or `None` on a build that inlines `new`, which then has
-/// none to call.
 pub fn segmented(ix: &Index<'_>) -> Found<Option<Segmented>> {
     let (page, hit, calls) = anchored_calls(ix, ANCHOR)?;
     if inlined(ix, &page, hit) {
@@ -58,7 +37,6 @@ pub fn segmented(ix: &Index<'_>) -> Found<Option<Segmented>> {
     let calls = &calls[new..];
     let new = calls[0].callee;
 
-    // Each option takes its value and label as literals.
     let options = calls
         .iter()
         .enumerate()
@@ -75,7 +53,6 @@ pub fn segmented(ix: &Index<'_>) -> Found<Option<Segmented>> {
         return Err("no option value".to_owned());
     };
 
-    // `value` picks the first option by the same literal.
     let (value_at, value) = calls
         .iter()
         .enumerate()

@@ -1,6 +1,3 @@
-//! The Themes page, listing themes like plugins, each theme's own page, and
-//! what theming can and cannot do on this build.
-
 use raven_themes::{
    Param,
    ParamKind,
@@ -91,7 +88,6 @@ pub fn sections(status: Option<&(String, i64)>) -> Vec<Tree> {
    sections
 }
 
-/// Theme `index`'s page: its switch, `@param` settings, delete and info.
 pub fn theme_page(index: usize) -> (String, Vec<Tree>) {
    let Some(theme) = looks::list().into_iter().nth(index) else {
       return ("Theme".to_owned(), Vec::new());
@@ -144,7 +140,6 @@ pub fn theme_page(index: usize) -> (String, Vec<Tree>) {
    (theme.name, sections)
 }
 
-/// Why theming is off, or a restart it waits on.
 fn health_notices(health: &Health) -> Vec<Tree> {
    match health {
       Health::Off(off) => {
@@ -175,7 +170,6 @@ fn health_notices(health: &Health) -> Vec<Tree> {
    }
 }
 
-/// What the theme showing asks for that is not drawn.
 fn theme_notices(health: &Health) -> Vec<Tree> {
    let Health::Ready {
       dark, light, base, ..
@@ -200,8 +194,6 @@ fn theme_notices(health: &Health) -> Vec<Tree> {
    sections
 }
 
-/// Theme `theme`'s `@param` settings, laid out like a plugin's: its switches
-/// together, then a section for each other one.
 fn param_sections(theme: usize, params: &[Param], picked: &Picked) -> Vec<Tree> {
    let mut switches = Vec::new();
    let mut rest = Vec::new();

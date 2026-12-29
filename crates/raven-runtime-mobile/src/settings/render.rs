@@ -1,5 +1,3 @@
-//! Builds, rerenders and closes phoenix's pages on the navigator.
-
 use std::collections::HashMap;
 
 use raven_ui_mobile::{
@@ -42,7 +40,6 @@ use crate::settings::{
    },
 };
 
-/// Ids Phoenix's captured page layout uses for the parts phoenix fills in.
 const PAGE_HEADER_SPACER: u32 = 0x4E1;
 const PAGE_CONTENT: u32 = 0x4E4;
 const PAGE_HEADER: u32 = 0x562;
@@ -147,9 +144,6 @@ impl Settings {
       })
    }
 
-   /// Fills every open console's log box with the current lines.
-   // ponytail: rebuilds all lines per refresh (refreshes coalesce through
-   // LOG_QUEUED); prepend only the new lines if this ever shows up in a trace.
    fn log_ops(&mut self) -> Vec<Op> {
       let boxes = self
          .slots()
@@ -185,8 +179,6 @@ impl Settings {
       ops
    }
 
-   /// Empties the inputs that hold `field`. `forceValue` rather than `value`,
-   /// which the host ignores while the keyboard has edits in flight.
    fn clear_ops(&mut self, field: Field) -> Vec<Op> {
       let inputs = self
          .slots()
@@ -372,8 +364,6 @@ impl Settings {
       (roots, ids)
    }
 
-   /// Rebuilds every open page. The switches `flipped` targets spring from
-   /// their old state.
    fn rerender_all(&mut self, flipped: Option<Press>) -> Vec<Op> {
       let kinds = self.screen.as_ref().map_or_default(|screen| {
          screen
@@ -384,14 +374,11 @@ impl Settings {
       });
       let mut ops = Vec::new();
       for (position, kind) in kinds.into_iter().enumerate() {
-         // Rebuilding these would drop what is being typed into them.
          if matches!(kind, PageKind::Console | PageKind::Code(_)) {
             continue;
          }
          let (_, mut sections) = self.render(kind);
          self.apply_drafts(&mut sections);
-         // Same layout: update the changed nodes and spring the flipped switch,
-         // so the other rows are not rebuilt (and do not flicker).
          let old = self
             .screen
             .as_mut()
@@ -439,7 +426,6 @@ impl Settings {
       ops
    }
 
-   /// Gives `new` the ids of `old` (same shape) and sends what changed.
    fn patch(&mut self, old: &Tree, new: &mut Tree, ops: &mut Vec<Op>) {
       new.id = old.id;
       if let Some(animate) = &new.animate {
@@ -472,7 +458,6 @@ impl Settings {
       }
    }
 
-   /// Restores unsubmitted text when a page with inputs is rebuilt.
    fn apply_drafts(&self, trees: &mut [Tree]) {
       fn apply(tree: &mut Tree, drafts: &HashMap<Field, String>) {
          if let Some(Slot::Input(field)) = tree.slot
@@ -564,8 +549,6 @@ impl Settings {
       ops
    }
 
-   /// Rebuilds the injected row and open pages after Phoenix redraws Settings
-   /// in another theme.
    fn theme_changed(&mut self) -> Vec<Op> {
       let mut ops = self.replace_entry();
       let kinds = self.screen.as_ref().map_or_default(|screen| {

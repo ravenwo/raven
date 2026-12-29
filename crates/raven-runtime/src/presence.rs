@@ -1,6 +1,3 @@
-//! Which friends are online, from `READY_SUPPLEMENTAL`'s friend presences and
-//! the guild-less `PRESENCE_UPDATE`s after it, which are friends' own.
-
 use std::{
     collections::HashMap,
     sync::{Mutex, PoisonError},
@@ -8,8 +5,6 @@ use std::{
 
 use serde::Deserialize;
 
-/// By user id, whether that friend is online. `None` before
-/// `READY_SUPPLEMENTAL`.
 static FRIENDS: Mutex<Option<HashMap<u64, bool>>> = Mutex::new(None);
 
 #[derive(Deserialize)]
@@ -49,7 +44,6 @@ fn friends() -> std::sync::MutexGuard<'static, Option<HashMap<u64, bool>>> {
     FRIENDS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Starts over from the friend presences in `READY_SUPPLEMENTAL`'s `json`.
 pub fn ready_supplemental(json: &str) {
     let supplemental = match serde_json::from_str::<Supplemental>(json) {
         Ok(supplemental) => supplemental,
@@ -67,9 +61,7 @@ pub fn ready_supplemental(json: &str) {
     *friends() = Some(statuses);
 }
 
-/// Takes a friend's new status from a guild-less `PRESENCE_UPDATE`'s `json`.
 pub fn presence_update(json: &str) {
-    // Members' presences carry their server and outnumber friends' by far.
     if json.contains("\"guild_id\":\"") {
         return;
     }
@@ -84,8 +76,6 @@ pub fn presence_update(json: &str) {
     }
 }
 
-/// How many friends are online, idle or busy. `None` before
-/// `READY_SUPPLEMENTAL`.
 #[must_use]
 pub fn online_friends() -> Option<u32> {
     friends().as_ref().map(|statuses| {

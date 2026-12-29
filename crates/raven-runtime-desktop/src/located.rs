@@ -1,12 +1,3 @@
-//! What the locators found on this Discord build, kept in the Raven home so
-//! the next start reuses it instead of reading the 500 MB binary again, which
-//! is most of the time Raven adds to Discord's start.
-//!
-//! The saved results are keyed to the exact Discord file and to the locators'
-//! own sources ([`raven_sigs::SOURCE`]), so an update to either reads the
-//! binary again once. Addresses are saved with the image's base and moved to
-//! the new one on load, since ASLR picks a fresh base each start.
-
 use std::{
     fs,
     num::NonZero,
@@ -61,8 +52,6 @@ use serde_json::{Map, Value};
 
 const FILE: &str = "locators.json";
 
-/// The index of Discord's code, built the first time a locator that reads it
-/// runs: on a start with every result saved, never.
 pub struct LazyIndex<'img> {
     image: &'img Image<'img>,
     index: OnceLock<Index<'img>>,
@@ -76,8 +65,6 @@ impl<'img> LazyIndex<'img> {
         }
     }
 
-    /// [`raven_sigs::locate::hookable`] read from the image, so a warm start
-    /// never builds the index for it.
     pub fn hookable(&self, func: usize) -> Found<String> {
         #[cfg(target_arch = "x86_64")]
         return locate::entry_moved(self.image, func)
@@ -88,7 +75,6 @@ impl<'img> LazyIndex<'img> {
                 raven_sigs::locate::opening_hookable(self.image, func, end)
                     .map(|()| format!("{func:#x}"))
             }
-            // A leaf missing from the unwind table, which only the index lists.
             _ => raven_sigs::locate::hookable(self, func),
         }
     }
@@ -110,8 +96,6 @@ impl<'img> Deref for LazyIndex<'img> {
     }
 }
 
-/// A locator that its call sites and [`prefetch`] share, so both save one
-/// result under one name.
 pub struct Locator<T> {
     name: &'static str,
     locate: fn(&LazyIndex<'_>) -> Found<T>,
@@ -122,13 +106,11 @@ impl<T: Serialize + DeserializeOwned> Locator<T> {
         Self { name, locate }
     }
 
-    /// [`get`] for this locator.
     pub fn get(&self, ix: &LazyIndex<'_>) -> Found<T> {
         get(self.name, || (self.locate)(ix))
     }
 }
 
-/// A [`Locator`] of any result.
 trait Prefetch: Sync {
     fn name(&self) -> &'static str;
     fn run(&self, ix: &LazyIndex<'_>);
@@ -195,8 +177,6 @@ pub static MESSAGE_CONTEXT_MENU: Locator<MessageMenu> =
         menu::message_context_menu(ix)
     });
 pub static TARGET_MENUS: Locator<TargetMenus> = Locator::new("menu::target_menus", |ix| {
-    // The `MenuItem` stride comes from the message menu's layout, which is
-    // located and cached already.
     let item = MESSAGE_CONTEXT_MENU.get(ix)?.layout.size;
     menu::target_menus(ix, item)
 });
@@ -219,7 +199,6 @@ pub static ELEMENT_LAYOUT: Locator<locate::elements::ElementLayout> =
 pub static ELEMENT_STYLES: Locator<locate::elements::ElementStyles> =
     Locator::new("elements::element_styles", |ix| {
         let layouts = GPUI_LAYOUTS.get(ix)?;
-        // The names and arguments `gpui::locate_svg` and `locate_img` save these under.
         let svg = get("svg::svg_builders", || locate::svg::svg_builders(ix))?;
         let img = get("image::img_builders", || {
             locate::image::img_builders(ix, &layouts.div)
@@ -334,7 +313,6 @@ pub static HEADER: Locator<locate::header::MessageHeader> =
     Locator::new("header::message_header", |ix| {
         locate::header::message_header(ix)
     });
-/// Read before the arm64 header hooks rewrite `child_node` and the producer.
 pub static HEADER_TEXT: Locator<locate::header::NodeText> =
     Locator::new("header::node_text", |ix| {
         locate::header::node_text(ix, &HEADER.get(ix)?)
@@ -351,18 +329,12 @@ pub static SCALE_FADE: Locator<ScaleFade> =
 pub static FOLDER_GRID: Locator<locate::folder_icon::FolderGrid> =
     Locator::new("folder_icon::folder_grid", |ix| {
         let div = GPUI_LAYOUTS.get(ix)?.div;
-        // The name and arguments `gpui::locate_img` saves this under.
         let img = get("image::img_builders", || {
             locate::image::img_builders(ix, &div)
         })?;
         locate::folder_icon::folder_grid(ix, img.new)
     });
 
-/// Runs the slowest locators this build has no saved result for on every
-/// core, before any hook changes the code they read, so their call sites find
-/// them saved. Run serially they took most of a 3.3 s cold start on Linux.
-/// The ones reading only the image follow the access gate, which builds the
-/// index, so they run while it builds.
 pub fn prefetch(ix: &LazyIndex<'_>) {
     let locators: &[&dyn Prefetch] = &[
         &ACCESS_GATE,
@@ -431,7 +403,6 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
         &HEADER_TEXT,
         #[cfg(x86_desktop)]
         &NAME_STYLE,
-        // Reads the server list entry's body, which `server_list` hooks.
         &FOLDER_GRID,
     ];
     let missing = cache().as_ref().map(|cache| {
@@ -458,11 +429,9 @@ pub fn prefetch(ix: &LazyIndex<'_>) {
     });
 }
 
-/// The saved results, as `locators.json` holds them.
 #[derive(Serialize, Deserialize)]
 struct Saved {
     key: String,
-    /// The image's address range the addresses were found in.
     base: u64,
     end: u64,
     results: Map<String, Value>,
@@ -482,7 +451,6 @@ fn cache() -> std::sync::MutexGuard<'static, Option<Cache>> {
     CACHE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Loads what was saved for `image` from `home`, moved to its base.
 pub fn load(image: &Image<'_>, home: &Path) {
     let Some((base, end)) = span(image) else {
         return;
@@ -516,10 +484,6 @@ pub fn load(image: &Image<'_>, home: &Path) {
     });
 }
 
-/// What `locate` finds, saved under `name`: the saved result when there is
-/// one for this build, else `locate`'s, which is saved for the next start.
-/// A miss is saved too, so a locator this build does not match is not run
-/// again either.
 pub fn get<T: Serialize + DeserializeOwned>(
     name: &'static str,
     locate: impl FnOnce() -> Found<T>,
@@ -546,8 +510,6 @@ pub fn get<T: Serialize + DeserializeOwned>(
     found
 }
 
-/// Writes what changed for the next start, and logs how many results were
-/// reused.
 pub fn save() {
     let Some(cache) = cache().take() else {
         return;
@@ -565,8 +527,6 @@ pub fn save() {
     }
 }
 
-/// This Discord file and these locators: the file's size and modification
-/// time, its unwind table or build ID, and the locators' source hash.
 fn key(image: &Image<'_>) -> String {
     let file = fs::metadata(&image.path).ok();
     let size = file.as_ref().map_or(0, fs::Metadata::len);
@@ -576,8 +536,6 @@ fn key(image: &Image<'_>) -> String {
         .map_or(0, |time| time.as_nanos());
     let build = image.build_id.as_ref().map_or_else(
         || {
-            // PE images have no build ID; their unwind table changes with every
-            // build.
             image
                 .pdata
                 .and_then(|pdata| image.read(pdata.addr, pdata.len))

@@ -1,7 +1,3 @@
-//! The host side of `raven:plugin/json`: the same paths into a parsed
-//! document the entity views use, so plugins read any JSON without shipping a
-//! parser.
-
 use std::borrow::Cow;
 
 use serde_json::Value as Json;
@@ -180,8 +176,6 @@ impl HostValue for Guest {
     }
 }
 
-/// Walks `json` once, removing `keys` from every object whose owner is not
-/// `keep`. An object's owner is its `user.id`, else its `id`, else `parent`.
 fn remove_deep(json: &mut Json, keys: &[String], keep: Option<u64>, parent: Option<u64>) -> bool {
     match json {
         Json::Array(items) => items.iter_mut().fold(false, |removed, item| {

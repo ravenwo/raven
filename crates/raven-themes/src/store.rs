@@ -1,5 +1,3 @@
-//! Disk storage for Raven's `themes/` folder and `themes.json` config.
-
 use std::{
     collections::BTreeMap,
     fs,
@@ -11,28 +9,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::{css::ThemeMeta, params::Picked, spec::ThemeSpec};
 
-/// Persisted theme configuration in `<raven-home>/themes.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub quick_css: String,
-    /// What was picked for each theme's `@param`s, by file. A theme keeps
-    /// its own while another shows.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: BTreeMap<String, Picked>,
 }
 
 impl ThemeConfig {
-    /// What was picked for `file`'s `@param`s.
     #[must_use]
     pub fn picked(&self, file: &str) -> Picked {
         self.settings.get(file).cloned().unwrap_or_default()
     }
 }
 
-/// One installed `.theme.css` or `.theme.json` file discovered in `themes/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstalledTheme {
     pub file: String,
@@ -50,7 +43,6 @@ fn strip_theme_ext(file: &str) -> Option<&str> {
     }
 }
 
-/// Returns whether `file` is a safe single-segment theme filename.
 #[must_use]
 pub fn valid_theme_file(file: &str) -> bool {
     if file.is_empty()
@@ -63,8 +55,6 @@ pub fn valid_theme_file(file: &str) -> bool {
     strip_theme_ext(file).is_some_and(|stem| !stem.is_empty())
 }
 
-/// Reads a validated theme file inside `dir`, canonicalizing both `dir` and
-/// the target path so symlinks cannot escape the themes directory.
 pub fn read_contained_theme(dir: &Path, file: &str) -> Result<String, String> {
     if !valid_theme_file(file) {
         return Err(format!("invalid theme file {file}"));
@@ -79,8 +69,6 @@ pub fn read_contained_theme(dir: &Path, file: &str) -> Result<String, String> {
     fs::read_to_string(&canonical_file).map_err(|err| format!("reading {file}: {err}"))
 }
 
-/// Lists all valid `*.theme.css` and `*.theme.json` files in `dir`, sorted by
-/// filename.
 #[must_use]
 pub fn list_themes(dir: &Path) -> Vec<InstalledTheme> {
     let Ok(canonical_dir) = fs::canonicalize(dir) else {
@@ -114,7 +102,6 @@ pub fn list_themes(dir: &Path) -> Vec<InstalledTheme> {
     out
 }
 
-/// Reads `themes.json`, returning defaults when missing or unreadable.
 #[must_use]
 pub fn load_config(path: &Path) -> ThemeConfig {
     match fs::read_to_string(path) {
@@ -124,8 +111,6 @@ pub fn load_config(path: &Path) -> ThemeConfig {
     }
 }
 
-/// Atomically writes `themes.json` via a same-directory temp file + sync +
-/// rename so a crash or concurrent launch cannot leave a truncated config.
 pub fn save_config(path: &Path, config: &ThemeConfig) -> io::Result<()> {
     use std::io::Write as _;
 
@@ -162,8 +147,6 @@ pub fn save_config(path: &Path, config: &ThemeConfig) -> io::Result<()> {
     Ok(())
 }
 
-/// Loads the active theme from `themes_dir` and layers `config.quick_css` on
-/// top if non-empty. Returns `None` when neither produces any active overrides.
 #[must_use]
 pub fn load_active_spec(themes_dir: &Path, config: &ThemeConfig) -> Option<ThemeSpec> {
     let base = config.active.as_deref().and_then(|file| {
@@ -223,7 +206,6 @@ mod tests {
             Some(Color::rgba(122, 162, 247, 128))
         );
         assert_eq!(parse_css_color("transparent"), Some(Color::TRANSPARENT));
-        // BetterDiscord channel triplets (Dark Matter --accent: 37, 172, 232).
         assert_eq!(
             parse_css_color("37, 172, 232"),
             Some(Color::rgb(37, 172, 232))
@@ -234,7 +216,6 @@ mod tests {
         assert_eq!(parse_css_color("32px"), None);
         assert_eq!(parse_css_color("inset 0 -1px 0 0 rgba(0, 0, 0, 0.3)"), None);
         assert_eq!(parse_css_color("url('https://example.com/bg.png')"), None);
-        // oklch (Midnight accent scale).
         assert_eq!(parse_css_color("oklch(1 0 0)"), Some(Color::WHITE));
         assert_eq!(parse_css_color("oklch(0 0 0)"), Some(Color::rgb(0, 0, 0)));
         assert_eq!(
@@ -250,12 +231,10 @@ mod tests {
             Some(Color::rgba(99, 99, 99, 128))
         );
         assert_eq!(parse_css_color("oklch(0.5 0)"), None);
-        // CSS whitespace (tab, newline) separates oklch arguments too.
         assert_eq!(
             parse_css_color("oklch(70%\n0.15\t240)"),
             parse_css_color("oklch(70% 0.15 240)")
         );
-        // color-mix in hsl (Midnight derived accents).
         assert_eq!(
             parse_css_color("color-mix(in hsl, #ff0000 50%, #0000ff)"),
             Some(Color::rgba(255, 0, 255, 255))
@@ -268,7 +247,6 @@ mod tests {
             parse_css_color("color-mix(in srgb, #ff0000, #0000ff)"),
             None
         );
-        // Prelude spacing is whitespace, not the exact string "in hsl".
         assert_eq!(
             parse_css_color("color-mix(in  hsl, #ff0000 50%, #0000ff)"),
             Some(Color::rgba(255, 0, 255, 255))
@@ -322,7 +300,6 @@ mod tests {
         assert_eq!(spec.meta.version.as_deref(), Some("1.0.0"));
         assert_eq!(spec.radius_scale, Some(1.25));
 
-        // Direct `--background-base-low` beats derived `--bg-primary`.
         let dark = spec.resolve(ThemeMode::Dark);
         assert_eq!(dark.mode, ThemeMode::Dark);
         assert_eq!(
@@ -333,7 +310,6 @@ mod tests {
             dark.tokens.get("background-brand"),
             Some(&Color::rgb(0xcb, 0xa6, 0xf7))
         );
-        // Light mode uses `.theme-light` + fallback `var()`.
         let light = spec.resolve(ThemeMode::Light);
         assert_eq!(light.mode, ThemeMode::Light);
         assert_eq!(
@@ -344,8 +320,6 @@ mod tests {
             light.tokens.get("background-brand"),
             Some(&Color::rgb(0x88, 0x39, 0xef))
         );
-        // Light mode derives darker secondary than primary; dark mode derives
-        // darker secondary than primary too, while elevated moves opposite.
         let dark_elev = dark.tokens["background-surface-high"].to_hsla().l;
         let dark_prim = Color::rgb(0x1e, 0x1e, 0x2e).to_hsla().l;
         assert!(dark_elev > dark_prim);
@@ -369,7 +343,6 @@ mod tests {
         let quick = ThemeSpec::parse_css("--text-brand: #ff79c6;");
         let merged = base.merge(&quick);
         let resolved = merged.resolve(ThemeMode::Light);
-        // Explicit `mode: "dark"` overrides Discord's light base mode.
         assert_eq!(resolved.mode, ThemeMode::Dark);
         assert_eq!(
             resolved.tokens.get("background-base-low"),
@@ -457,7 +430,6 @@ mod tests {
         assert!(saved.contains(r##""bg": "#101010""##), "{saved}");
         let loaded = load_config(&cfg_path);
         assert_eq!(loaded, cfg);
-        // A config an older Raven wrote reads with nothing picked.
         assert_eq!(
             serde_json::from_str::<ThemeConfig>(r#"{ "active": "ink.theme.css" }"#)
                 .expect("parses")
@@ -479,7 +451,6 @@ mod tests {
     fn handles_light_hierarchy_css_edge_cases_and_fanout_budget() {
         use std::fmt::Write as _;
 
-        // Light mode: secondary and tertiary must darken, never wash out to white.
         let light_only = ThemeSpec::parse_css(":root { --bg-primary: #eff1f5; --accent: red; }");
         let light = light_only.resolve(ThemeMode::Light);
         let l_primary = light.tokens["background-base-low"].to_hsla().l;
@@ -492,7 +463,6 @@ mod tests {
             Some(&Color::rgb(255, 0, 0))
         );
 
-        // Selector lists, media queries, component exclusion, VAR(), quoted !important.
         let css = r#"
          :root, .theme-light {
             --base: white;
@@ -520,7 +490,6 @@ mod tests {
         let light2 = spec.resolve(ThemeMode::Light);
         assert_eq!(light2.tokens["background-brand"], Color::rgb(0, 0, 255));
 
-        // Exponential 4-way fan-out chain of depth 10 must finish instantaneously.
         let mut fanout = String::from(":root {\n--v0: #112233;\n");
         for i in 1..=10 {
             let prev = i - 1;
@@ -538,14 +507,12 @@ mod tests {
             Some(&Color::rgb(0x11, 0x22, 0x33))
         );
 
-        // Optional manifest name + case-insensitive theme filenames.
         let nameless = ThemeSpec::parse_json(r##"{"tokens":{"bg-primary":"#101010"}}"##)
             .expect("nameless json");
         assert_eq!(nameless.meta.name, "");
         assert!(valid_theme_file("UPPER.THEME.CSS"));
         assert!(valid_theme_file("UPPER.THEME.JSON"));
 
-        // `@import` and `@charset` before and between blocks must not drop rules.
         let import_css = r#"
          @charset "utf-8";
          @import url("https://example.com/base.css");
@@ -563,7 +530,6 @@ mod tests {
             Some(&Color::rgb(0x44, 0x55, 0x66))
         );
 
-        // Deeply nested valid `@media` blocks must terminate quickly (depth cap).
         let mut nested = String::new();
         for _ in 0..2000 {
             nested.push_str("@media (prefers-color-scheme: dark) { ");

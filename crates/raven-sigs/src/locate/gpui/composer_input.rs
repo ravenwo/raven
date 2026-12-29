@@ -1,5 +1,3 @@
-//! The chat pane's rich-text entity and GPUI's borrowed-string edit.
-
 use super::{Expr, Trace, current_view, render_window, trace, unique};
 use crate::{
     Found,
@@ -16,8 +14,6 @@ fn steps(ix: &Index<'_>, f: &Func<'_>) -> Vec<Step> {
     }
 }
 
-/// Mach-O outlines the register saves before calling `Any::type_id` through
-/// its vtable. The callee-saved arguments survive that call.
 fn callback_steps(ix: &Index<'_>, f: &Func<'_>) -> Vec<Step> {
     let mut result = Vec::new();
     for step in steps(ix, f) {
@@ -43,28 +39,15 @@ fn callback_steps(ix: &Index<'_>, f: &Func<'_>) -> Vec<Step> {
 
 #[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
 pub struct ComposerInput {
-    /// The primary editor's `Entity<RichTextState>` in `ChatPaneView`.
     pub editor: usize,
-    /// Window's `Rc<Cell<bool>>` observing OS window activation.
     pub active: usize,
     pub insert: Insert,
-    /// The render drawing the message box when the button row's render no
-    /// longer does (2.0.101321), taking the same pane, channel, Window and
-    /// Context.
     pub field: Option<usize>,
 }
 
-/// How the runtime inserts text into the editor.
 #[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
 pub enum Insert {
-    /// `fn(&Entity<RichTextState>, &mut App, &String)`, which copies the
-    /// String's bytes in.
     Borrowed(usize),
-    /// `update(app, &entity, name, name_len, &mut closure, vtable)`, GPUI's
-    /// entity update, with a callback that only inserts its closure's
-    /// `&&str`. The closure is `[&&str, &Entity, &mut bool]`, the flag set
-    /// once the callback ran. 2.0.101557 inlines every borrowed insert into
-    /// its caller this way.
     Update {
         update: usize,
         name: usize,
@@ -73,12 +56,6 @@ pub enum Insert {
     },
 }
 
-/// The caret observes both focus within the editor and window activation.
-/// Before logging the pair it reads the activation cell inline or goes
-/// through the active-window test and its tracked getter. The observer gets
-/// the Window either through its boxed closure (Linux, and macOS from build
-/// 100825) or directly as its second argument, and the App either as its
-/// fourth argument or behind the Context in its third (Windows 100825).
 fn active_window(ix: &Index<'_>) -> Found<usize> {
     let log = b"caret focus state changed";
     let f = ix.literal(log).one("rich-text caret focus change")?;
@@ -134,40 +111,21 @@ fn active_window(ix: &Index<'_>) -> Found<usize> {
     unique(offsets, "rich-text window activation cell")
 }
 
-/// Where Discord's rich-text editors keep their focus and entity, for telling
-/// a focused message box from other inputs while a key is dispatched.
 #[derive(Clone, Copy, Debug, serde::Deserialize, serde::Serialize)]
 pub struct RichTextFocus {
-    /// The caret's focus observer, which runs on every focus change of its
-    /// editor.
     pub observer: usize,
     pub args: ObserverArgs,
-    /// Where [`Self::args`] keep the editor's entity id: the offset of the
-    /// captures' `&WeakEntity<RichTextState>`, or of the Context's
-    /// `WeakEntity`, whose entity id opens it as it opens an `Entity`.
     pub entity: usize,
-    /// `RichTextState`'s `FocusHandle`, which opens with its 8-byte `FocusId`.
     pub handle: usize,
-    /// `Window`'s focused `FocusId`, which reads 0 while nothing has focus.
     pub focused: usize,
 }
 
-/// The observer's arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 pub enum ObserverArgs {
-    /// GPUI's update callback with the observer inlined, `fn(&Captures, &mut
-    /// RichTextState, _, &mut App)`, whose captures hold the window behind
-    /// their first word.
     Captures,
-    /// The observer itself, `fn(&mut RichTextState, &mut Window, &mut
-    /// Context<RichTextState>)`, which Windows 100825 keeps out of two update
-    /// callbacks.
     Context,
 }
 
-/// The caret observer clones its editor's `WeakEntity`, then tests
-/// `FocusHandle::is_focused(&state.handle, window)`, which compares the
-/// handle's id with the window's.
 pub fn focus(ix: &Index<'_>) -> Found<RichTextFocus> {
     let observer = ix
         .literal(b"caret focus state changed")
@@ -209,7 +167,6 @@ pub fn focus(ix: &Index<'_>) -> Found<RichTextFocus> {
     if !loads(ix, clone, source, 8) {
         return Err("the weak entity's id no longer opens it".into());
     }
-    // arm64 2.0.101321 adds 0x4000 to the Window first, past ldr's reach.
     let window = parameter(ix, 1);
     let mut focused = None;
     trace(ix, &steps(ix, &ix.func(test)?), |step, regs| {
@@ -238,9 +195,6 @@ pub fn focus(ix: &Index<'_>) -> Found<RichTextFocus> {
     })
 }
 
-/// A call to `target` cloning the `&WeakEntity` the captures in the first
-/// parameter hold, as `(offset in the captures, target, the clone's source
-/// argument)`. arm64 returns the clone through x8, so its source comes first.
 fn captured_clone(ix: &Index<'_>, regs: &Trace, target: usize) -> Option<(usize, usize, usize)> {
     [0, 1].into_iter().find_map(|source| {
         let Expr::Field(captures, entity, 8) = argument(ix, regs, source) else {
@@ -252,9 +206,6 @@ fn captured_clone(ix: &Index<'_>, regs: &Trace, target: usize) -> Option<(usize,
     })
 }
 
-/// Where each update callback calling the observer `body` clones the
-/// captured `WeakEntity` into the Context it passes, as `(offset in the
-/// Context, clone, the clone's source argument)`.
 fn context_entity(ix: &Index<'_>, body: &Func<'_>) -> Found<(usize, usize, usize)> {
     let mut found = Vec::new();
     for callback in body.callers().iter() {
@@ -281,8 +232,6 @@ fn context_entity(ix: &Index<'_>, body: &Func<'_>) -> Found<(usize, usize, usize
     unique(found, "rich-text context entity")
 }
 
-/// Whether `func` reads the word at `offset` of its argument `source`, where
-/// a `WeakEntity` clone finds the `Weak` it counts.
 fn loads(ix: &Index<'_>, func: usize, source: usize, offset: isize) -> bool {
     let Ok(func) = ix.func(func) else {
         return false;
@@ -316,8 +265,6 @@ struct Update {
     target: usize,
 }
 
-/// GPUI takes an App, an entity, its type name, and a borrowed `FnMut`. The
-/// capture contains the user closure, entity, and completion flag.
 fn updates(ix: &Index<'_>, f: &Func<'_>, mut visit: impl FnMut(Update)) {
     trace(ix, &steps(ix, f), |step, regs| {
         let Op::Call(target) = step.op else { return };
@@ -360,9 +307,6 @@ fn updates(ix: &Index<'_>, f: &Func<'_>, mut visit: impl FnMut(Update)) {
     });
 }
 
-/// The author-mention action formats the mention, then inserts that string
-/// into the pane's editor with `RichTextState::insert_text(state, ptr, len,
-/// cx)`.
 fn mention(ix: &Index<'_>) -> Found<(usize, usize, usize)> {
     let f = ix.source("chat/author_mention.rs").one("mention author")?;
     let mut found = Vec::new();
@@ -392,18 +336,10 @@ fn mention(ix: &Index<'_>) -> Found<(usize, usize, usize)> {
     unique(found, "author mention editor update")
 }
 
-/// Whether `value` is the editor's address in a pane a register was reloaded
-/// with from the frame. Windows arm64 2.0.101557 spills a pane argument on
-/// each of two paths and reloads it into one register after they join,
-/// which the trace cannot follow, so the reads after the clone decide.
 fn spilled_pane(value: &Expr, editor: isize) -> bool {
     matches!(value, Expr::Offset(base, offset) if *offset == editor && matches!(**base, Expr::Arg(_)))
 }
 
-/// The editable branch clones the editor from the saved pane argument, then
-/// reads that clone as a `RichTextState` entity. The mode switch above it can
-/// be an indirect jump table. x86 builds spill the saved pane to a frame slot
-/// past that switch and reload it just before taking the editor's address.
 fn draws_editor(ix: &Index<'_>, render: &Func<'_>, editor: usize) -> bool {
     let (Some(pane), Some(slot)) = (ix.isa.slot_arg(0), ix.isa.slot()) else {
         return false;
@@ -493,9 +429,6 @@ fn draws_editor(ix: &Index<'_>, render: &Func<'_>, editor: usize) -> bool {
     })
 }
 
-/// Each update wrapper whose only capture is its third argument, a borrowed
-/// String, and whose callback reads exactly its pointer and length for the
-/// mention edit.
 fn borrowed_inserts(ix: &Index<'_>, update_entity: usize, insert_text: usize) -> Found<Vec<usize>> {
     let mut wrappers = Vec::new();
     for site in ix.func(update_entity)?.flat_call_sites() {
@@ -543,11 +476,6 @@ fn borrowed_inserts(ix: &Index<'_>, update_entity: usize, insert_text: usize) ->
     Ok(wrappers)
 }
 
-/// The update callbacks some caller of `update_entity` passes that insert
-/// the `&str` behind their closure's first word and touch the editor's state
-/// with no other call. They clone the entity from the closure's second word
-/// and set the flag behind its third. The lowest vtable wins, since any of
-/// them inserts the same way.
 fn update_insert(ix: &Index<'_>, update_entity: usize, insert_text: usize) -> Found<Insert> {
     let closure = parameter(ix, 0);
     let text = closure.clone().field(0, 8);
@@ -576,7 +504,6 @@ fn update_insert(ix: &Index<'_>, update_entity: usize, insert_text: usize) -> Fo
                 {
                     flagged = true;
                 }
-                // The closure's `&str` is two words, read nowhere past them.
                 match step.op {
                     Op::Load { base, offset, .. } | Op::LoadPair { base, offset, .. }
                         if regs.get(base) == text && !matches!(offset, 0 | 8) =>
@@ -588,7 +515,6 @@ fn update_insert(ix: &Index<'_>, update_entity: usize, insert_text: usize) -> Fo
                 let Op::Call(target) = step.op else { return };
                 let args = [0, 1, 2].map(|n| argument(ix, regs, n));
                 let state = parameter(ix, 1);
-                // A panic's location leaves the state in its stale second register.
                 let touches = |arg: &Expr| matches!(arg, Expr::Offset(base, _) if **base == state);
                 if target == insert_text {
                     let ours = args[0] == parameter(ix, 1)
@@ -602,7 +528,6 @@ fn update_insert(ix: &Index<'_>, update_entity: usize, insert_text: usize) -> Fo
                 } else if args[0] == state || args.iter().any(touches) {
                     others += 1;
                 } else if args[..2].contains(&closure.clone().field(8, 8)) {
-                    // arm64 returns the clone through x8, so its source comes first.
                     clones += 1;
                 }
             });
@@ -623,7 +548,6 @@ fn update_insert(ix: &Index<'_>, update_entity: usize, insert_text: usize) -> Fo
     })
 }
 
-/// Whether `run` loads the `RichTextState` type name.
 fn names_rich(ix: &Index<'_>, run: &[Step]) -> bool {
     run.iter().any(|s| {
         matches!(s.op, Op::Addr { target, .. }
@@ -631,8 +555,6 @@ fn names_rich(ix: &Index<'_>, run: &[Step]) -> bool {
     })
 }
 
-/// Whether `window` branches to a panic naming `RichTextState`, where builds
-/// that inline `Entity::read` look the editor's clone up in place.
 fn reads_inline(ix: &Index<'_>, body: &[Step], window: &[Step]) -> bool {
     window.iter().any(|s| {
         let Op::Branch(to) = s.op else { return false };
@@ -642,12 +564,9 @@ fn reads_inline(ix: &Index<'_>, body: &[Step], window: &[Step]) -> bool {
     })
 }
 
-/// The native update wrapper does all entity leasing and Context management,
-/// or where builds inline it, the entity update it wraps.
 pub fn locate(ix: &Index<'_>) -> Found<ComposerInput> {
     let (editor, update_entity, insert_text) = mention(ix)?;
     let view = current_view(ix)?;
-    // The pane's channel comes after it only while the Window is the fourth.
     let draws = |render: &Func<'_>| {
         render_window(ix, render.start, view).is_ok_and(|slot| slot == 3)
             && draws_editor(ix, render, editor)

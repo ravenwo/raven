@@ -1,9 +1,3 @@
-//! Discord's own API requests and their responses for the network panel.
-//!
-//! Kept in memory only while the debug shell listens. Headers are kept with the
-//! credential ones (`CREDENTIALS`) masked, so the session's `authorization`
-//! value never reaches an entry.
-
 use std::{
     collections::VecDeque,
     sync::{
@@ -27,21 +21,16 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 struct Exchange {
     id: u64,
     method: String,
-    /// Under the API base, with the query.
     path: String,
-    /// Unix milliseconds.
     time: u64,
     request: Body,
     request_headers: Vec<Header>,
     response: Option<Answer>,
-    /// `None` where the platform does not read them, as for streamed bodies.
     response_headers: Option<Vec<Header>>,
-    /// Sent for a plugin rather than by Discord.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     plugin: bool,
 }
 
-/// Headers whose values are credentials, matched without case.
 const CREDENTIALS: [&str; 4] = [
     "authorization",
     "proxy-authorization",
@@ -50,7 +39,6 @@ const CREDENTIALS: [&str; 4] = [
 ];
 const MASKED: &str = "[redacted]";
 
-/// A header as `[name, value]`, a credential's value masked.
 #[derive(Serialize)]
 struct Header(String, String);
 
@@ -83,8 +71,6 @@ struct Answer {
 #[derive(Serialize)]
 struct Body {
     size: usize,
-    /// The first [`MAX_BODY`] bytes, `None` when the body can carry a
-    /// credential.
     text: Option<String>,
     truncated: bool,
 }
@@ -101,10 +87,6 @@ impl Body {
     }
 }
 
-/// Logins, MFA and `OAuth2` grants, and any body with a token or password
-/// field (like a password change and its reply, which holds the new token, or
-/// the connections list, which holds each linked account's access token).
-// ponytail: key match on compact JSON, misses a credential under another name.
 pub(crate) fn secret(path: &str, text: &str) -> bool {
     path.starts_with("/auth/")
         || path.starts_with("/oauth2/")
@@ -130,8 +112,6 @@ fn log() -> MutexGuard<'static, VecDeque<Exchange>> {
     LOG.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Logs a request to `path` while the debug shell listens, returning its id
-/// for [`finish`].
 pub fn start(method: &str, path: &str, sent: &[(String, String)], body: &[u8]) -> Option<u64> {
     if !remote::listening() {
         return None;
@@ -162,7 +142,6 @@ pub fn start(method: &str, path: &str, sent: &[(String, String)], body: &[u8]) -
     Some(id)
 }
 
-/// Marks request `id` as one a plugin sent, unless it left the log.
 pub fn sent_for_plugin(id: u64) {
     let mut log = log();
     if let Some(entry) = log.iter_mut().rev().find(|entry| entry.id == id) {
@@ -170,7 +149,6 @@ pub fn sent_for_plugin(id: u64) {
     }
 }
 
-/// Adds the response to request `id`, unless it left the log.
 pub fn finish(id: u64, status: i32, body: &[u8], took: Duration) {
     let mut log = log();
     if let Some(entry) = log.iter_mut().rev().find(|entry| entry.id == id) {
@@ -182,7 +160,6 @@ pub fn finish(id: u64, status: i32, body: &[u8], took: Duration) {
     }
 }
 
-/// Adds the response headers to request `id`, unless it left the log.
 pub fn response_headers(id: u64, received: &[(String, String)]) {
     let mut log = log();
     if let Some(entry) = log.iter_mut().rev().find(|entry| entry.id == id) {
@@ -194,7 +171,6 @@ pub fn clear() {
     log().clear();
 }
 
-/// Every logged request without bodies, newest first.
 #[must_use]
 pub fn list() -> Reply {
     let log = log();
@@ -215,7 +191,6 @@ pub fn list() -> Reply {
     )
 }
 
-/// One logged request with its bodies.
 #[must_use]
 pub fn entry(id: &str) -> Reply {
     let log = log();

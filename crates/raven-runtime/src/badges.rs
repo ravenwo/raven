@@ -1,9 +1,3 @@
-//! Remote dynamic badge assignment synchronization and local cache.
-//!
-//! Assigned badges are injected into `GET /users/{id}/profile` (the badge row
-//! on a profile) and `GET /users/{id}/badges` (the Badge Directory, and the
-//! "Your badges" window, which asks for `/users/@me/badges`).
-
 use std::{
     collections::HashMap,
     fs,
@@ -77,8 +71,6 @@ impl BadgeKind {
         }
     }
 
-    /// The text the Badge Directory shows as the badge's description: what
-    /// the badge is given for.
     #[must_use]
     pub const fn description(self) -> &'static str {
         match self {
@@ -111,8 +103,6 @@ impl BadgeKind {
 struct RemoteBadgeEntry {
     user_id: String,
     badge_id: String,
-    /// When this user got the badge, an ISO 8601 date or date-time. Without
-    /// it the badge list's `updated_at` stands in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     obtained_at: Option<String>,
 }
@@ -125,8 +115,6 @@ struct RemoteBadgeConfig {
     badges: Vec<RemoteBadgeEntry>,
 }
 
-/// One badge a user holds, with the date the Badge Directory shows as
-/// "Unlocked <date>".
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Assignment {
     kind: BadgeKind,
@@ -145,8 +133,6 @@ fn valid_snowflake(id: &str) -> bool {
         && id.parse::<u64>().is_ok_and(|n| n > 0)
 }
 
-/// Whether `value` looks like an ISO 8601 date or date-time, the form
-/// Discord's badge directory reads as "Unlocked <date>".
 fn valid_obtained_at(value: &str) -> bool {
     let bytes = value.as_bytes();
     (10..=40).contains(&bytes.len())
@@ -292,19 +278,14 @@ fn parse_user_route(bare_path: &str) -> Option<(&str, RouteKind)> {
     None
 }
 
-/// The account in front, the same account whose session sent an `@me`
-/// request.
 fn own_user() -> Option<String> {
     crate::account::current_user().map(|id| id.to_string())
 }
 
-/// The user a route names, with `own` standing in for `@me`.
 fn resolve_user<'a>(target: &'a str, own: Option<&'a str>) -> Option<&'a str> {
     if target == "@me" { own } else { Some(target) }
 }
 
-/// [`should_intercept_response`] with the account in front given, so the
-/// `@me` routes can be checked without runtime state.
 fn should_intercept(method: &str, bare_path: &str, own: Option<&str>) -> bool {
     if !method.eq_ignore_ascii_case("GET") {
         return false;
@@ -313,7 +294,6 @@ fn should_intercept(method: &str, bare_path: &str, own: Option<&str>) -> bool {
         return false;
     };
     let user_id = match (target, kind) {
-        // The profile response names its user, so any assignment is enough.
         ("@me", RouteKind::Profile) => None,
         _ => match resolve_user(target, own) {
             Some(user_id) => Some(user_id),
@@ -338,8 +318,6 @@ pub fn should_intercept_response(method: &str, bare_path: &str) -> bool {
     should_intercept(method, bare_path, own.as_deref())
 }
 
-/// [`inject_into_response`] with the account in front given, so the `@me`
-/// routes can be checked without runtime state.
 fn inject_response(
     bare_path: &str,
     status: i32,
@@ -420,9 +398,6 @@ fn inject_profile(target: &str, status: i32, body: Vec<u8>) -> (i32, Vec<u8>) {
     serde_json::to_vec(&data).map_or((status, body), |bytes| (status, bytes))
 }
 
-/// Injects the user's Raven badges into the Badge Directory response: the
-/// badge's name, its description (what the badge is given for), and the date
-/// it was unlocked, with the Raven label beside it.
 fn inject_badges(user_id: &str, status: i32, body: Vec<u8>) -> (i32, Vec<u8>) {
     let assigned = assignments_for(user_id);
     if assigned.is_empty() || (status != 404 && !(200..300).contains(&status)) {
@@ -539,7 +514,6 @@ mod tests {
         assert_eq!(badges[0]["id"], "raven_founder");
         assert_eq!(badges[1]["id"], "staff");
 
-        // Removing the user removes their remote badge.
         let v2 = br#"{"version":1,"badges":[]}"#;
         apply_map(parse_assignments(v2).unwrap());
         assert!(!should_intercept_response("GET", "/users/123456789012345678/profile"));
@@ -607,7 +581,6 @@ mod tests {
         );
         assert_eq!(badges[0]["obtained_at"], "2026-12-19T08:30:00Z");
 
-        // Another account's window does not get this user's badges.
         let (status, out) = inject_response(
             "/users/@me/badges",
             404,
@@ -665,7 +638,6 @@ mod tests {
         );
         assert_eq!(badges[1]["obtained_at"], "2026-12-20T00:00:00Z");
 
-        // A 200 keeps Discord's own badges and replaces a Raven badge already there.
         let body = br#"{"badges":[{"badge_id":900001,"name":"Old"},{"badge_id":7,"name":"Discord"}]}"#.to_vec();
         let (status, out) = inject_into_response("/users/123456789012345678/badges", 200, body);
         assert_eq!(status, 200);

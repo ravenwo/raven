@@ -1,6 +1,3 @@
-//! The DM header's voice and video call buttons, which
-//! `raven.ui.hide("dm.call")` leaves out.
-
 use crate::{
     Found,
     index::{Index, Op, Value, flow},
@@ -8,22 +5,10 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct CallButtons {
-    /// `call_buttons(out, client: &Client, channel_id) -> out`, which answers
-    /// both buttons as `Option<CallButton>` in its return slot.
     pub func: usize,
-    /// Where the video button sits in the return slot, the voice button at 0.
     pub video: usize,
 }
 
-/// The one function loading the `PrivateChannelCallButton` literal.
-///
-/// The header calls it, and since build 101557 one more view. Its no-button
-/// path writes an all-ones first word at each button through a copy of the
-/// return slot:
-///
-/// ```text
-/// mov x19, x8; ...; mov x8, #-1; str x8, [x19]; str x8, [x19 + video]
-/// ```
 pub fn call_buttons(ix: &Index<'_>) -> Found<CallButtons> {
     let func = ix
         .literal(b"PrivateChannelCallButton")

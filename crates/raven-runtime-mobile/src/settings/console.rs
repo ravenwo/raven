@@ -1,5 +1,3 @@
-//! The console page and the colored log lines it shows.
-
 use raven_ui_mobile::{
    Prop,
    prop,
@@ -29,10 +27,8 @@ use crate::{
    },
 };
 
-/// Lines the console page shows, newest first.
 const LOG_LINES: usize = 150;
 
-/// The newest kept lines, colored by part: time, `[plugin]` tag, level.
 pub fn log_lines() -> Vec<Tree> {
    let lines = raven_runtime::console::lines();
    if lines.is_empty() {
@@ -57,7 +53,6 @@ fn line_spans(line: &raven_runtime::console::Line) -> Vec<(String, i64)> {
       log::Level::Info => Color::Text.argb(),
    };
    let mut rest = line.text.as_str();
-   // What the console ran, echoed as "> code": highlighted like the editor.
    if line.level == log::Level::Info
       && let Some(code) = rest.strip_prefix("> ")
    {
@@ -79,7 +74,6 @@ fn line_spans(line: &raven_runtime::console::Line) -> Vec<(String, i64)> {
    spans
 }
 
-/// One small monospace console line, selectable for copying.
 pub fn log_line(pieces: &[(String, i64)]) -> Tree {
    let mut node = Tree::from_template(&templates().header);
    node.set(Prop::ROLE, None);
@@ -115,7 +109,6 @@ pub fn console_sections() -> Vec<Tree> {
       "",
       InputKind::Text,
    );
-   // A padded box the lines go into; [`Settings::log_ops`] fills it.
    let mut log_box = Tree::from_template(&templates().button_row);
    log_box.kids.clear();
    log_box.props.retain(|(key, _)| !is_radius(*key));

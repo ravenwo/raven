@@ -1,8 +1,3 @@
-//! The member and DM list rows, where `raven.ui.addMemberDecoration` draws.
-//!
-//! x86 hooks the `Div::child` calls adding the name through islands, arm64
-//! the name closure and the DM row at their entries.
-
 use iced_x86::{Decoder, DecoderOptions, Instruction, Mnemonic, OpKind, Register};
 use raven_hook::arm64::Insn;
 
@@ -18,17 +13,13 @@ use crate::{
 const MEMBER_ID: &[u8] = b"member-{}-{}";
 const DM_NAME_BOX: &[u8] = b"dm-name-bounds";
 const DM_STATUS: &[u8] = b"dm-status";
-/// Discord's text style for member and author names, which `header::name_style`
-/// reads from the message header.
 const NAME_STYLE: u64 = 19;
-/// How many steps before a call its arguments are set.
 const NEAR: usize = 12;
 const ID_REACH: usize = 0x80;
 const HEAD: usize = 32;
 const CALL_REACH: usize = 40;
 const CHILD_REACH: usize = 400;
 const ENV_REACH: isize = 0x80;
-/// The callee-saved registers a System V closure keeps its environment in.
 const SAVED: [(Reg, Register); 5] = [
     (3, Register::RBX),
     (12, Register::R12),
@@ -37,34 +28,22 @@ const SAVED: [(Reg, Register); 5] = [
     (15, Register::R15),
 ];
 
-/// The member list's row renderer, the function formatting `member-{}-{}`,
-/// or with [`MemberName::Builder`] the function building the member's name.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct MemberRow {
     pub func: usize,
     pub name: MemberName,
-    /// Integer argument index for the outer row's Window, verified at `current_view`.
     pub window: Option<usize>,
 }
 
-/// Where the member's name joins its row.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum MemberName {
-    /// The name closure's `Div::child(sret, div, &name)` calls, one per branch.
-    /// `[frame+closure_slot]` holds the environment, or `frame` is it, and
-    /// `[env+env]` points at the member's user id.
     Calls {
         sites: Vec<usize>,
         frame: Frame,
         closure_slot: Option<usize>,
         env: usize,
     },
-    /// The name closure, `(sret: x8, row: x0, env: x1) -> Div`, whose
-    /// `[env+env]` points at the member's user id.
     Closure { closure: usize, env: usize },
-    /// Every call to the row's name builder, `(user id, ..) -> node`, which
-    /// reads `stack_args` words of arguments from the stack, and after each the
-    /// call adding its node to the row, `(row, &parts) -> row`.
     Builder {
         sites: Vec<usize>,
         stack_args: usize,
@@ -72,8 +51,6 @@ pub enum MemberName {
     },
 }
 
-/// The DM list's row renderer and its call adding the name box. The
-/// recipient is an `Option<UserId>`, `[some]` its tag and `[user]` its id.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct DmRow {
     pub func: usize,
@@ -81,32 +58,22 @@ pub struct DmRow {
     pub some: usize,
     pub user: usize,
     pub recipient: Recipient,
-    /// x86 offset of the Window spill in the frame handed to the name hook.
     pub window: Option<usize>,
 }
 
-/// What [`DmRow`]'s `some` and `user` are offsets into.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Recipient {
-    /// The frame the island at the call hands the detour.
     Frame(Frame),
-    /// The row's props, its second argument. `child` is
-    /// `Div::child::<AnyElement>`, matched by its return to the call.
     Props { child: usize },
 }
 
-/// The member list's other row renderer where [`MemberName::Calls`] rows are
-/// GPUI views: a row with no activity or status skips the view and builds a
-/// node, adding the name to its row with `(row, name) -> row`.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct NodeRow {
     pub add: usize,
-    /// `[frame+id]` holds the member's user id at `add`.
     pub frame: Frame,
     pub id: usize,
 }
 
-/// A function's steps with the registers before each.
 struct Code {
     steps: Vec<Step>,
     regs: Vec<Regs>,
@@ -118,7 +85,6 @@ impl Code {
         Self { steps, regs }
     }
 
-    /// Where `[base+offset]` is at `steps[at]`, from the stack pointer at entry.
     fn stack(&self, at: usize, base: Reg, offset: isize) -> Option<isize> {
         match self.regs[at][usize::from(base)] {
             Val::Stack(addr) => Some(addr + offset),
@@ -138,26 +104,18 @@ impl Code {
     }
 }
 
-/// Locates [`MemberRow`]: the row stores the address of the id slot it
-/// formats `member-{}-{}` from in the environment of the closure adding the
-/// name.
 pub fn member_row(ix: &Index<'_>) -> Found<MemberRow> {
     let isa = ix.isa;
     let (Some(env_arg), Some(id_arg)) = (isa.slot_arg(1), isa.slot_arg(2)) else {
         return Err("no argument registers".to_owned());
     };
     let anchors = ix.literal_bases(MEMBER_ID);
-    // Other views format the same id, but only the list's row hands it to the
-    // closure adding the name.
     crate::locate::one_decoded("member row", loaders(ix, &anchors), |func| {
         member_row_in(ix, func, &anchors, env_arg, id_arg)
     })
     .or_else(|err| name_builder(ix, &anchors).map_err(|_| err))
 }
 
-/// Locates [`MemberName::Builder`]: each row loads its user id from a frame
-/// slot next to formatting `member-{}-{}`, itself or through a helper, and
-/// hands the same slot to one name builder as its first argument.
 fn name_builder(ix: &Index<'_>, anchors: &[usize]) -> Found<MemberRow> {
     let first = ix.isa.arg(0).ok_or("no argument registers")?;
     let formatters = loaders(ix, anchors);
@@ -217,7 +175,6 @@ fn name_builder(ix: &Index<'_>, anchors: &[usize]) -> Found<MemberRow> {
                         code.steps[built].at
                     )
                 })?;
-            // arm64 hooks the adds at their entries.
             if let Some(target) = callee(&code.steps[add]) {
                 super::entry_hookable(ix, target)?;
             }
@@ -246,8 +203,6 @@ fn name_builder(ix: &Index<'_>, anchors: &[usize]) -> Found<MemberRow> {
     })
 }
 
-/// The functions `row` calls with the id it formats `member-{}-{}` from, by
-/// value as their first argument, apart from the formatting itself.
 fn handed_id(
     ix: &Index<'_>,
     row: &Func<'_>,
@@ -294,11 +249,6 @@ fn handed_id(
     called
 }
 
-/// The call adding the node the builder call at `built` returned to the row:
-/// the row spills the node, copies it into a frame struct, and hands the
-/// struct's address to the next call as its second argument. Linux
-/// 2.0.100825 keeps the node in a callee-saved register instead, storing it
-/// into the struct straight from there.
 fn adds_name(isa: Isa, code: &Code, built: usize) -> Option<usize> {
     let second = isa.arg(1)?;
     let end = code.steps.len();
@@ -344,8 +294,6 @@ fn adds_name(isa: Isa, code: &Code, built: usize) -> Option<usize> {
       })
 }
 
-/// [`adds_name`] where macOS 2.0.100825 keeps the node in a callee-saved
-/// register instead of spilling it, and copies it from there into the parts.
 fn adds_kept_name(isa: Isa, code: &Code, built: usize) -> Option<usize> {
     if isa != Isa::Aarch64 {
         return None;
@@ -380,7 +328,6 @@ fn adds_kept_name(isa: Isa, code: &Code, built: usize) -> Option<usize> {
       })
 }
 
-/// [`member_row`] in one function loading the id template.
 fn member_row_in(
     ix: &Index<'_>,
     func: Func<'_>,
@@ -462,9 +409,6 @@ fn member_row_in(
     }
 }
 
-/// The closure's `Div::child` calls adding the element its name row was
-/// returned into, in every branch. Styled names first wrap the name from the
-/// environment with the same `Div::child`, which those calls skip.
 fn name_calls(ix: &Index<'_>, closure: usize, win64: bool, env: usize) -> Found<MemberName> {
     let isa = ix.isa;
     let env_arg = isa.slot_arg(1).ok_or("no argument registers")?;
@@ -490,7 +434,6 @@ fn name_calls(ix: &Index<'_>, closure: usize, win64: bool, env: usize) -> Found<
     let calls = (0..code.steps.len())
         .filter_map(|at| Some((at, callee(&code.steps[at])?, code.stack(at, env_arg, 0)?)))
         .filter(|&(at, _, slot)| {
-            // macOS copies each half as two 8-byte stores.
             let copied = |half: isize| {
                 (at.saturating_sub(NEAR)..at).any(|copy| {
                     let stored = match (vector(ix, &code.steps[copy]), store(&code.steps[copy])) {
@@ -533,8 +476,6 @@ fn name_calls(ix: &Index<'_>, closure: usize, win64: bool, env: usize) -> Found<
     })
 }
 
-/// Whether `closure`, of 100 instructions or more, reads the user id behind
-/// `[x1+env]`.
 fn reads_user(ix: &Index<'_>, closure: usize, env: usize) -> bool {
     let Ok(func) = ix.func(closure) else {
         return false;
@@ -562,8 +503,6 @@ fn reads_user(ix: &Index<'_>, closure: usize, env: usize) -> bool {
     func.size() / 4 >= 100 && reads
 }
 
-/// Locates [`NodeRow`] in the function formatting `member-{}-{}` besides
-/// `view_row`.
 pub fn node_row(ix: &Index<'_>, view_row: usize) -> Found<NodeRow> {
     let Isa::X86_64 { win64 } = ix.isa else {
         return Err("node rows are located on x86 only".to_owned());
@@ -597,9 +536,6 @@ pub fn node_row(ix: &Index<'_>, view_row: usize) -> Found<NodeRow> {
     })
 }
 
-/// The frame slot of the id the node row formats `member-{}-{}` from: an
-/// 8-byte reload handed to the first call after the template, or stored next
-/// to it into an inlined formatter's arguments, after the previous call.
 fn node_row_id(isa: Isa, code: &Code, anchors: &[usize]) -> Found<isize> {
     let template = code
         .steps
@@ -637,9 +573,6 @@ fn node_row_id(isa: Isa, code: &Code, anchors: &[usize]) -> Found<isize> {
     }
 }
 
-/// The call adding the name node to its row: the node given the name's text
-/// style, followed through the calls returning it restyled, handed alone to
-/// a call as its second argument.
 fn node_row_add(isa: Isa, code: &Code) -> Found<usize> {
     let (Some(first), Some(second)) = (isa.arg(0), isa.arg(1)) else {
         return Err("no argument registers".to_owned());
@@ -741,9 +674,6 @@ pub(super) fn dm_app_accessor(ix: &Index<'_>) -> Option<usize> {
     super::gpui::context_app_accessor(ix, &dm_render(ix).ok()?.row)
 }
 
-/// Locates [`DmRow`]: the call adding the box built around the recipient's
-/// name to the row, which loads `dm-status` for the presence dot. ELF builds
-/// inline the box into the row.
 pub fn dm_row(ix: &Index<'_>) -> Found<DmRow> {
     let isa = ix.isa;
     let element = isa.slot_arg(1).ok_or("no argument registers")?;
@@ -826,8 +756,6 @@ pub fn dm_row(ix: &Index<'_>) -> Found<DmRow> {
     })
 }
 
-/// Whether `target` can be `Div::child::<AnyElement>`, which on arm64 keeps
-/// `x0` and `x8` and converts the child. Windows spills `x0` to the frame.
 fn is_child(ix: &Index<'_>, target: usize) -> bool {
     ix.isa != Isa::Aarch64
         || ix.func(target).is_ok_and(|child| {
@@ -848,19 +776,11 @@ fn is_child(ix: &Index<'_>, target: usize) -> bool {
         })
 }
 
-/// The frame slots after the `dm-status` load at `anchor`: the row copies the
-/// option from its props, `mov rax, [r]; mov [frame+some], rax; mov rax,
-/// [r+8]; mov [frame+user], rax`, and tests `cmp qword ptr [frame+some], 0`.
 fn option_user(ix: &Index<'_>, steps: &[Step], anchor: usize, base: Reg) -> Option<(usize, usize)> {
-    // `(register, frame offset)`. The copies go through `rax` up to build 2383,
-    // which uses `rcx`.
     let frame_slot = |found: Option<(Reg, Reg, isize)>| match found? {
         (reg, from, offset) if from == base => Some((reg, offset)),
         _ => None,
     };
-    // macOS x86-64 2.0.101056 reloads the id into a register well before the
-    // load and stores that register, after an unrelated frame load. A byte
-    // load into it in between sits on another branch.
     let held = |reg: Reg| {
         steps[..anchor]
             .iter()
@@ -886,8 +806,6 @@ fn option_user(ix: &Index<'_>, steps: &[Step], anchor: usize, base: Reg) -> Opti
         if id != user_reg {
             return None;
         }
-        // The tag's load from the props sits just above the id's; 2.0.3 keeps
-        // it in a callee-saved register and spills it to the frame later.
         let tag_at = (at.saturating_sub(NEAR)..at - 1)
             .rev()
             .find(|&before| matches!(load(&steps[before]), Some((_, base, 0)) if base == from))?;
@@ -932,8 +850,6 @@ fn tests_itself(ix: &Index<'_>, step: &Step, reg: Reg) -> bool {
         && insn.op0_register().number() == usize::from(reg)
 }
 
-/// The recipient's `Option<UserId>` in the props the row takes in `x1`: the
-/// first pair loaded from them whose first word is tested as the tag.
 fn dm_props(isa: Isa, steps: &[Step]) -> Option<(usize, usize)> {
     let mut found = None;
     let mut index = 0;
@@ -958,13 +874,7 @@ fn dm_props(isa: Isa, steps: &[Step]) -> Option<(usize, usize)> {
     found.map(|offset| (offset, offset + 8))
 }
 
-/// Whether `reg` is tested as an `Option` tag within 4 steps of `from`, or
-/// of its reload after a spill to the stack while it lives (macOS keeps it in a
-/// callee-saved register and spills it long after, Windows spills it below
-/// `x29`), or through a register copy while one lives (Windows 2.0.100825
-/// keeps it in a callee-saved register and tests a copy 280 steps later).
 fn tested(steps: &[Step], from: usize, reg: Reg) -> bool {
-    /// Past the 280 steps Windows 2.0.100825 keeps the copy.
     const KEPT: usize = 0x200;
     let within = |from: usize, reg: Reg| {
         for step in steps.iter().skip(from).take(4) {
@@ -982,7 +892,6 @@ fn tested(steps: &[Step], from: usize, reg: Reg) -> bool {
         step.writes & 1 << reg == 0
             && !(flow::calls(step) && Isa::Aarch64.caller_saved() & 1 << reg != 0)
     };
-    // Windows 2.0.3 also spills through `x19`, set to `sp` in the prologue.
     let sp_copies = steps
         .iter()
         .take(NEAR * 2)
@@ -1049,9 +958,6 @@ fn tested(steps: &[Step], from: usize, reg: Reg) -> bool {
         || copied()
 }
 
-/// The call from `from` on whose return slot holds what is at the stack
-/// address `slot` at `steps[at]`, directly or copied through a vector
-/// register once, or on macOS through a general register.
 fn returned_into(
     ix: &Index<'_>,
     code: &Code,
@@ -1111,8 +1017,6 @@ fn returned_into(
     None
 }
 
-/// A 16-byte vector load or store, `movaps`/`movups` or `ldr`/`str`/`ldp`/`stp`
-/// of `q` registers: whether it loads, the vector register, base and offset.
 fn vector(ix: &Index<'_>, step: &Step) -> Option<(bool, usize, Reg, isize)> {
     match step.native {
         Native::Arm64(Insn::Other(word)) => {
@@ -1159,8 +1063,6 @@ fn vector(ix: &Index<'_>, step: &Step) -> Option<(bool, usize, Reg, isize)> {
     }
 }
 
-/// The one function loading any of `anchors`, an arm64 outlined stub's
-/// callers in its place.
 fn one_loader<'ix>(ix: &'ix Index<'_>, anchors: &[usize], what: &str) -> Found<Func<'ix>> {
     let funcs = loaders(ix, anchors);
     match funcs[..] {
@@ -1169,8 +1071,6 @@ fn one_loader<'ix>(ix: &'ix Index<'_>, anchors: &[usize], what: &str) -> Found<F
     }
 }
 
-/// The functions loading any of `anchors`, an arm64 outlined stub's callers in
-/// its place.
 fn loaders<'ix>(ix: &'ix Index<'_>, anchors: &[usize]) -> Vec<Func<'ix>> {
     let mut funcs = anchors
         .iter()
@@ -1186,8 +1086,6 @@ fn loaders<'ix>(ix: &'ix Index<'_>, anchors: &[usize]) -> Vec<Func<'ix>> {
     funcs
 }
 
-/// Whether x86 functions `first` and `second` run the same instructions up
-/// to their first `ret`. ELF builds keep a copy of `Div::child` per crate.
 pub(crate) fn same_code(ix: &Index<'_>, first: usize, second: usize) -> bool {
     let body = |start: usize| {
         let func = ix.func(start).ok()?;
@@ -1213,7 +1111,6 @@ fn decode(ix: &Index<'_>, step: &Step) -> Option<Instruction> {
     (!insn.is_invalid()).then_some(insn)
 }
 
-/// Whether `Image::hook_call` can redirect the x86 call `step`.
 pub(crate) fn hookable(ix: &Index<'_>, step: &Step) -> bool {
     match ix.image.read(step.at, 2) {
         Some([0xE8, _]) => step.len == 5,
@@ -1222,7 +1119,6 @@ pub(crate) fn hookable(ix: &Index<'_>, step: &Step) -> bool {
     }
 }
 
-/// The register x86 frame slots are addressed from, `rbp` on Win64.
 const fn x86_frame(win64: bool) -> (Reg, Frame) {
     if win64 {
         (5, Frame::Reg(Register::RBP))
@@ -1245,7 +1141,6 @@ const fn callee(step: &Step) -> Option<usize> {
     }
 }
 
-/// `(reg, base, offset)` of an 8-byte load.
 const fn load(step: &Step) -> Option<(Reg, Reg, isize)> {
     match step.op {
         Op::Load {
@@ -1258,7 +1153,6 @@ const fn load(step: &Step) -> Option<(Reg, Reg, isize)> {
     }
 }
 
-/// `(value, base, offset)` of an 8-byte register store.
 const fn store(step: &Step) -> Option<(Reg, Reg, isize)> {
     match step.op {
         Op::Store {

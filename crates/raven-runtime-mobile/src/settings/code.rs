@@ -1,5 +1,3 @@
-//! The code editor page and its syntax colors.
-
 use raven_ui_mobile::{
    Prop,
    prop,
@@ -31,7 +29,6 @@ use crate::{
    },
 };
 
-/// Plugins larger than this are not shown in the code editor.
 const MAX_EDIT: usize = 100 * 1024;
 
 pub fn code_color(kind: Kind) -> i64 {
@@ -44,7 +41,6 @@ pub fn code_color(kind: Kind) -> i64 {
    }
 }
 
-/// `source` as highlighted spans.
 pub fn code_spans(source: &str) -> Value {
    Value::Arr(
       highlight::js(source)
@@ -54,7 +50,6 @@ pub fn code_spans(source: &str) -> Value {
    )
 }
 
-/// The plugin's code in a multiline monospace field, and Save.
 pub fn code_sections(index: usize, name: &str, source: Option<&str>) -> Vec<Tree> {
    let Some(source) = source.filter(|source| source.len() <= MAX_EDIT) else {
       let why = source.map_or_else(

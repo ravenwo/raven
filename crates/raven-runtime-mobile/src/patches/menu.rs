@@ -1,5 +1,3 @@
-//! Plugin menu sheets, like the message long-press one, and their answers.
-
 use std::{
    sync::{
       atomic::{
@@ -31,23 +29,18 @@ use crate::patches::{
    },
 };
 
-/// A menu sheet row a plugin asked for.
 pub struct MenuItem {
    pub label:  String,
    pub icon:   Option<String>,
    pub danger: bool,
 }
 
-/// Who takes a menu sheet's chosen row.
 pub enum Answer {
-   /// A thread waiting in [`show`].
    Wait(Sender<i32>),
-   /// Wasm action `action`, pressed on `message`, whose child row is chosen.
    Submenu { action: u64, message: String },
 }
 
 impl Answer {
-   /// Hands over the chosen row, or -1 when the sheet was swiped away.
    pub fn send(self, index: i32) {
       match self {
          Self::Wait(sender) => {
@@ -66,17 +59,12 @@ impl Answer {
    }
 }
 
-/// Scrollable text content shown inside a plugin sheet.
 pub struct SheetBody {
    pub text:      String,
    pub monospace: bool,
    pub highlight: bool,
 }
 
-/// Shows a menu sheet like the message long-press one, with `body` over the
-/// rows when given, and waits for the choice: the row's index, -1 when it was
-/// swiped away, or `None` before Phoenix's view tree is up. Also `None` on
-/// the worker, which can't draw the sheet while it waits here.
 pub fn show(title: Option<String>, body: Option<SheetBody>, items: Vec<MenuItem>) -> Option<i32> {
    if thread::current().name() == Some(WORKER_THREAD) {
       log::warn!("patches: a menu was asked for from a plugin callback, it can't open there");
@@ -93,8 +81,6 @@ pub fn show(title: Option<String>, body: Option<SheetBody>, items: Vec<MenuItem>
 }
 
 impl Patches {
-   /// Shows a menu sheet over everything, like the message long-press one.
-   /// Phoenix stacks a sheet under the root above every other sheet.
    pub fn open_menu(
       &mut self,
       title: Option<&str>,

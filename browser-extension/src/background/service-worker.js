@@ -1,6 +1,3 @@
-// Raven Web background worker: builds the active theme's CSS for Discord Web
-// and hands it to every open Discord tab.
-
 import { buildDiscordCss } from "../common/theme.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
@@ -31,7 +28,6 @@ async function sha256Hex(text) {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
-/** The raw `.theme.css` text for the chosen theme, or null when turned off. */
 async function rawThemeCss(settings) {
   if (!settings.enabled) return null;
   if (settings.themeId === "liquid-glass") {
@@ -70,7 +66,6 @@ async function broadcast(css) {
       try {
         await api.tabs.sendMessage(tab.id, { type: "raven:apply", css });
       } catch {
-        // The tab has no content script yet; it asks for the CSS when it loads.
       }
     }),
   );
@@ -94,7 +89,6 @@ async function recompute() {
   try {
     await api.storage.local.set({ activeCss: css, activeError: error, activeTheme: settings.themeId });
   } catch {
-    // Storage can fail while the browser shuts down; the tabs still get the CSS.
   }
   await broadcast(css);
   return { ok: error === null, error, css };
@@ -102,7 +96,6 @@ async function recompute() {
 
 let queue = Promise.resolve();
 
-/** Runs recomputations one at a time, so the last settings always win. */
 function queueRecompute() {
   const next = queue.then(recompute, recompute);
   queue = next.catch(() => {});

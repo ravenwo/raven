@@ -1,6 +1,3 @@
-//! [`GpuiLayout`], the GPUI and Mana structs the runtime builds by hand, read
-//! off the builders [`crate::locate::gpui::gpui`] finds.
-
 use std::collections::{HashMap, HashSet};
 
 use raven_hook::arm64::Insn;
@@ -15,40 +12,28 @@ use crate::{
     locate::{ARG, arg_offset, clears, copies, gpui::Gpui, off_stack, regs_of, seeded_steps},
 };
 
-/// `StyleRefinement` field offsets, read by name from its derived `Debug`.
-/// Edges are `[top, right, bottom, left]`, corners `[top_left, top_right,
-/// bottom_right, bottom_left]` and sizes `[width, height]`.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct StyleOffsets {
-    /// `StyleRefinement` bytes, from `Interactivity::default`'s box.
     pub bytes: usize,
     pub font_size: usize,
     pub line_height: usize,
     pub font_family: usize,
-    /// `Option<FontWeight>`, which builds from before it may not print.
     pub font_weight: Option<usize>,
     pub text_color: usize,
     pub white_space: usize,
-    /// `Option<FontStyle>`, one byte (`Italic` is 1). Builds from before it
-    /// may not print it.
     #[serde(default)]
     pub font_style: Option<usize>,
-    /// `Option<UnderlineStyle>`, where it and its fields sit.
     #[serde(default)]
     pub underline: Option<TextLine>,
-    /// `Option<StrikethroughStyle>`, where it and its fields sit.
     #[serde(default)]
     pub strikethrough: Option<TextLine>,
     pub flex_shrink: usize,
-    /// `Option<f32>`, which a build that does not print it leaves [`None`].
     #[serde(default)]
     pub flex_grow: Option<usize>,
     pub opacity: usize,
     pub background: usize,
     pub border_color: usize,
     pub overflow_x: usize,
-    /// `Option<bool>`: a box scrolling one axis keeps the other axis's wheel
-    /// for its parents. Builds from before it may not print.
     pub restrict_scroll: Option<usize>,
     pub overflow_y: usize,
     pub position: usize,
@@ -58,7 +43,6 @@ pub struct StyleOffsets {
     pub align_items: usize,
     pub align_self: usize,
     pub justify_content: usize,
-    /// `Option<CursorStyle>`, the pointer shown over the element.
     pub mouse_cursor: usize,
     pub border_widths: [usize; 4],
     pub corner_radii: [usize; 4],
@@ -71,11 +55,6 @@ pub struct StyleOffsets {
     pub max_size: [usize; 2],
 }
 
-/// An underline or strikethrough in a `TextStyleRefinement`.
-///
-/// The field, and inside it the `thickness: Pixels`, the `color: Option<Hsla>`
-/// and, for an underline, the `wavy: bool`. Writing all of them makes the
-/// `Option` a `Some`, wherever its niche sits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TextLine {
     pub at: usize,
@@ -85,7 +64,6 @@ pub struct TextLine {
 }
 
 impl TextLine {
-    /// The byte past the last field written.
     const fn end(&self) -> usize {
         let thickness = self.thickness + 4;
         let color = self.color + 20;
@@ -98,20 +76,15 @@ impl TextLine {
     }
 }
 
-/// `gpui::Div`: its size, `SmallVec<[AnyElement; 2]>` children, and boxed
-/// `Interactivity`.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct DivLayout {
     pub size: usize,
     pub children: usize,
     pub interactivity: usize,
     pub interactivity_size: usize,
-    /// Where the boxed `Interactivity` keeps its base `StyleRefinement` box,
-    /// which `Div::style_mut` reads.
     pub base_style: usize,
 }
 
-/// `mana_gpui::components::switch::Switch`.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct SwitchLayout {
     pub size: usize,
@@ -120,19 +93,14 @@ pub struct SwitchLayout {
     pub on_change: usize,
 }
 
-/// `mana_gpui::components::button::Button`.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct ButtonLayout {
     pub size: usize,
     pub on_click: usize,
-    /// [`layout::SCRATCH_CAP`] when no store stands out, which the runtime
-    /// skips.
     pub variant: usize,
-    /// The `ButtonSize` field, [`layout::SCRATCH_CAP`] like `variant`.
     pub scale: usize,
 }
 
-/// What the settings page and accessories build by hand.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct GpuiLayout {
     pub style: StyleOffsets,
@@ -141,8 +109,6 @@ pub struct GpuiLayout {
     pub button: ButtonLayout,
 }
 
-/// `(step, arg0, arg1)` for each call made with constants in both of its
-/// first argument registers, such as `alloc(size, align)`.
 fn const_calls(ix: &Index<'_>, steps: &[Step], regs: &[Regs]) -> Vec<(usize, u64, u64)> {
     let (Some(first), Some(second)) = (ix.isa.arg(0), ix.isa.arg(1)) else {
         return Vec::new();
@@ -160,8 +126,6 @@ fn const_calls(ix: &Index<'_>, steps: &[Step], regs: &[Regs]) -> Vec<(usize, u64
         .collect()
 }
 
-/// The first 8-byte store of the value a call at `steps[call]` returned, into
-/// a struct off the stack, as `(step, base, offset)`.
 fn stored_result(
     ix: &Index<'_>,
     steps: &[Step],
@@ -202,16 +166,11 @@ fn stored_result(
     found
 }
 
-/// The `Rc<dyn Fn>` a handler setter stores, and the size of what it returns.
-///
-/// It stores the boxed closure into its copy of `self` with the closure's
-/// vtable in the next word, and copies that copy out to its return slot.
 pub(crate) fn handler_store(ix: &Index<'_>, setter: usize) -> Option<(usize, usize)> {
     const VTABLE: usize = 6;
     const COPY: usize = 12;
     let steps = ix.func(setter).ok()?.flat_steps();
     let regs = regs_of(ix, &steps);
-    // arm64 stores both words at once, `stp xData, xVtable, [self, #field]`.
     let pair = || {
         steps.iter().enumerate().find_map(|(at, step)| {
             let Op::StorePair {
@@ -265,8 +224,6 @@ pub(crate) fn handler_store(ix: &Index<'_>, setter: usize) -> Option<(usize, usi
     Some((usize::try_from(field).ok()?, size))
 }
 
-/// How far `steps` past `after` write into the return slot, for a setter that
-/// copies `self` out with inline loads and stores (macOS arm64 2.0.101557).
 fn copied_out(ix: &Index<'_>, steps: &[Step], after: usize) -> Option<usize> {
     let mut end = None;
     flow::follow(ix.isa, steps, ix.isa.sret(), |step, holds| {
@@ -292,8 +249,6 @@ fn copied_out(ix: &Index<'_>, steps: &[Step], after: usize) -> Option<usize> {
     end
 }
 
-/// The field `style_mut` loads from the `Interactivity` it reads at
-/// `self + interactivity`.
 fn base_style(ix: &Index<'_>, style_mut: usize, interactivity: usize) -> Option<usize> {
     let this = ix.isa.arg(0)?;
     let interactivity = isize::try_from(interactivity).ok()?;
@@ -323,11 +278,6 @@ fn base_style(ix: &Index<'_>, style_mut: usize, interactivity: usize) -> Option<
     })
 }
 
-/// Where a `Switch` setter keeps its `Option<SharedString>`: it reads the tag
-/// byte (`movzx eax, byte [self + off]`, `ldrb w8, [x23, #off]!`) and checks it
-/// for `None` (`cmp al, 0xff`). Some monomorphizations wrap the setter of the
-/// `Switch`'s leading field struct, which keeps the same offsets, so a setter
-/// without the load is read through its calls.
 fn option_string_field(ix: &Index<'_>, setter: usize) -> Option<usize> {
     let tag_load = |func: &Func<'_>| {
         let steps = func.flat_steps();
@@ -354,7 +304,6 @@ fn option_string_field(ix: &Index<'_>, setter: usize) -> Option<usize> {
                 ) => (rt, rn, imm),
                 _ => return None,
             };
-            // Windows arm64 schedules up to three unrelated loads before the test.
             let none = steps[at + 1..]
                 .iter()
                 .take(5)
@@ -376,15 +325,9 @@ fn option_string_field(ix: &Index<'_>, setter: usize) -> Option<usize> {
         })
 }
 
-/// Where a setter `(out, self, &value)` copies the 24-byte value into `self`,
-/// read off the copy of its last word. 2.0.101557 drops the old description
-/// through an outlined call that takes the field's address, so no tag load is
-/// left to read. Windows arm64 spills both arguments to the frame, so a reload
-/// of a spilled argument counts as the argument.
 fn copied_string_field(ix: &Index<'_>, func: &Func<'_>) -> Option<usize> {
     const VALUE: isize = 0x10_0000;
     const LAST: isize = 0x10;
-    // arm64 returns through x8, so `self` is the first argument there.
     let first = usize::from(ix.isa != Isa::Aarch64);
     let this = ix.isa.arg(first)?;
     let value = ix.isa.arg(first + 1)?;
@@ -468,12 +411,6 @@ fn copied_string_field(ix: &Index<'_>, func: &Func<'_>) -> Option<usize> {
     })
 }
 
-/// How often each byte of a `size`-byte struct is set to a constant right
-/// after `ctor` returns it, over every call site, as `(count, offset)` with
-/// the most set first.
-///
-/// The caller passes a stack slot as the return slot and stores through it,
-/// or through a register pointing into it, before its next call or branch.
 fn post_ctor_byte_stores(ix: &Index<'_>, ctor: usize, size: usize) -> Vec<(usize, usize)> {
     const AFTER: usize = 16;
     let Some(slot) = ix.isa.slot() else {
@@ -548,12 +485,6 @@ fn post_ctor_byte_stores(ix: &Index<'_>, ctor: usize, size: usize) -> Vec<(usize
     ranked
 }
 
-/// The bytes a constructor writes through its return slot, as `(offset,
-/// len)`: its stores, a `memcpy` into the slot, and what the functions it
-/// calls with a pointer into the slot write, `depth` calls down. arm64
-/// constructors call shared tails that keep writing through the caller's
-/// registers, so each callee starts with every register the caller pointed
-/// into the slot.
 fn slot_stores(ix: &Index<'_>, ctor: usize, depth: usize) -> Vec<(usize, usize)> {
     let Some(slot) = ix.isa.slot() else {
         return Vec::new();
@@ -624,8 +555,6 @@ fn seeded_stores(
     }
 }
 
-/// Whether `ctor` still sets each of `fields` and fills no more than `size`
-/// bytes.
 fn check(ix: &Index<'_>, name: &str, ctor: usize, size: usize, fields: &[usize]) -> Found<()> {
     let stores = slot_stores(ix, ctor, 2);
     let extent = stores.iter().map(|&(at, len)| at + len).max().unwrap_or(0);
@@ -650,16 +579,8 @@ fn fits(name: &str, size: usize, cap: usize) -> Found<usize> {
     Ok(size)
 }
 
-/// Win64 passes the fifth argument in the stack slot above the four register
-/// homes.
 const WIN64_ARG4: isize = 0x20;
 
-/// Field name to offset in a derived `Debug::fmt`, with nested structs as
-/// `outer.inner`, following each field's `&dyn Debug` vtable `depth` deep.
-///
-/// Each field is a call `field(builder, name, len, &self.field, vtable)`: the
-/// name and vtable are addresses, the length a constant, and the field `self`
-/// plus its offset. The `field` call is the one most such calls go to.
 fn debug_fields(ix: &Index<'_>, func: &Func<'_>, depth: usize) -> HashMap<String, usize> {
     let mut out = HashMap::new();
     let Some(this) = ix.isa.arg(0) else {
@@ -743,9 +664,6 @@ fn debug_fields(ix: &Index<'_>, func: &Func<'_>, depth: usize) -> HashMap<String
     out
 }
 
-/// `StyleRefinement`'s field offsets by name, from `<StyleRefinement as
-/// Debug>::fmt`, the one loader of the bare type name that prints `text`,
-/// `padding` and `gap`.
 pub(crate) fn style_fields(ix: &Index<'_>) -> Found<HashMap<String, usize>> {
     let names = ix
         .text(b"StyleRefinement")
@@ -772,7 +690,6 @@ pub(crate) fn style_fields(ix: &Index<'_>) -> Found<HashMap<String, usize>> {
     Ok(found.remove(0))
 }
 
-/// [`StyleOffsets`] from [`style_fields`], with the text lines it decodes.
 fn style_offsets(ix: &Index<'_>, bytes: usize) -> Found<StyleOffsets> {
     let fields = style_fields(ix)?;
     let mut style = style_from_fields(&fields, bytes)?;
@@ -792,14 +709,6 @@ fn style_offsets(ix: &Index<'_>, bytes: usize) -> Found<StyleOffsets> {
     Ok(style)
 }
 
-/// Where `text.<field>` sits and, from `<&name as Debug>::fmt` (the one
-/// loader of the bare type name), where its fields sit in it.
-///
-/// That `fmt` hands the formatter `&self.field` for each field, through a
-/// calling convention of the compiler's own, so the fields are told apart by
-/// layout instead of by name: rustc puts the `bool` after the 4-aligned
-/// fields, and the 20-byte `Option<Hsla>` is the field with that much room
-/// before the next. `None` when anything is missing or doubtful.
 fn text_line(
     ix: &Index<'_>,
     fields: &HashMap<String, usize>,
@@ -841,8 +750,6 @@ fn text_line(
     })
 }
 
-/// The distinct offsets into `**arg0` that `func` forms, for a `fmt` taking
-/// `&&T`, or `None` for fewer than two or more than three.
 fn pointee_offsets(ix: &Index<'_>, func: usize) -> Option<Vec<usize>> {
     let this = ix.isa.arg(0)?;
     let steps = seeded_steps(ix, ix.func(func).ok()?.steps(), &[(this, 0)]);
@@ -862,7 +769,6 @@ fn pointee_offsets(ix: &Index<'_>, func: usize) -> Option<Vec<usize>> {
 pub(crate) const EDGES: [&str; 4] = ["top", "right", "bottom", "left"];
 pub(crate) const AXES: [&str; 2] = ["width", "height"];
 
-/// Field `name`'s parts, `name.top` and so on, each where `get` finds it.
 pub(crate) fn sides<const N: usize>(
     name: &str,
     parts: [&str; N],
@@ -875,8 +781,6 @@ pub(crate) fn sides<const N: usize>(
     Ok(found)
 }
 
-/// [`StyleOffsets`] from `StyleRefinement`'s fields by name, checked against
-/// its size.
 fn style_from_fields(fields: &HashMap<String, usize>, bytes: usize) -> Found<StyleOffsets> {
     let get = |name: &str| -> Found<usize> {
         fields
@@ -928,8 +832,6 @@ fn style_from_fields(fields: &HashMap<String, usize>, bytes: usize) -> Found<Sty
         min_size: axes("min_size")?,
         max_size: axes("max_size")?,
     };
-    // The widest value the runtime writes into each field: `Option<Hsla>` is
-    // 20 bytes, `Option<Background>` 0x48, a `SharedString` 24, a length 8.
     let single = [
         (style.font_size, 8),
         (style.line_height, 8),
@@ -982,13 +884,6 @@ fn style_from_fields(fields: &HashMap<String, usize>, bytes: usize) -> Found<Sty
     Ok(style)
 }
 
-/// [`DivLayout`] from `div_child_div` and `Div::new`.
-///
-/// `div_child_div` pushes the child at `self + children` (`lea arg0, [div +
-/// children]; ..; call push`), then moves the `Div` out: a `memcpy` of its size
-/// on x86, a copy field by field through the return slot on arm64.
-/// `Div::new` boxes `Interactivity` (`alloc(size, 8)`) and stores the box in
-/// the `Div`.
 fn div_layout(ix: &Index<'_>, gpui: &Gpui) -> Found<DivLayout> {
     let first = ix.isa.arg(0).ok_or("ISA has no arg0 register")?;
     let child = ix.func(gpui.div_child_div)?.flat_steps();
@@ -1042,8 +937,6 @@ fn div_layout(ix: &Index<'_>, gpui: &Gpui) -> Found<DivLayout> {
     })
 }
 
-/// `Interactivity::default`, a callee of `Div::new`, boxes the
-/// `StyleRefinement` with `alloc(size, 8)` in its first steps.
 fn style_bytes(ix: &Index<'_>, div_new: usize) -> Found<usize> {
     const HEAD: usize = 40;
     let mut callees = ix.func(div_new)?.calls();
@@ -1066,11 +959,6 @@ fn style_bytes(ix: &Index<'_>, div_new: usize) -> Found<usize> {
         .ok_or_else(|| "Interactivity::default StyleRefinement allocation not found".to_owned())
 }
 
-/// Decodes the [`GpuiLayout`] from the builders.
-///
-/// Each constructor must still set the fields the runtime overwrites and fit
-/// its buffer. A layout that does not decode turns the settings page and
-/// accessories off.
 pub fn gpui_layouts(ix: &Index<'_>, gpui: &Gpui) -> Found<GpuiLayout> {
     let div = div_layout(ix, gpui)?;
 
@@ -1103,8 +991,6 @@ pub fn gpui_layouts(ix: &Index<'_>, gpui: &Gpui) -> Found<GpuiLayout> {
     if on_click + 16 > button_size {
         return Err("Button on_click sits past the Button".to_owned());
     }
-    // The variant is the byte set most often after `Button::new`, the size the
-    // next (877 and 153 stores, then 33, on the 2026-11 Windows build).
     let (variant, scale) = match post_ctor_byte_stores(ix, gpui.button_new, button_size)[..] {
         [(top, variant), (second, scale), ref rest @ ..]
             if top >= 3 * second && rest.first().is_none_or(|&(third, _)| second >= 3 * third) =>

@@ -1,5 +1,3 @@
-//! The host targets declared in a plugin manifest or catalog entry.
-
 use std::env::consts::{ARCH, OS};
 
 use crate::{Platform, platform};
@@ -7,7 +5,6 @@ use crate::{Platform, platform};
 #[derive(Clone, Debug, Default, serde::Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum PluginPlatform {
-    /// Older plugins omit the field and can run everywhere.
     #[default]
     #[serde(skip)]
     All,

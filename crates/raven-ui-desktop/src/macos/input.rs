@@ -1,10 +1,3 @@
-//! Where the pointer is and how big Discord's window is, plus screenshots of
-//! that window and input posted into its own event queue for driving it from
-//! the debug shell.
-//!
-//! A process may read the pointer, capture its own windows and post events to
-//! itself without Screen Recording or Accessibility.
-
 use std::{
     ffi::{CStr, c_char, c_void},
     ptr,
@@ -38,12 +31,8 @@ struct Rect {
 #[cfg(target_arch = "aarch64")]
 msg_send!(send_rect() -> Rect);
 
-/// x86-64 returns a struct over 16 bytes through a hidden first argument,
-/// which `objc_msgSend` would read as the receiver.
 #[cfg(target_arch = "x86_64")]
 unsafe fn send_rect(object: Id, selector: Sel) -> Rect {
-    // SAFETY: the caller passes a receiver whose `selector` returns an
-    // `NSRect`, and `objc_msgSend_stret` expects the result slot first.
     unsafe {
         let send: unsafe extern "C" fn(Id, Sel) -> Rect =
             std::mem::transmute(objc_msgSend_stret as unsafe extern "C" fn());
@@ -89,10 +78,7 @@ unsafe extern "C" {
 
 const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
 
-/// `name` in the images already loaded, so a framework is reached without
-/// the crate linking it.
 fn symbol(name: &CStr) -> Option<*mut c_void> {
-    // SAFETY: a lookup by NUL-terminated name, null when missing.
     let found = unsafe { dlsym(RTLD_DEFAULT, name.as_ptr()) };
     (!found.is_null()).then_some(found)
 }
@@ -105,11 +91,8 @@ const MOUSE_MOVED: u64 = 5;
 const KEY_DOWN: u64 = 10;
 const KEY_UP: u64 = 11;
 
-/// Keys by their ANSI key code, the index. `\0` marks codes without a
-/// printable key.
 const KEY_CODES: &[u8; 51] = b"asdfhgzxcv\0bqweryt123465=97-80]ou[ip\0lj'k;\\,/nm.\0 `";
 
-/// A key `press` sends, with the modifier flags held.
 #[derive(Clone, Copy, Debug)]
 pub enum Key {
     Char(char),
@@ -129,7 +112,6 @@ pub enum Key {
 }
 
 impl Key {
-    /// Its key code and the characters `NSEvent` reports for it.
     fn code(self) -> (u16, String) {
         let named = |code: u16, char: u32| (code, char::from_u32(char).unwrap_or('\0').to_string());
         match self {
@@ -159,7 +141,6 @@ impl Key {
     }
 }
 
-/// `NSEventModifierFlags`.
 pub mod modifier {
     pub const SHIFT: u64 = 1 << 17;
     pub const CONTROL: u64 = 1 << 18;
@@ -167,13 +148,7 @@ pub mod modifier {
     pub const COMMAND: u64 = 1 << 20;
 }
 
-/// Discord's key window when it is visible, else its largest visible one.
-///
-/// # Safety
-///
-/// On the main thread.
 unsafe fn window() -> Option<Id> {
-    // SAFETY: plain `NSApplication` and `NSWindow` getters on the main thread.
     unsafe {
         let app = send(class(c"NSApplication"), sel(c"sharedApplication"));
         let visible = |window: Id| !window.is_null() && send_flag(window, sel(c"isVisible"));
@@ -195,23 +170,15 @@ unsafe fn window() -> Option<Id> {
     }
 }
 
-/// Runs `work` on the main thread with the window, and waits up to 5 s for
-/// its answer.
 fn with_window<T: Send + 'static>(work: impl FnOnce(Id) -> T + Send + 'static) -> Option<T> {
     let (answer, answered) = mpsc::sync_channel(1);
     on_main(move || {
-        // SAFETY: on the main thread.
         let found = unsafe { window() }.map(work);
         let _ = answer.send(found);
     });
     answered.recv_timeout(Duration::from_secs(5)).ok().flatten()
 }
 
-/// Where the pointer is and whether its primary button is held.
-///
-/// The position is in the global display points `CGEvent` counts in. GPUI
-/// lays out in points too, and a drag only ever uses the difference between
-/// two readings, so the origin never matters.
 #[must_use]
 #[expect(
     clippy::cast_possible_truncation,
@@ -222,11 +189,7 @@ pub fn pointer() -> Option<Pointer> {
     type Location = unsafe extern "C" fn(*mut c_void) -> Point;
     type ButtonState = unsafe extern "C" fn(i32, u32) -> bool;
     type Release = unsafe extern "C" fn(*mut c_void);
-    /// `kCGEventSourceStateCombinedSessionState`: every device of this login
-    /// session, which is where the hand holding the button is.
     const COMBINED_SESSION: i32 = 0;
-    /// `kCGMouseButtonLeft`, the primary button whichever way the OS maps it
-    /// for a left-handed setup.
     const PRIMARY: u32 = 0;
 
     let (Some(create), Some(location), Some(button), Some(release)) = (
@@ -237,8 +200,6 @@ pub fn pointer() -> Option<Pointer> {
     ) else {
         return None;
     };
-    // SAFETY: CoreGraphics' own signatures. A null source is the pointer as
-    // it is now, and the event is released once its location is read out.
     unsafe {
         let create = std::mem::transmute::<*mut c_void, Create>(create);
         let location = std::mem::transmute::<*mut c_void, Location>(location);
@@ -258,19 +219,12 @@ pub fn pointer() -> Option<Pointer> {
     }
 }
 
-/// Discord's own window in points.
-///
-/// `AppKit` answers window geometry on the main thread only, which is the
-/// thread a frame asks from, so anywhere else this answers `None` rather than
-/// blocking the main thread on itself.
 #[must_use]
 #[expect(
     clippy::cast_possible_truncation,
     reason = "a window's points fit f32 exactly"
 )]
 pub fn window_size() -> Option<(f32, f32)> {
-    // SAFETY: a thread identity query, then `NSWindow::frame` on the main
-    // thread, where `window` is safe to call.
     let frame = unsafe {
         if pthread_main_np() == 0 {
             return None;
@@ -281,7 +235,6 @@ pub fn window_size() -> Option<(f32, f32)> {
     (size.0 > 0.0 && size.1 > 0.0).then_some(size)
 }
 
-/// The window as a PNG, one pixel per point.
 #[must_use]
 pub fn screenshot() -> Option<Vec<u8>> {
     type CreateImage = unsafe extern "C" fn(Rect, u32, u32, u32) -> *mut c_void;
@@ -291,10 +244,8 @@ pub fn screenshot() -> Option<Vec<u8>> {
     const NOMINAL_RESOLUTION: u32 = 1 << 4;
     const PNG: usize = 4;
 
-    // Deprecated in the SDK since macOS 14, still exported.
     let create = symbol(c"CGWindowListCreateImage")?;
     let release = symbol(c"CGImageRelease")?;
-    // SAFETY: CoreGraphics' own signatures.
     let (create, release) = unsafe {
         (
             std::mem::transmute::<*mut c_void, CreateImage>(create),
@@ -302,8 +253,6 @@ pub fn screenshot() -> Option<Vec<u8>> {
         )
     };
     with_window(move |window| {
-        // SAFETY: on the main thread with a live window; the image is released
-        // once its PNG is copied out.
         unsafe {
             let number = u32::try_from(send_tag(window, sel(c"windowNumber"))).ok()?;
             let null = Rect {
@@ -344,13 +293,7 @@ pub fn screenshot() -> Option<Vec<u8>> {
     .flatten()
 }
 
-/// The window's point for `(x, y)` from its top left, and its number.
-///
-/// # Safety
-///
-/// On the main thread with a live window.
 unsafe fn locate(window: Id, x: f64, y: f64) -> (Point, isize) {
-    // SAFETY: forwarded from the caller.
     unsafe {
         let frame = send_rect(window, sel(c"frame"));
         let number = send_tag(window, sel(c"windowNumber"));
@@ -364,11 +307,7 @@ unsafe fn locate(window: Id, x: f64, y: f64) -> (Point, isize) {
     }
 }
 
-/// # Safety
-///
-/// On the main thread.
 unsafe fn uptime() -> f64 {
-    // SAFETY: plain `NSProcessInfo` getters.
     unsafe {
         send_double(
             send(class(c"NSProcessInfo"), sel(c"processInfo")),
@@ -377,22 +316,16 @@ unsafe fn uptime() -> f64 {
     }
 }
 
-/// # Safety
-///
-/// On the main thread, `event` nil or an `NSEvent`.
 unsafe fn post(event: Id) {
     if event.is_null() {
         return;
     }
-    // SAFETY: forwarded from the caller.
     unsafe {
         let app = send(class(c"NSApplication"), sel(c"sharedApplication"));
         send_post(app, sel(c"postEvent:atStart:"), event, false);
     }
 }
 
-/// Moves to `(x, y)` points from the window's top left and clicks `count`
-/// times, with the right button when `right`.
 #[must_use]
 pub fn click(x: f64, y: f64, count: u8, right: bool) -> bool {
     let (down, up) = if right {
@@ -401,7 +334,6 @@ pub fn click(x: f64, y: f64, count: u8, right: bool) -> bool {
         (LEFT_MOUSE_DOWN, LEFT_MOUSE_UP)
     };
     with_window(move |window| {
-      // SAFETY: on the main thread with a live window.
       unsafe {
          let (location, number) = locate(window, x, y);
          let mouse = |kind: u64, clicks: u8, pressure: f32| {
@@ -429,9 +361,6 @@ pub fn click(x: f64, y: f64, count: u8, right: bool) -> bool {
    .is_some()
 }
 
-/// Scrolls by `(dx, dy)` pixels with the pointer at `(x, y)` points from the
-/// window's top left. Positive `dy` scrolls content down, toward older
-/// messages.
 #[must_use]
 pub fn scroll(x: f64, y: f64, dx: i32, dy: i32) -> bool {
     type Create = unsafe extern "C" fn(*mut c_void, u32, u32, i32, i32, i32) -> *mut c_void;
@@ -445,7 +374,6 @@ pub fn scroll(x: f64, y: f64, dx: i32, dy: i32) -> bool {
     ) else {
         return false;
     };
-    // SAFETY: CoreGraphics' own signatures.
     let (create, set_location, release) = unsafe {
         (
             std::mem::transmute::<*mut c_void, Create>(create),
@@ -454,8 +382,6 @@ pub fn scroll(x: f64, y: f64, dx: i32, dy: i32) -> bool {
         )
     };
     with_window(move |window| {
-        // SAFETY: on the main thread with a live window; the event is released
-        // after AppKit copies it.
         unsafe {
             let frame = send_rect(window, sel(c"frame"));
             let screens = send(class(c"NSScreen"), sel(c"screens"));
@@ -463,8 +389,6 @@ pub fn scroll(x: f64, y: f64, dx: i32, dy: i32) -> bool {
                 send_index(screens, sel(c"objectAtIndex:"), 0),
                 sel(c"frame"),
             );
-            // Quartz counts from the primary screen's top left, AppKit from its
-            // bottom left.
             let global = Point {
                 x: frame.origin.x + x,
                 y: primary.height - (frame.origin.y + frame.height - y),
@@ -481,17 +405,14 @@ pub fn scroll(x: f64, y: f64, dx: i32, dy: i32) -> bool {
     .is_some()
 }
 
-/// Presses and releases `key` with `modifiers` held.
 #[must_use]
 pub fn press(key: Key, modifiers: u64) -> bool {
     with_window(move |window| {
-        // SAFETY: on the main thread with a live window.
         unsafe { press_in(window, key, modifiers) }
     })
     .is_some()
 }
 
-/// Types `text` one key at a time.
 #[must_use]
 pub fn type_text(text: &str) -> bool {
     let text = text.to_owned();
@@ -502,19 +423,14 @@ pub fn type_text(text: &str) -> bool {
             } else {
                 0
             };
-            // SAFETY: on the main thread with a live window.
             unsafe { press_in(window, Key::Char(char), shift) };
         }
     })
     .is_some()
 }
 
-/// # Safety
-///
-/// On the main thread with a live window.
 unsafe fn press_in(window: Id, key: Key, modifiers: u64) {
     let (code, characters) = key.code();
-    // SAFETY: forwarded from the caller.
     unsafe {
         let (location, number) = locate(window, 0.0, 0.0);
         let chars = super::ns_string(&characters);

@@ -1,16 +1,11 @@
-//! The statements and declarations of a stylesheet, each with where it
-//! starts, so that a mistake is reported at its line.
-
 use std::ops::Range;
 
-/// `head;` or `head { body }`, with the byte offsets they start at.
 pub struct Statement<'a> {
     pub head: &'a str,
     pub at: usize,
     pub body: Option<(&'a str, usize)>,
 }
 
-/// Line numbers by byte offset.
 #[derive(Default)]
 pub struct Lines(Vec<usize>);
 
@@ -24,11 +19,6 @@ impl Lines {
     }
 }
 
-/// Past what starts at byte `at`: a string, an unquoted `url(…)`, whose
-/// address is anything up to its `)`, or that byte alone. One that does not
-/// close on its line is neither, so a mistake spoils no more than it must.
-/// `unclosed` keeps how far each close was looked for in vain, since no later
-/// start before there finds one either.
 fn past(bytes: &[u8], at: usize, unclosed: &mut [usize; 3]) -> usize {
     let (close, unclosed) = match bytes[at] {
         b'"' => (b'"', &mut unclosed[0]),
@@ -66,8 +56,6 @@ fn starts(text: &[u8], word: &[u8]) -> bool {
         .is_some_and(|start| start.eq_ignore_ascii_case(word))
 }
 
-/// Where each comment of `css` is, also one that is never closed. The code of
-/// a `@shader` block has `//` comments too, which may hold a lone brace.
 pub fn comments(css: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let bytes = css.as_bytes();
     let mut at = 0;
@@ -101,8 +89,6 @@ pub fn comments(css: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     })
 }
 
-/// `css` with each comment made spaces, newlines kept, and where a comment
-/// that is never closed starts.
 pub fn blank_comments(css: &str) -> (String, Option<usize>) {
     let mut out = String::with_capacity(css.len());
     let mut unclosed = None;
@@ -123,9 +109,6 @@ pub fn blank_comments(css: &str) -> (String, Option<usize>) {
     (out, unclosed)
 }
 
-/// Each byte of `text` outside strings and parentheses, a `)` that closes
-/// none, and each brace outside strings: a `(` that is never closed ends with
-/// its block.
 pub fn bare(text: &str) -> impl Iterator<Item = (usize, u8)> + '_ {
     let bytes = text.as_bytes();
     let mut next = 0;
@@ -151,8 +134,6 @@ pub fn bare(text: &str) -> impl Iterator<Item = (usize, u8)> + '_ {
     })
 }
 
-/// The parts of a value, split by whitespace outside quotes and parentheses,
-/// so that `rgb(1, 2, 3)` is one.
 pub fn words(text: &str) -> Vec<&str> {
     let mut start = 0;
     let cuts = bare(text)
@@ -167,15 +148,11 @@ pub fn words(text: &str) -> Vec<&str> {
         .collect()
 }
 
-/// `text` before and after its first `byte` outside strings and parentheses:
-/// after a `(`, its `)`.
 pub fn split_once(text: &str, byte: u8) -> Option<(&str, &str)> {
     let (at, _) = bare(text).find(|&(_, found)| found == byte)?;
     Some((&text[..at], &text[at + 1..]))
 }
 
-/// The items of a comma-separated list, split outside strings and
-/// parentheses.
 pub fn list(text: &str) -> impl Iterator<Item = &str> {
     let mut rest = Some(text);
     std::iter::from_fn(move || {
@@ -185,8 +162,6 @@ pub fn list(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The statements of `text`, which starts at byte `base` of its file, and
-/// where a block that is never closed starts.
 pub fn statements(text: &str, base: usize) -> (Vec<Statement<'_>>, Option<usize>) {
     let mut found = Vec::new();
     let mut start = 0;
@@ -243,15 +218,11 @@ fn push<'a>(
     found.push(Statement { head, at, body });
 }
 
-/// One declaration of a block, where it starts: its name and value, or why
-/// it is none.
 pub struct Said<'a> {
     pub at: usize,
     pub said: Result<(&'a str, &'a str), String>,
 }
 
-/// The declarations of a block body starting at byte `base`. A block inside
-/// it is none, whatever it holds.
 pub fn declarations(body: &str, base: usize) -> impl Iterator<Item = Said<'_>> {
     let (found, _) = statements(body, base);
     found.into_iter().map(|Statement { head, at, body }| {

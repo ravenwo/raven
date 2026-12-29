@@ -1,5 +1,3 @@
-//! Imports a local font and puts it, or Android's own face, in place of
-//! gg sans in the Android renderer's font cache.
 use std::{
    ffi::{
       CStr,
@@ -111,7 +109,6 @@ pub fn import(owner: &str) -> Result<bool, String> {
    let result = (|| {
       fs::write(&temporary, bytes).map_err(|err| err.to_string())?;
       java(|env| {
-         // SAFETY: java gives this closure a local frame on the current attached thread.
          unsafe { make_typeface(env, &temporary) }?;
          Ok(())
       })?;
@@ -124,16 +121,12 @@ pub fn import(owner: &str) -> Result<bool, String> {
    result
 }
 
-/// What takes gg sans' place.
 #[derive(Clone, Copy)]
 pub enum Face {
-   /// Android's default face.
    System,
    Imported,
 }
 
-/// The weights Discord's renderer keys gg sans with, as `ggsans-<name>`, with
-/// an `Italic` suffix for the italic of each.
 const WEIGHTS: [(&str, i32); 5] = [
    ("Normal", 400),
    ("Medium", 500),
@@ -142,9 +135,6 @@ const WEIGHTS: [(&str, i32); 5] = [
    ("ExtraBold", 800),
 ];
 
-/// Puts `face` in place of every gg sans weight in Discord's font cache. Text
-/// Discord draws from then on uses it, and text already on screen keeps gg
-/// sans until Discord restarts.
 pub fn apply(owner: &str, face: Face) -> Result<(), String> {
    let resolver = resolver()?;
    let _lock = IO.lock().unwrap_or_else(PoisonError::into_inner);
@@ -160,7 +150,6 @@ pub fn apply(owner: &str, face: Face) -> Result<(), String> {
       },
    };
    java(|env| {
-      // SAFETY: java gives this closure a local frame on the current attached thread.
       unsafe {
          replace_ui_face(
             env,
@@ -175,8 +164,6 @@ pub fn apply(owner: &str, face: Face) -> Result<(), String> {
 
 fn java<T>(run: impl FnOnce(*mut JNIEnv) -> Result<T, String>) -> Result<T, String> {
    let env = env().ok_or("The Android VM is unavailable")?;
-   // SAFETY: env belongs to this thread and the frame frees the references run
-   // creates.
    unsafe {
       if jni!(env, PushLocalFrame, 96) != 0 {
          clear_exception(env);
@@ -189,13 +176,8 @@ fn java<T>(run: impl FnOnce(*mut JNIEnv) -> Result<T, String>) -> Result<T, Stri
    }
 }
 
-/// # Safety
-///
-/// env is the current thread's JNI environment inside a local frame.
 unsafe fn make_typeface(env: *mut JNIEnv, path: &Path) -> Result<jobject, String> {
    let path = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|err| err.to_string())?;
-   // SAFETY: forwarded from the caller. The JNI arguments match the method
-   // descriptors.
    unsafe {
       let builder_class = BUILDER.find(env)?;
       let new = method(env, builder_class, c"<init>", signature!((STRING) -> void))?;
@@ -224,13 +206,8 @@ unsafe fn make_typeface(env: *mut JNIEnv, path: &Path) -> Result<jobject, String
    }
 }
 
-/// # Safety
-///
-/// env is the current thread's JNI environment inside a local frame.
 unsafe fn renderer_class(env: *mut JNIEnv, name: &str) -> Result<jclass, String> {
    let name = CString::new(name).map_err(|err| err.to_string())?;
-   // SAFETY: forwarded from the caller. app and loader are checked local
-   // references.
    unsafe {
       let app = application(env)?;
       let app_class = jni!(env, GetObjectClass, app);
@@ -271,16 +248,11 @@ unsafe fn renderer_class(env: *mut JNIEnv, name: &str) -> Result<jclass, String>
    }
 }
 
-/// # Safety
-///
-/// env is the current thread's JNI environment inside a local frame, and
-/// resolver is the metadata from the live APK.
 unsafe fn replace_ui_face(
    env: *mut JNIEnv,
    resolver: &FontResolver,
    imported: Option<(&Path, &[u8])>,
 ) -> Result<(), String> {
-   // SAFETY: forwarded from the caller; all references and method IDs are checked.
    unsafe {
       let class = renderer_class(env, &resolver.class)?;
       check_keys(env, class, &resolver.lookup)?;
@@ -352,15 +324,8 @@ unsafe fn replace_ui_face(
    }
 }
 
-/// Fails when Discord no longer keys gg sans as `ggsans-<weight>`, which would
-/// leave the replaced entries unread.
-///
-/// # Safety
-///
-/// env is current and inside a local frame, and class is the renderer's.
 unsafe fn check_keys(env: *mut JNIEnv, class: jclass, lookup: &str) -> Result<(), String> {
    let lookup = CString::new(lookup).map_err(|err| err.to_string())?;
-   // SAFETY: forwarded from the caller. The method is checked before use.
    unsafe {
       let lookup = static_method(env, class, &lookup, signature!((int, STRING) -> STRING))?;
       let family = checked(
@@ -383,10 +348,6 @@ unsafe fn check_keys(env: *mut JNIEnv, class: jclass, lookup: &str) -> Result<()
    }
 }
 
-/// # Safety
-///
-/// All references belong to env, and put is `ConcurrentHashMap.put(Object,
-/// Object)`.
 unsafe fn insert(
    env: *mut JNIEnv,
    map: jobject,
@@ -394,7 +355,6 @@ unsafe fn insert(
    key: jobject,
    value: jobject,
 ) -> Result<(), String> {
-   // SAFETY: forwarded from the caller. Both arguments match the put method.
    unsafe {
       let previous = jni!(
          env,
@@ -413,25 +373,18 @@ unsafe fn insert(
    }
 }
 
-/// # Safety
-///
-/// env is current and inside a local frame, and class is the renderer's.
 unsafe fn static_object(
    env: *mut JNIEnv,
    class: jclass,
    name: &str,
    missing: &str,
 ) -> Result<jobject, String> {
-   // SAFETY: forwarded from the caller.
    unsafe {
       let field = field(env, class, name, CACHE_TYPE)?;
       checked(env, jni!(env, GetStaticObjectField, class, field), missing)
    }
 }
 
-/// # Safety
-///
-/// env is current and class is a live JNI class ref.
 unsafe fn field(
    env: *mut JNIEnv,
    class: jclass,
@@ -439,8 +392,6 @@ unsafe fn field(
    descriptor: &CStr,
 ) -> Result<jni_sys::jfieldID, String> {
    let name = CString::new(name).map_err(|err| err.to_string())?;
-   // SAFETY: forwarded from the caller, with NUL-terminated field name and
-   // descriptor.
    let field = unsafe {
       jni!(
          env,
@@ -450,16 +401,10 @@ unsafe fn field(
          descriptor.as_ptr()
       )
    };
-   // SAFETY: forwarded from the caller.
    unsafe { checked(env, field, "Discord's font cache has changed") }
 }
 
-/// # Safety
-///
-/// env is the current thread's JNI environment, and result is from its last JNI
-/// call.
 unsafe fn checked<T>(env: *mut JNIEnv, result: *mut T, error: &str) -> Result<*mut T, String> {
-   // SAFETY: forwarded from the caller.
    if unsafe { clear_exception(env) } || result.is_null() {
       return Err(error.into());
    }

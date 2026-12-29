@@ -1,5 +1,3 @@
-//! `raven.fetch` and `raven.discord`.
-
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -18,7 +16,6 @@ use crate::{
     store,
 };
 
-/// `{status, ok, text(), json()}`, a subset of the web's `Response`.
 pub fn response_object<'js>(
     ctx: &Ctx<'js>,
     response: &fetch::Response,
@@ -38,8 +35,6 @@ pub fn response_object<'js>(
     Ok(object)
 }
 
-/// A fetch-style `{method, headers, body}`. A body that is not a string is
-/// sent as JSON.
 struct Init {
     method: String,
     headers: Vec<(String, String)>,
@@ -93,8 +88,6 @@ impl Init {
     }
 }
 
-/// Sends the request on its own thread, so neither the gateway nor the UI
-/// waits on the network, and returns a promise that settles when it answers.
 pub fn start_fetch<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -157,10 +150,8 @@ fn allow(
     ))
 }
 
-/// Whether a `raven.discord.voice` call is still running.
 static BUSY: AtomicBool = AtomicBool::new(false);
 
-/// `raven.discord.voice(action)`, Discord's own mute, deafen and leave.
 fn voice<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -181,7 +172,6 @@ fn voice<'js>(
                 ));
             }
         };
-        // One call at a time, so a burst never holds a thread per call.
         if BUSY.swap(true, Ordering::Acquire) {
             return Err(Exception::throw_message(
                 &ctx,
@@ -199,10 +189,6 @@ fn voice<'js>(
     })
 }
 
-/// `raven.discord`, Discord's API on the app's own client and session.
-///
-/// It has `request(path, init)`, `get` and `delete(path, init)`, `post`, `put`
-/// and `patch(path, body, init)`, and `onRequest(filter, handler)`.
 pub fn discord_object<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,

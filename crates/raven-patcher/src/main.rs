@@ -1,27 +1,3 @@
-//! `raven-patcher --out <dir> [--loader <libraven_loader.so> [--lib
-//! [<name>=]<extra.so>]... [--plugin <name.js|name.wasm>]...] [--frida
-//! <gadget.so[.gz]> --frida-bootstrap <bootstrap.js> [--frida-script
-//! <x.js>]...] <split.apk>...`
-//!
-//! Writes the signed splits to `<dir>`, for `adb install-multiple <dir>/*.apk`.
-//! With `--merge`, `--out` names one APK merged from the splits instead, which
-//! `--package` and `--label` install next to Discord. Without `--loader` only
-//! the access patches go in, and `--stock` leaves those out too: Discord as it
-//! ships, merged and signed.
-//!
-//! `raven-patcher --swap --loader <libraven_loader.so> --out <file.apk> <patched.apk>`
-//! replaces the loader in an APK this patcher merged, such as the one installed
-//! on a phone (`adb shell pm path com.discord`), and signs it again, so a new
-//! loader installs over it without the splits it was made from.
-//!
-//! `raven-patcher --check-host <base.apk>` fails unless the APK's host name table
-//! numbers every host call, event and field the runtime uses, which CI checks
-//! before a Discord build is offered as an update.
-//!
-//! `raven-patcher --ipa <discord.ipa> --out <patched.ipa> --loader
-//! <libraven_loader.dylib> [--plugin <name.js|name.wasm>]...` patches a decrypted
-//! Discord iOS IPA the same way, unsigned, for the user to sideload and sign.
-
 use std::{
    collections::BTreeMap,
    env,
@@ -302,7 +278,6 @@ fn main() -> misstep::Result<()> {
    Ok(())
 }
 
-/// Fails unless `apk` numbers every name in [`raven_wire::names::all`].
 fn check_host(apk: &Path) -> misstep::Result<()> {
    let names = raven_wire::names::all();
    let numbers = raven_patcher::host_names(&read(apk)?, &names)?;

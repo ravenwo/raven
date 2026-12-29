@@ -1,5 +1,3 @@
-//! The runtime calls behind presses, submits and picked files.
-
 use std::sync::atomic::Ordering;
 
 use raven_runtime::{
@@ -31,12 +29,9 @@ fn plugin(index: usize) -> Option<PluginInfo> {
    settings().plugins.get(index).cloned()
 }
 
-/// Makes the runtime calls `job` asks for. They take the engine lock, so they
-/// run before the settings lock is taken.
 pub fn act(job: &Job) {
    match *job {
       Job::Log => LOG_QUEUED.store(false, Ordering::Relaxed),
-      // The editor is multiline: Enter is a newline there, and Save saves.
       Job::Submit(Field::Code(_))
       | Job::NavigateTo(_)
       | Job::Draft(..)
@@ -126,7 +121,6 @@ fn press(pressed: Press) {
       Press::ThemeParam(theme, at, option) => {
          pick_param(theme, at, |param, picked| press_value(param, picked, option));
       },
-      // The editor starts from the plugin's code, kept as the field's draft.
       Press::EditCode(index) => {
          if let Some(plugin) = plugin(index)
             && let Some(source) = raven_runtime::source(&plugin.name)
@@ -237,8 +231,6 @@ fn toggle_theme(index: usize) {
    }
 }
 
-/// Saves what `value` picks for parameter `at` of the theme showing, once
-/// the parameter takes it and it differs from what is picked now.
 fn pick_param(theme: usize, at: usize, value: impl FnOnce(&Param, &Picked) -> Option<Value>) {
    use crate::themes::looks;
    let Some((file, param)) = looks::list().into_iter().nth(theme).and_then(|theme| {
@@ -257,8 +249,6 @@ fn pick_param(theme: usize, at: usize, value: impl FnOnce(&Param, &Picked) -> Op
    }
 }
 
-/// What a press on `param` picks: the other state of a switch, or option
-/// `option` of a select.
 fn press_value(param: &Param, picked: &Picked, option: usize) -> Option<Value> {
    match &param.kind {
       ParamKind::Switch { .. } => Some(Value::Bool(param.value(picked) != Value::Bool(true))),
@@ -267,8 +257,6 @@ fn press_value(param: &Param, picked: &Picked, option: usize) -> Option<Value> {
    }
 }
 
-/// What typed `text` gives a number or color parameter. A color takes six
-/// digits only, so "#123" on the way to "#123456" applies nothing.
 fn typed(param: &Param, text: &str) -> Option<Value> {
    match param.kind {
       ParamKind::Number { .. } => {
@@ -282,7 +270,6 @@ fn typed(param: &Param, text: &str) -> Option<Value> {
    }
 }
 
-/// The first press arms a theme's Delete and the second deletes it.
 fn delete_theme(index: usize) {
    let Some(theme) = crate::themes::looks::list().into_iter().nth(index) else {
       return;
@@ -290,7 +277,6 @@ fn delete_theme(index: usize) {
    theme_status(crate::themes::looks::delete(&theme.file));
 }
 
-/// Logs a theme import or delete and keeps it for the Themes page.
 fn theme_status(result: Result<String, String>) {
    let status = match result {
       Ok(done) => {
@@ -305,8 +291,6 @@ fn theme_status(result: Result<String, String>) {
    settings().theme_status = Some(status);
 }
 
-/// Saves the other update channel and asks it for updates, which offer its
-/// loader even when it is older than this one.
 fn toggle_channel() {
    use raven_runtime::update::{
       self,
@@ -325,15 +309,12 @@ fn toggle_channel() {
    }
 }
 
-/// Raven's and its plugins' updates, and on Android Discord's.
 fn check_updates() {
    raven_runtime::update::check_now();
    #[cfg(target_os = "android")]
    std::thread::spawn(crate::discord_update::check);
 }
 
-/// Installs a plugin the site lists, or uninstalls a downloaded copy. One
-/// bundled in the APK stays.
 fn listed(index: usize) {
    let Catalog::Loaded(listed) = raven_runtime::update::catalog() else {
       return;
@@ -356,8 +337,6 @@ fn listed(index: usize) {
             }
             state.installing.push(name.clone());
          }
-         // Off the worker, so the page shows the download while it runs and
-         // a second tap finds it underway.
          std::thread::spawn(move || {
             installed(raven_runtime::update::install_listed(&name), &name);
             settings().installing.retain(|other| *other != name);
@@ -388,7 +367,6 @@ fn uninstalled(name: &str, outcome: raven_runtime::Uninstalled) -> String {
    }
 }
 
-/// Logs an install's outcome and keeps it for the install page.
 fn installed(result: Result<Installed, raven_runtime::Error>, from: &str) {
    let status = match result {
       Ok(installed) => {

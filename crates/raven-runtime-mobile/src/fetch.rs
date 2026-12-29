@@ -1,6 +1,3 @@
-//! HTTP through the platform's own stack, so requests follow the system's
-//! certificates, proxy and VPN, and phoenix ships no TLS code.
-
 use std::{
    ffi::CString,
    ptr,
@@ -44,16 +41,12 @@ const OUTPUT_STREAM: Class = class!(java::io::OutputStream);
 
 const CHUNK: i32 = 64 << 10;
 
-/// Runs on a worker thread. The local frame frees every reference this
-/// creates, since the thread never returns to Java to free them.
 pub fn send(request: &Request) -> Result<Response, FetchError> {
    on_thread_stack(|| send_here(request)).unwrap_or(Err(JniError::NoVm.into()))
 }
 
 fn send_here(request: &Request) -> Result<Response, FetchError> {
    let env = env().ok_or(JniError::NoVm)?;
-   // SAFETY: `env` belongs to this thread, and every call below passes
-   // references made on it with the argument types its signature names.
    unsafe {
       if jni!(env, PushLocalFrame, 32) != 0 {
          return Err(java_error(env, &request.url));
@@ -64,12 +57,8 @@ fn send_here(request: &Request) -> Result<Response, FetchError> {
    }
 }
 
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv` inside a local frame.
 unsafe fn exchange(env: *mut JNIEnv, request: &Request) -> Result<Response, FetchError> {
    let url = request.url.as_str();
-   // SAFETY: forwarded from the caller.
    unsafe {
       let (connection, http_class) = connect(env, request)?;
       let code = method(env, http_class, c"getResponseCode", signature!(() -> int))?;
@@ -79,8 +68,6 @@ unsafe fn exchange(env: *mut JNIEnv, request: &Request) -> Result<Response, Fetc
       }
       let headers = read_headers(env, connection, http_class)?;
 
-      // Error answers carry their body on a separate stream, which is null
-      // when there is none.
       let name = if status >= 400 {
          c"getErrorStream"
       } else {
@@ -108,18 +95,11 @@ unsafe fn exchange(env: *mut JNIEnv, request: &Request) -> Result<Response, Fetc
    }
 }
 
-/// Field 0 is the status line, which has no name.
-///
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv` inside a local frame, and
-/// `connection` a live `HttpURLConnection` of `http_class` with a response.
 unsafe fn read_headers(
    env: *mut JNIEnv,
    connection: jobject,
    http_class: jclass,
 ) -> Result<Vec<(String, String)>, FetchError> {
-   // SAFETY: forwarded from the caller.
    unsafe {
       let key_at = method(
          env,
@@ -152,12 +132,7 @@ unsafe fn read_headers(
    }
 }
 
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv` inside a local frame, and `stream`
-/// a live `InputStream`.
 unsafe fn read_all(env: *mut JNIEnv, stream: jobject, url: &str) -> Result<Vec<u8>, FetchError> {
-   // SAFETY: forwarded from the caller.
    unsafe {
       let stream_class = jni!(env, GetObjectClass, stream);
       let read = method(env, stream_class, c"read", signature!(([byte]) -> int))?;
@@ -191,12 +166,6 @@ unsafe fn read_all(env: *mut JNIEnv, stream: jobject, url: &str) -> Result<Vec<u
    }
 }
 
-/// An `HttpURLConnection` with the request's method, headers and body sent,
-/// and its class.
-///
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv` inside a local frame.
 unsafe fn connect(env: *mut JNIEnv, request: &Request) -> Result<(jobject, jclass), FetchError> {
    let url = request.url.as_str();
    let not_http = || {
@@ -204,7 +173,6 @@ unsafe fn connect(env: *mut JNIEnv, request: &Request) -> Result<(jobject, jclas
          url: url.to_owned(),
       }
    };
-   // SAFETY: forwarded from the caller.
    unsafe {
       let string = |text: &str| -> Result<jobject, FetchError> {
          let text = CString::new(text).map_err(|_| not_http())?;
@@ -299,12 +267,6 @@ unsafe fn connect(env: *mut JNIEnv, request: &Request) -> Result<(jobject, jclas
    }
 }
 
-/// Writes `body` to the connection's output stream.
-///
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv` inside a local frame, and
-/// `connection` a live `HttpURLConnection` of `http_class`.
 unsafe fn send_body(
    env: *mut JNIEnv,
    connection: jobject,
@@ -312,7 +274,6 @@ unsafe fn send_body(
    body: &[u8],
    url: &str,
 ) -> Result<(), FetchError> {
-   // SAFETY: forwarded from the caller.
    unsafe {
       let set_output = method(
          env,
@@ -360,13 +321,7 @@ unsafe fn send_body(
    Ok(())
 }
 
-/// The pending exception as `Throwable.toString()`, cleared.
-///
-/// # Safety
-///
-/// `env` is the current thread's `JNIEnv`.
 unsafe fn java_error(env: *mut JNIEnv, url: &str) -> FetchError {
-   // SAFETY: forwarded from the caller.
    let message = unsafe { take_exception(env) };
    FetchError::Platform {
       url:     url.to_owned(),

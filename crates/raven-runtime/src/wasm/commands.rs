@@ -1,11 +1,3 @@
-//! Slash commands wasm plugins register with `commands.register`,
-//! `commands.declare` and `commands.declare-command`.
-//!
-//! One declared with `declare-command` runs through `invocations-handler`,
-//! one declared with `declare` through `arguments-handler` first; either
-//! falls back on the other, then on `commands-handler` with one line. Names
-//! may carry a subcommand's path, like `notes config show`.
-
 use std::{
     sync::{Mutex, Weak, mpsc},
     time::Duration,
@@ -31,7 +23,6 @@ use crate::{
 };
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
-/// Discord's list waits on suggestions, and stays empty when they come later.
 pub const SUGGEST_TIMEOUT: Duration = Duration::from_secs(2);
 pub const MAX_SUGGESTIONS: usize = 25;
 
@@ -39,18 +30,12 @@ struct Registered {
     command: WasmCommand,
     session: Weak<Session>,
     tag: u32,
-    /// Declared with `declare-command`, so `invocations-handler` runs it
-    /// before `arguments-handler`.
     invoking: bool,
 }
 
-/// What a command takes, by the function that declared it.
 pub(crate) enum Takes {
-    /// The text after its name, from `register`.
     Text,
-    /// Parameters, from `declare`.
     Parameters(Vec<Parameter>),
-    /// Parameters or subcommands, from `declare-command`.
     Shape {
         parameters: Vec<Parameter>,
         subcommands: Vec<Subcommand>,
@@ -59,7 +44,6 @@ pub(crate) enum Takes {
 
 static COMMANDS: Mutex<Vec<Registered>> = Mutex::new(Vec::new());
 
-/// A registered slash command, removed when the guest drops its handle.
 pub struct Command(u64);
 
 impl Drop for Command {
@@ -276,8 +260,6 @@ impl From<arguments::Argument> for commands::Argument {
                 arguments::Value::Integer(number) => commands::Value::Integer(number),
                 arguments::Value::Number(number) => commands::Value::Number(number),
                 arguments::Value::Boolean(flag) => commands::Value::Boolean(flag),
-                // Handlers built before mentionables and files take the id and
-                // the file's name.
                 arguments::Value::User(id) | arguments::Value::Mentionable(id) => {
                     commands::Value::User(id)
                 }
@@ -325,7 +307,6 @@ impl commands::HostCommand for Guest {
             drop(commands);
             command
         };
-        // The platform lists the command afresh, now suggesting.
         platform.command_removed(id);
         platform
             .command_added(&command)
@@ -407,20 +388,16 @@ impl Guest {
     }
 }
 
-/// Whether any wasm plugin currently holds a registered slash command.
 #[must_use]
 pub fn has_commands() -> bool {
     !lock(&COMMANDS).is_empty()
 }
 
-/// The command `name` names, with the subcommand path after it.
 fn named(name: &str) -> Option<(String, Vec<String>)> {
     let (command, path) = arguments::split_name(name);
     Some((normalize_name(&command)?, path))
 }
 
-/// Runs the wasm slash command `name` with `input` in `channel`, toasting its
-/// reply or why `input` doesn't fit; `None` when no wasm plugin registered it.
 #[must_use]
 pub fn run(name: &str, input: Input<'_>, channel: Option<u64>) -> Option<CommandOutcome> {
     let (clean, path) = named(name)?;
@@ -505,7 +482,6 @@ fn place(channel: Option<u64>) -> Place {
     Place { channel, guild }
 }
 
-/// `invocation` as typed after the command's name.
 fn line(invocation: &Invocation) -> String {
     let values = arguments::joined(&invocation.arguments);
     invocation
@@ -517,16 +493,12 @@ fn line(invocation: &Invocation) -> String {
         .join(" ")
 }
 
-/// A value suggested for a parameter: what the list shows, and what the
-/// parameter takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Suggestion {
     pub label: String,
     pub value: String,
 }
 
-/// Asks the wasm plugin behind `name` for values of `parameter` while `typed`
-/// is in it; `None` when none suggests for it or it took too long.
 #[must_use]
 pub fn suggest(
     name: &str,

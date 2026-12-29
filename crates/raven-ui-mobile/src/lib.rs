@@ -1,9 +1,3 @@
-//! Typed codec for Phoenix UI-op batches (`GuestHost.applyOps`), plus
-//! Phoenix's own settings layouts.
-//!
-//! A batch is a version byte followed by ops until the end of the buffer. Op
-//! values use the bridge's tagged format from `raven_wire`.
-
 use std::{
    fmt,
    str::FromStr,
@@ -31,14 +25,10 @@ pub mod inspect;
 pub mod mirror;
 pub mod motion;
 
-/// The prop and event name table (`lh/c2.a`, versionCode 356207). The index is
-/// the wire key.
 pub const PROPS: [&str; 855] = include!("props.in");
 
 const VERSION: u8 = 1;
 
-/// [`Prop::named`] evaluated at compile time, so a name missing from
-/// [`PROPS`] fails the build instead of panicking at runtime.
 #[macro_export]
 macro_rules! prop {
    ($name:literal) => {
@@ -46,8 +36,6 @@ macro_rules! prop {
    };
 }
 
-/// A prop or event key. Keys past [`PROPS`] decode from the wire and have no
-/// name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Prop(u16);
 
@@ -89,7 +77,6 @@ impl Prop {
    pub const URI: Self = Self::named("uri");
    pub const VALUE: Self = Self::named("value");
 
-   /// Looks up `name` in [`PROPS`]. A missing name fails const evaluation.
    #[must_use]
    pub const fn named(name: &str) -> Self {
       let mut key = 0;
@@ -165,8 +152,6 @@ pub type Props = Vec<(Prop, Value)>;
 
 macro_rules! view_kinds {
    ($($variant:ident = $name:literal,)*) => {
-      /// The element type a `Create` names: the host's view kinds as of
-      /// versionCode 356207. Names a later build adds pass through as `Other`.
       #[derive(Clone, Debug, PartialEq, Eq)]
       #[non_exhaustive]
       pub enum ViewKind {
@@ -227,7 +212,6 @@ view_kinds! {
    VectorAnim = "vector_anim",
 }
 
-/// Serializes for the debug shell, with motion words as their count.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Op {
@@ -271,8 +255,6 @@ pub enum Op {
    },
 }
 
-/// One cursor step over the parent's cached child list: copy `keep`, skip
-/// `del`, append `ins`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ChildEdit {
    pub keep: i32,
@@ -453,7 +435,6 @@ pub fn get_prop(props: &Props, key: Prop) -> Option<&Value> {
       .map(|(_, value)| value)
 }
 
-/// Sets `key` to `value` in `props`, or removes it when `value` is `None`.
 pub fn set_prop(props: &mut Props, key: Prop, value: Option<Value>) {
    let at = props.iter().position(|(existing, _)| *existing == key);
    match (at, value) {
@@ -474,8 +455,6 @@ pub struct Node {
    pub src:   Option<u32>,
 }
 
-/// Phoenix's own settings layouts, captured from versionCode 356207, and the
-/// message menu's sheet down to its groups, captured from 357200.
 #[derive(Debug)]
 pub struct Templates {
    pub section:       Node,
@@ -623,7 +602,6 @@ impl From<RawNode> for Node {
    }
 }
 
-/// View props that trigger native haptic feedback on mobile views.
 const HAPTIC_PROPS: [Prop; 6] = [
    prop!("haptic"),
    prop!("haptics"),
@@ -633,11 +611,6 @@ const HAPTIC_PROPS: [Prop; 6] = [
    prop!("dropHaptic"),
 ];
 
-/// Suppresses haptic props in `ops`.
-///
-/// Boolean `true` becomes `false` so native defaults stay off without changing
-/// the wire type, and non-boolean haptic values are removed. Returns whether
-/// any op changed.
 pub fn strip_haptic_props(ops: &mut [Op]) -> bool {
    let mut changed = false;
    for op in ops {
@@ -665,14 +638,6 @@ pub fn strip_haptic_props(ops: &mut [Op]) -> bool {
    changed
 }
 
-/// Turns each [`Value::WPatch`] in `ops` into the [`Value::Words`] it stands
-/// for, so ops can be added, dropped or reordered without breaking them.
-///
-/// A patch copies a list by its place in the batch's words table, every
-/// top-level prop list in op order, so a rewrite that adds or drops one points
-/// every later patch at another list and Discord rejects the batch ("word N
-/// past its list"). Stops at a patch that does not resolve, leaving it and the
-/// rest as they came, and returns whether all resolved.
 pub fn resolve_word_patches(ops: &mut [Op]) -> bool {
    let mut table: Vec<Vec<i32>> = Vec::new();
    for op in ops {
@@ -706,12 +671,9 @@ pub fn resolve_word_patches(ops: &mut [Op]) -> bool {
    true
 }
 
-/// Why Discord would reject `ops`, checked the way its decoder reads them, or
-/// `None`. For batches Raven rewrote, before they reach Discord.
 #[must_use]
 pub fn rejected(ops: &[Op]) -> Option<&'static str> {
    const PAST: &str = "a word patch points past its list";
-   // Only list lengths matter: a patch's copy is as long as its source.
    let mut lengths = Vec::new();
    for op in ops {
       let (Op::Create { props, .. } | Op::Update { props, .. }) = op else {
@@ -872,7 +834,6 @@ mod tests {
             },
          ]
       );
-      // second pass is a no-op so batches without active haptics are not re-encoded
       assert!(!strip_haptic_props(&mut ops));
    }
 }

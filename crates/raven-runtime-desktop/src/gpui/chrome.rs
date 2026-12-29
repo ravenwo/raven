@@ -1,13 +1,7 @@
-//! The Raven page's palette and metrics, so every tab draws from one theme
-//! instead of re-reading Discord's tokens in each card.
-
 use crate::mana_theme::{color_to_hsla, raven_palette};
 
-/// The widest the content column grows, in logical pixels. Discord's settings
-/// pane is much wider on a large window, and a full-width form reads badly.
 pub(super) const CONTENT_WIDTH: f32 = 920.0;
 
-/// Discord's live palette as GPUI `[h, s, l, a]` colors, read once per frame.
 #[derive(Clone, Copy)]
 pub(super) struct Theme {
     pub(super) text: [f32; 4],
@@ -20,7 +14,6 @@ pub(super) struct Theme {
 }
 
 impl Theme {
-    /// The palette Discord paints with right now.
     pub(super) fn live() -> Self {
         let pal = raven_palette();
         Self {
@@ -34,7 +27,6 @@ impl Theme {
         }
     }
 
-    /// `color` with only its alpha replaced.
     #[must_use]
     pub(super) const fn alpha(color: [f32; 4], alpha: f32) -> [f32; 4] {
         [color[0], color[1], color[2], alpha]

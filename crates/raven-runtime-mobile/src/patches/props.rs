@@ -1,5 +1,3 @@
-//! Declarative prop patches from `phoenix.ui.patchProps`.
-
 use std::{
    collections::{
       HashMap,
@@ -39,19 +37,13 @@ use crate::patches::{
    },
 };
 
-/// Which node a declarative [`PropPatch`] targets when a matching node mounts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PatchTarget {
-   /// The matching node itself.
    Node,
-   /// The enclosing sheet (and its created outer wrapper), for zero-flash
-   /// suppression.
    Sheet,
-   /// The enclosing virtualized/row-gesture list.
    List,
 }
 
-/// Registers a declarative Rust-side prop patch (`phoenix.ui.patchProps`).
 pub fn add_prop_patch(
    plugin: String,
    matcher: NodeMatch,
@@ -103,14 +95,12 @@ impl Patches {
       list_updates: &mut HashSet<i32>,
    ) -> bool {
       let mut skip_action_placement = false;
-      // Expire timed prop patches before matching.
       if !self.prop_rules.is_empty() {
          let now = Instant::now();
          self
             .prop_rules
             .retain(|patch| patch.deadline.is_none_or(|deadline| now <= deadline));
       }
-      // Apply declarative Rust-side prop patches synchronously.
       if !self.prop_rules.is_empty() {
          let mut consumed_once = Vec::new();
          for id in named {
@@ -214,8 +204,6 @@ impl Patches {
       Some(Op::Update { id: list_id, props })
    }
 
-   /// Recomputes `PatchTarget::List` patches across live lists (discovering
-   /// already-mounted lists and restoring original `on` arrays when removed).
    pub fn refresh_list_patches(&mut self) -> Vec<Op> {
       let mut affected: HashSet<i32> = self.patched_lists.keys().copied().collect();
       let list_patches = self
@@ -247,8 +235,6 @@ impl Patches {
          }
          let (extra_props, add_on) = self.list_patch_for(list_id);
          let mut props = Vec::new();
-         // Always emit Prop::ON so removed `addOn` entries restore Rust's
-         // original list.
          let mut on = self.mirror.list_on(list_id).to_vec();
          for event in &add_on {
             if !on.iter().any(|v| matches!(v, Value::Str(s) if s == event)) {

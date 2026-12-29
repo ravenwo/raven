@@ -1,5 +1,3 @@
-//! ELF files viewed the way the dynamic linker maps them, for offline tools.
-
 use std::{borrow::Cow, num::TryFromIntError};
 
 use object::{
@@ -22,8 +20,6 @@ use object::{
 };
 use raven_hook::image::{BuildId, DataHits, Format, FunctionStarts, Image, Pdata, Segment};
 
-/// `PT_ARM_EXIDX`, the ARM unwind table segment. The `object` crate exposes no
-/// constant for it.
 const PT_ARM_EXIDX: object::elf::ProgramType = object::elf::ProgramType(0x7000_0001);
 
 #[derive(Debug, flub::Error)]
@@ -61,7 +57,6 @@ pub enum Machine {
     Arm,
 }
 
-/// A `PT_LOAD` segment's place in the file.
 #[derive(Clone, Copy, Debug)]
 struct FileLoad {
     vaddr: usize,
@@ -70,9 +65,6 @@ struct FileLoad {
 }
 
 pub struct ElfFile<'a> {
-    /// Segments at their link addresses with `R_*_RELATIVE` relocations applied,
-    /// from `.rela.dyn` plain or Android APS2-packed. RELR and REL keep the
-    /// addend in place, which with a zero load base is already the final value.
     pub image: Image<'a>,
     pub machine: Machine,
     loads: Vec<FileLoad>,
@@ -108,8 +100,6 @@ impl<'a> ElfFile<'a> {
 
         let header = Elf::parse(data).map_err(parse)?;
         let endian = header.endian().map_err(parse)?;
-        // ARM32 keeps its `R_ARM_RELATIVE` addends in place, so only the RELA
-        // targets need writing back. `relative` is the matching reloc type.
         let (machine, pointer_width, relative) = match header.e_machine(endian) {
             elf::EM_X86_64 => (Machine::X86_64, 8, Some(elf::R_X86_64_RELATIVE.0)),
             elf::EM_AARCH64 => (Machine::Aarch64, 8, Some(elf::R_AARCH64_RELATIVE.0)),
@@ -182,8 +172,6 @@ impl<'a> ElfFile<'a> {
         })
     }
 
-    /// Where the byte at link address `vaddr` sits in the file, when it has file
-    /// backing.
     #[must_use]
     pub fn file_offset(&self, vaddr: usize) -> Option<usize> {
         self.loads
@@ -193,18 +181,13 @@ impl<'a> ElfFile<'a> {
     }
 }
 
-/// A Mach-O image viewed at its link addresses with its chained fixups applied,
-/// for offline tools.
 pub struct MachOFile<'a> {
     pub image: Image<'a>,
     machine: Machine,
-    /// `(vmaddr, file offset, size)` per instruction section, to map a link
-    /// address back to its byte in the file.
     code: Vec<(usize, usize, usize)>,
 }
 
 impl MachOFile<'_> {
-    /// File offset of a link address, if it falls in an instruction section.
     #[must_use]
     pub fn file_offset(&self, vaddr: usize) -> Option<usize> {
         self.code.iter().find_map(|&(addr, offset, size)| {
@@ -258,8 +241,6 @@ impl<'a> MachOFile<'a> {
             data_hits: DataHits::default(),
         };
 
-        // Fixup chains name segments by load-command order, `__PAGEZERO`
-        // included.
         let mut by_index = Vec::new();
         let mut text = 0;
         let mut fixups = None;
@@ -280,8 +261,6 @@ impl<'a> MachOFile<'a> {
                         by_index.push(None);
                         continue;
                     }
-                    // `__TEXT` maps strings and constants executable beside the
-                    // code, so only instruction sections count as code.
                     if segment.initprot(endian).0 & macho::VM_PROT_EXECUTE.0 != 0 {
                         by_index.push(None);
                         for section in segment.sections(endian, sections).map_err(parse)? {
@@ -336,8 +315,6 @@ impl<'a> MachOFile<'a> {
             }
         }
 
-        // Pointers on disk are chain links. Rebases become link addresses, and
-        // binds to other images become 0 since their targets are not loaded.
         for chain in fixups
             .iter()
             .flat_map(|fixups| fixups.segments(endian))
@@ -380,7 +357,6 @@ impl<'a> MachOFile<'a> {
     }
 }
 
-/// A PE64 image mapped at its preferred image base, for offline desktop tools.
 pub struct PeFile<'a> {
     pub image: Image<'a>,
     pub machine: Machine,
@@ -465,8 +441,6 @@ impl<'a> PeFile<'a> {
     }
 }
 
-/// An ELF, PE64 or arm64 Mach-O binary parsed from disk, a fat Mach-O by its
-/// arm64 slice.
 pub enum BinaryFile<'a> {
     Elf(ElfFile<'a>),
     Pe(PeFile<'a>),
@@ -525,8 +499,6 @@ impl<'a> BinaryFile<'a> {
     }
 }
 
-/// A segment as loaded. Only segments with `.bss` or relocations get copied,
-/// which keeps the 100 MB host library from doubling in the site's wasm.
 fn mapped(bytes: &[u8], size: u64) -> Result<Cow<'_, [u8]>, TryFromIntError> {
     let length = usize::try_from(size)?;
     if length == bytes.len() {
@@ -550,8 +522,6 @@ fn plain_rela(bytes: &[u8], relative: u32) -> Vec<(usize, u64)> {
         .collect()
 }
 
-/// Android's packed relocation format: `APS2` then SLEB128 groups of offset
-/// deltas, info and addend deltas, each optionally shared across the group.
 fn aps2(bytes: &[u8], relative: u32) -> Result<Vec<(usize, u64)>, &'static str> {
     const BY_INFO: i64 = 1;
     const BY_OFFSET_DELTA: i64 = 2;
@@ -623,8 +593,6 @@ fn aps2(bytes: &[u8], relative: u32) -> Result<Vec<(usize, u64)>, &'static str> 
     Ok(out)
 }
 
-/// Writes the addends of `relative` relocations into the segments, as the
-/// linker would at load.
 fn apply_relocations<Elf>(
     path: &str,
     endian: Endianness,

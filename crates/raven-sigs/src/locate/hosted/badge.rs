@@ -1,14 +1,3 @@
-//! Discord's `badge::native::TextBadge`, the small labelled pill of the
-//! "New" and "Live" badges.
-//!
-//! A plain `RenderOnce` struct rather than a hosted component, with no
-//! setters: callers write its fields. Its `into_any_element` stores the type
-//! name for GPUI's generic component element, and `TextBadge::new` taking a
-//! `SharedString` is a leaf moving the label in and clearing the rest. The
-//! "Live" badge's helper calls `new` under a caller of `into_any_element`.
-//! The arm64 2498 builds inline `new` into every caller, which then have
-//! none to call.
-
 use crate::{
     Found,
     index::{
@@ -22,49 +11,30 @@ const NAMES: [&[u8]; 2] = [
     b"leyline::badge::native::TextBadge",
     b"mana_html::badge::native::TextBadge",
 ];
-/// How far under a caller of `into_any_element` `new` sits: the "Live" badge
-/// builds through a helper of its own.
 const DEPTH: usize = 2;
-/// More steps than a leaf filling six fields takes.
 const LEAF_STEPS: usize = 24;
-/// A `SharedString`'s size.
 const SHARED_STRING: isize = 24;
 
-/// Where Discord builds a `TextBadge` and its fields. Each color is an
-/// `Option<u32>`: a `u32` tag (1 for `Some`) and then the color as
-/// `0xRRGGBBAA`.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct TextBadge {
-    /// `TextBadge::new(sret, &SharedString)`, moving the label in.
     pub new: usize,
-    /// `into_any_element(sret, &mut TextBadge, &Location)`, moving the badge.
     pub into_any: usize,
     pub size: usize,
-    /// The label, a `SharedString`.
     pub text: usize,
-    /// The fill, the theme's when `None`.
     pub background: usize,
-    /// The label's color, white when `None`.
     pub text_color: usize,
-    /// An `Option<u8>` corner style, the theme's radius when `None`.
     pub corners: usize,
-    /// The byte `new` stores in `corners` for `None`.
     pub no_corners: u8,
 }
 
-/// A field a leaf builder writes into its return slot.
 #[derive(Clone, Copy, Debug)]
 struct Field {
     offset: isize,
     size: u8,
-    /// The constant stored, where it is one.
     value: Option<u64>,
-    /// Where in its argument the value was loaded from, for a copy.
     copied: Option<isize>,
 }
 
-/// The badge's builders and layout, or `None` on a build that inlines
-/// `new`.
 pub fn text_badge(ix: &Index<'_>) -> Found<Option<TextBadge>> {
     let into_any = into_any(ix)?;
     let pages = ix.func(into_any)?.flat_callers();
@@ -164,8 +134,6 @@ pub fn text_badge(ix: &Index<'_>) -> Found<Option<TextBadge>> {
     }))
 }
 
-/// The function storing the type name for the generic component element,
-/// where the other users of the name pass it on.
 fn into_any(ix: &Index<'_>) -> Found<usize> {
     let found = NAMES
         .into_iter()
@@ -190,9 +158,6 @@ struct Layout {
     no_corners: u8,
 }
 
-/// The layout `addr` fills, when it is `TextBadge::new`: a leaf that copies
-/// one `SharedString` from its argument and clears two `u32` tags and one
-/// byte.
 fn layout(ix: &Index<'_>, addr: usize) -> Option<Layout> {
     let steps = ix.func(addr).ok()?.flat_steps();
     if steps.len() > LEAF_STEPS
@@ -247,8 +212,6 @@ fn layout(ix: &Index<'_>, addr: usize) -> Option<Layout> {
     })
 }
 
-/// The stores a leaf makes into its return slot, with x86 `and [m], 0`
-/// clears, and where each copied value came from in its first argument.
 fn fields(ix: &Index<'_>, steps: &[Step]) -> Option<Vec<Field>> {
     let slot = ix.isa.slot()?;
     let arg = ix.isa.slot_arg(0)?;
@@ -312,8 +275,6 @@ fn constant(ix: &Index<'_>, value: Value, regs: &Regs) -> Option<u64> {
     }
 }
 
-/// Whether a caller clears the badge's two color tags itself between its
-/// last call and `into_any_element` at `end`: the work of an inlined `new`.
 fn cleared(ix: &Index<'_>, steps: &[Step], regs: &[Regs], end: usize) -> bool {
     let Some(arg) = ix.isa.slot_arg(0) else {
         return false;
@@ -337,9 +298,6 @@ fn cleared(ix: &Index<'_>, steps: &[Step], regs: &[Regs], end: usize) -> bool {
     tags >= 2
 }
 
-/// The argument a small wrapper passes on as `into_any_element`'s badge at
-/// the end of `steps`. macOS arm64 builds since 2.0.101557 fill the badge in
-/// the wrapper's callers.
 fn forwarded(ix: &Index<'_>, steps: &[Step]) -> Option<Reg> {
     const MOST: usize = 24;
     let this = ix.isa.slot_arg(0)?;
@@ -366,9 +324,6 @@ fn forwarded(ix: &Index<'_>, steps: &[Step]) -> Option<Reg> {
         .find(|&reg| reg == arg)
 }
 
-/// The colors set to `Some` on a badge straight from `new` by a setter leaf
-/// (`self` in the first argument, the color after it), which macOS x86-64
-/// builds since 2.0.101557 keep as functions of their own.
 fn set_colors(ix: &Index<'_>, new: usize, colors: [usize; 2]) -> Found<Vec<usize>> {
     let (Some(slot), Some(this)) = (ix.isa.slot(), ix.isa.slot_arg(0)) else {
         return Err("no TextBadge setter argument registers".to_owned());
@@ -414,9 +369,6 @@ fn set_colors(ix: &Index<'_>, new: usize, colors: [usize; 2]) -> Found<Vec<usize
     Ok(set)
 }
 
-/// The color tag a caller sets to `Some` right before handing the badge to
-/// `into_any_element` at `end`, when it sets only that one and leaves the
-/// other `None`. Discord's "New" badge does, for its fill.
 fn filled(
     ix: &Index<'_>,
     steps: &[Step],
@@ -463,7 +415,6 @@ fn filled(
                 if start >= tag + 4 || start + isize::from(size) <= tag {
                     continue;
                 }
-                // A wider store writes the color with the tag.
                 if start != tag || size != 4 {
                     return None;
                 }

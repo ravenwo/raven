@@ -1,5 +1,3 @@
-//! A plugin's page: its switch, settings, actions and info.
-
 use raven_runtime::{
    Control,
    PluginInfo,
@@ -52,7 +50,6 @@ pub fn plugin_sections(index: usize, plugin: &PluginInfo) -> Vec<Tree> {
       sections.push(section("Settings", rows));
    }
    sections.extend(fields);
-   // A wasm plugin is a compiled binary, with no source to edit.
    let mut actions = Vec::new();
    if !raven_runtime::runs_wasm(&plugin.name) {
       actions.push(button_row(
@@ -141,7 +138,6 @@ fn setting_controls(index: usize, plugin: &PluginInfo) -> (Vec<Tree>, Vec<Tree>)
                *danger,
             ));
          },
-         // The runtime lists no shortcuts on phones.
          Control::Shortcut { .. } => {},
          Control::Text(current) => fields.push(field(current, InputKind::Text)),
          Control::Secret(current) => fields.push(field(current, InputKind::Secret)),

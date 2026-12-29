@@ -1,11 +1,3 @@
-//! Updates the loader in-app. The site's plugins are built against its loader,
-//! so they wait in `plugins.next/` while the new loader,
-//! `plugins/libraven-<abi>.so`, is swapped into the installed APK with
-//! [`raven_patcher::swap_loader`], signed again and handed to Android's installer
-//! through Discord's own `FileProvider`. The new loader moves the staged
-//! plugins in before it loads any. An install from separate splits cannot
-//! update from one APK, so it opens the site instead.
-
 use std::{
    fs::{
       self,
@@ -30,14 +22,9 @@ use raven_runtime::update::{
    Update,
 };
 
-/// Where the signed update waits for Android's installer, under the app's
-/// `files` directory, which Discord's `FileProvider` shares.
 const UPDATE_APK: &str = "raven-update.apk";
-/// Where a Discord update waits, apart from the loader's so neither updater
-/// overwrites what the other handed to the installer.
 pub const DISCORD_UPDATE_APK: &str = "discord-update.apk";
 
-/// Named as `loader_crcs` lists it, without the `plugins/` prefix.
 const LOADER_ASSET: &str = if cfg!(target_arch = "x86_64") {
    "libraven-android-x86_64.so"
 } else if cfg!(target_arch = "arm") {
@@ -46,18 +33,14 @@ const LOADER_ASSET: &str = if cfg!(target_arch = "x86_64") {
    "libraven-android-arm64.so"
 };
 const ELF: &[u8] = b"\x7fELF";
-/// How an APK signed with another key gets a newer loader.
 pub const REPATCH: &str = "repatch Discord in the app that installed it";
 
-/// Stages `update`'s plugins for loader `version`, then installs it.
 pub fn install(slot: Slot, version: &str, update: &Update) {
    slot.step("Downloading plugins...");
    let _ = update::stage_plugins(version, update);
    run_loader_self_update(slot, || listed(version, update));
 }
 
-/// Runs the in-app loader self-update directly against the site's current
-/// `libraven-*.so` (also exposed to the gated localhost debug shell).
 pub fn self_update_from_site() {
    let Some(slot) = update::begin("Downloading loader...") else {
       log::info!("self-update: already running");
@@ -101,15 +84,12 @@ fn self_update(
    crate::install::open(&path).map_err(|err| format!("Self-update failed: {err}"))
 }
 
-/// The loader for `version`, which a release landing after the check replaces
-/// on the site.
 fn listed(version: &str, update: &Update) -> Result<raven_patcher::Library, String> {
    let bytes = update::download_loader(LOADER_ASSET, ELF, version, update)
       .map_err(|err| format!("Download failed: {err}"))?;
    library(bytes)
 }
 
-/// The site's loader for this phone's ABI, whatever version it is.
 pub fn download() -> Result<raven_patcher::Library, String> {
    let url = format!("{}plugins/{LOADER_ASSET}", update::assets());
    let bytes =
@@ -120,9 +100,6 @@ pub fn download() -> Result<raven_patcher::Library, String> {
    library(bytes)
 }
 
-/// Whether the installed APK is signed with Raven's key. Android refuses an
-/// update signed with another key than the installed one, and Morphe Manager
-/// signs with the user's own.
 pub fn raven_signed() -> bool {
    static SIGNED: OnceLock<bool> = OnceLock::new();
    *SIGNED.get_or_init(|| {
@@ -144,8 +121,6 @@ fn library(bytes: Vec<u8>) -> Result<raven_patcher::Library, String> {
       .map_err(|err| format!("Downloaded loader is invalid: {err}"))
 }
 
-/// Where signed update `name` waits for Android's installer, its directory
-/// made.
 pub fn update_path(name: &str) -> Result<PathBuf, String> {
    let state = raven_runtime::state().ok_or("phoenix has not started")?;
    let files = crate::install::files_dir().unwrap_or_else(|| state.files_dir());
@@ -153,7 +128,6 @@ pub fn update_path(name: &str) -> Result<PathBuf, String> {
    Ok(files.join(name))
 }
 
-/// Whether the app runs from split APKs, which sit next to `base`.
 fn installed_from_splits(base: &str) -> bool {
    Path::new(base)
       .parent()
@@ -170,14 +144,12 @@ fn installed_from_splits(base: &str) -> bool {
       })
 }
 
-/// Writes `base` with `loader` swapped in and signed to `path`.
 fn write_update(base: &str, loader: &raven_patcher::Library, path: &Path) -> Result<(), String> {
    let map = crate::host::Map::open(base).map_err(|err| format!("{base}: {err}"))?;
    let apk = raven_patcher::swap_installed_loader(map.bytes(), loader).map_err(|err| err.to_string())?;
    write_apk(&apk, path)
 }
 
-/// Writes `apk` to `path`.
 pub fn write_apk(apk: &raven_patcher::Apk<'_>, path: &Path) -> Result<(), String> {
    let mut file =
       BufWriter::new(File::create(path).map_err(|err| format!("{}: {err}", path.display()))?);
@@ -187,8 +159,6 @@ pub fn write_apk(apk: &raven_patcher::Apk<'_>, path: &Path) -> Result<(), String
    file.flush().map_err(|err| err.to_string())
 }
 
-/// Deletes an update Android's installer has had its chance at, since it is as
-/// big as the app.
 pub fn forget_update(files: &Path) {
    let real = crate::install::files_dir().filter(|real| real != files);
    for dir in [Some(files), real.as_deref()].into_iter().flatten() {

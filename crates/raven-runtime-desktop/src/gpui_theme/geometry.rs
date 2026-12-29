@@ -1,9 +1,3 @@
-//! GPUI splits a rounded quad into an optional square fill and up to four edge
-//! strips. Their masks fit the original radius. When the radius grows, the
-//! pieces are split again for the new radius, so both fill and outline follow
-//! the new curve. Merging them into one rounded piece and emptying the rest
-//! instead left white boxes around controls on Windows.
-
 pub(super) const QUAD_SIZE: usize = 160;
 const MAX_RADIUS: f32 = 64.0;
 
@@ -63,7 +57,6 @@ impl Rect {
     }
 
     fn matches(self, other: Self) -> bool {
-        // Recovering far edges from stored extents can lose float precision.
         [
             self.left - other.left,
             self.top - other.top,
@@ -80,8 +73,6 @@ struct Partition {
     masks: [Rect; 5],
 }
 
-/// GPUI's `Window::largest_border_interior` includes one pixel for
-/// antialiasing.
 #[expect(
     clippy::imprecise_flops,
     clippy::suboptimal_flops,
@@ -109,7 +100,6 @@ fn border_interior(bounds: Rect, radii: [f32; 4], widths: [f32; 4]) -> Rect {
 
 fn has_background(quad: &[u8]) -> Option<bool> {
     let alpha = |at| read4(quad, at)[3] != 0.0;
-    // A gradient can be visible at either stop. The other paints use one color.
     match u32::from_le_bytes(quad[40..44].try_into().ok()?) {
         0 | 2 | 3 => Some(alpha(48)),
         1 => Some(alpha(68) || alpha(88)),
@@ -168,14 +158,10 @@ fn partition(quads: &[u8], scale: f32) -> Option<Partition> {
         masks[i] = mask;
         count += 1;
     }
-    // At most five pieces are considered. Never search past another paint or
-    // merge same-bounds layers without proving the complete visible partition.
     for count in (2..=count).rev() {
         let clip = masks[1..count]
             .iter()
             .fold(masks[0], |clip, mask| clip.join(*mask));
-        // Two outline strips could come from independent clips. Joining them
-        // must not expose any of the interior omitted by both masks.
         if !filled && count == 2 && !clip.intersect(inner).is_empty() {
             continue;
         }
@@ -197,9 +183,6 @@ fn partition(quads: &[u8], scale: f32) -> Option<Partition> {
         if !valid || next != count {
             continue;
         }
-        // Split the same visible area the way GPUI would for the scaled radii,
-        // piece for piece. A clip that exposes a region no piece drew keeps the
-        // original split.
         let mut split = [bounds; 5];
         let mut next = 0;
         for (i, region) in resplit.iter().enumerate().skip(usize::from(!filled)) {
@@ -221,8 +204,6 @@ fn partition(quads: &[u8], scale: f32) -> Option<Partition> {
     None
 }
 
-/// GPUI's pieces of a quad around `inner`: the square fill, then the top,
-/// bottom, left and right strips.
 const fn regions(bounds: Rect, inner: Rect) -> [Rect; 5] {
     [
         inner,
@@ -233,7 +214,6 @@ const fn regions(bounds: Rect, inner: Rect) -> [Rect; 5] {
     ]
 }
 
-/// Splits each recognized partition again for its scaled radii.
 pub(super) fn repair_quad_partitions(
     quads: &mut [u8],
     scale: f32,

@@ -1,10 +1,8 @@
 package raven:plugin@0.1.0;
 
-/// Needs the `http` grant.
 interface http {
    use ui.{ui-error};
 
-   /// Keeps this grant in the component's imports when it only rewrites links or image URLs.
    require-grant: func();
 
    enum method { get, head, post, put, patch, delete }
@@ -31,6 +29,5 @@ interface http {
 
    fetch: async func(request: request) -> result<response, fetch-error>;
 
-   /// Opens a web link in the system browser and retains the HTTP grant for link-only plugins.
    open-url: func(url: string) -> result<_, ui-error>;
 }

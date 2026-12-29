@@ -1,26 +1,15 @@
-//! The timers `raven.ui.disableCallIdle` turns off.
-//!
-//! They are the 3-minute solo DM call disconnect in `ops/calls.rs` and the
-//! guild AFK move and disconnect in `ops-voice/src/guild_afk_timeout.rs`.
-//! Each is an async block that sleeps and then acts, so the runtime hooks its
-//! `Future::poll` and answers `Poll::Ready(())`. Windows outlines the AFK
-//! blocks' bodies into a function the poll calls, Linux inlines them.
-
 use crate::{
     Found,
     index::{Func, Index},
     locate::http::vtable_slots,
 };
 
-/// The guild AFK timer's two `Future::poll`s.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GuildAfk {
     pub move_poll: usize,
     pub disconnect_poll: usize,
 }
 
-/// The solo DM call timer's `Future::poll`, which passes
-/// `"call_idle_disconnect"` as the reason it leaves the call.
 pub fn dm_idle(ix: &Index<'_>) -> Found<usize> {
     poll_of(
         ix,
@@ -38,7 +27,6 @@ pub fn guild_afk(ix: &Index<'_>) -> Found<GuildAfk> {
     })
 }
 
-/// `func` when a future's vtable holds it as `poll`, else its one caller.
 fn poll_of(ix: &Index<'_>, func: Func<'_>) -> Found<usize> {
     let is_poll = |start| !vtable_slots(ix.image, start, 1..=0x1_0000).is_empty();
     if is_poll(func.start) {

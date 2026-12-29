@@ -1,25 +1,10 @@
-//! frida-gadget in script mode, for debugging on x86 WSA.
-//!
-//! The loader, or the host library without the plugin runtime, gets its
-//! `DT_NEEDED` `liblog.so` renamed to the gadget, whose constructor then runs
-//! while the host library loads. The gadget derives its config's path from its
-//! own, `.../base.apk!/lib/<abi>/libfrg.so`, and Frida 17 reads `x.apk!/entry`
-//! paths with its own zip reader, so the libraries stay stored and unextracted.
-
 use std::borrow::Cow;
 
-/// The same length as `liblog.so`, for the in-place `DT_NEEDED` rename.
 pub const GADGET: &str = "libfrg.so";
 const CONFIG: &str = "libfrg.config.so";
 const SCRIPT: &str = "libfrg.js.so";
-/// Every file [`files`] adds to the native library directory.
 pub const FILES: [&str; 3] = [GADGET, CONFIG, SCRIPT];
 
-/// The gadget's script, `bootstrap` (frida/bootstrap.js) with `plugins`.
-///
-/// The bootstrap copies the plugins into the app's files and runs them next to
-/// plugins added in the app. The gadget's own load errors go nowhere on
-/// Android, so a failing bootstrap reports to logcat.
 #[must_use]
 pub fn script(plugins: &[(String, String)], bootstrap: &str) -> String {
    let mut named: Vec<(String, &str)> = Vec::new();
@@ -58,7 +43,6 @@ pub fn script(plugins: &[(String, String)], bootstrap: &str) -> String {
    )
 }
 
-/// Files for the native library directory, by name.
 #[must_use]
 pub fn files<'a>(gadget: &'a [u8], script: &'a str) -> [(&'static str, Cow<'a, [u8]>); 3] {
    let config =

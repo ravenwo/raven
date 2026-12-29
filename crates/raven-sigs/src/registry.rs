@@ -7,28 +7,14 @@ use crate::{
     index::{Isa, Op, Reg, Value, op},
 };
 
-/// Every Phoenix build has this event, so its entry seeds the walk.
 const SEED: &str = "MESSAGE_CREATE";
-/// Seeds the walk over the session/domain reducers (`READY_SUPPLEMENTAL`,
-/// `RESUMED`, etc.) whose slice sits separately from the main registry or
-/// domain table. On Windows that slice is one domain of a second descriptor
-/// table, which is walked whole.
 const DOMAIN_SEED: &str = "READY_SUPPLEMENTAL";
-/// An event every client handles. macOS Phoenix keeps it, with others, in a
-/// flat table apart from the domain tables, which is walked only when the
-/// walks above miss it.
 const SPLIT_SEED: &str = "MESSAGE_UPDATE";
 const MAX_NAME: usize = 64;
 
-/// The layouts of a `libdiscord` domain reducer descriptor.
 #[derive(Clone, Copy)]
 enum Descriptor {
-    /// `{domain_name_ptr, domain_name_len, domain_id, slice_ptr, slice_len}`,
-    /// the table holding [`SEED`].
     WithId,
-    /// `{domain_name_ptr, domain_name_len, slice_ptr, slice_len}`, Windows'
-    /// table holding the [`DOMAIN_SEED`] slice along with `settings`
-    /// (`USER_SETTINGS_PROTO_UPDATE`), `soundboard`, `stickers` and others.
     WithoutId,
 }
 
@@ -56,13 +42,10 @@ pub enum Error {
     },
 }
 
-/// A gateway event that exists in the loaded target. Only
-/// [`GatewayRegistry`] makes these, so holding one proves the event is live.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct EventId(usize);
 
 impl EventId {
-    /// Position in [`GatewayRegistry::iter`] order.
     #[must_use]
     pub const fn index(self) -> usize {
         self.0
@@ -72,19 +55,10 @@ impl EventId {
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GatewayEntry {
     pub name: String,
-    /// All registry table slots holding this event's `{name_ptr, name_len,
-    /// handler}` record. Android has one slot per event; desktop builds can
-    /// emit duplicate copies of the static domain table across codegen units.
     pub slots: Vec<usize>,
     pub handler: usize,
 }
 
-/// The target's gateway registry, walked from `SEED`.
-///
-/// The walk crosses either a flat `{name_ptr, name_len, handler}` table
-/// (Android) or `libdiscord`'s 40-byte per-domain descriptor table (Desktop),
-/// plus any separate `DOMAIN_SEED` slice (`READY_SUPPLEMENTAL`, etc.), or the
-/// whole 32-byte descriptor table holding it (Windows).
 #[derive(Default)]
 pub struct GatewayRegistry {
     entries: Vec<GatewayEntry>,
@@ -106,13 +80,9 @@ impl GatewayRegistry {
             Err(err) => return Err(err),
         }
 
-        // Windows build 2383 dispatches through a second copy of the table that
-        // names events through its own strings, so every copy's slots are swapped.
         let split_only = !entries.iter().any(|entry| entry.name == SPLIT_SEED);
         for split in walk_split(image) {
             if split_only {
-                // macOS dispatches MESSAGE_CREATE through the split table, whose
-                // handler differs from the domain table's, which never runs.
                 entries.retain(|known| {
                     !split
                         .iter()
@@ -125,7 +95,6 @@ impl GatewayRegistry {
         Ok(Self::from_entries(entries))
     }
 
-    /// The registry [`Self::entries`] came from, on the same build.
     #[must_use]
     pub fn from_entries(entries: Vec<GatewayEntry>) -> Self {
         let by_name = entries
@@ -146,9 +115,6 @@ impl GatewayRegistry {
         self.by_name.get(name).copied()
     }
 
-    /// # Panics
-    ///
-    /// When `id` came from another registry, which one process never has.
     #[must_use]
     pub fn entry(&self, id: EventId) -> &GatewayEntry {
         &self.entries[id.0]
@@ -161,9 +127,6 @@ impl GatewayRegistry {
             .map(|(index, entry)| (EventId(index), entry))
     }
 
-    /// The first word of a handler's `Ok`, the constant most handlers store
-    /// through the hidden return pointer. Its niche moves between builds, and
-    /// an `Ok` Phoenix reads as `Err` crashes it.
     pub fn ok_word(&self, image: &Image<'_>, isa: Isa) -> Found<u64> {
         let functions = image.functions();
         let mut votes = BTreeMap::<u64, usize>::new();
@@ -171,7 +134,6 @@ impl GatewayRegistry {
             .entries
             .iter()
             .map(|entry| {
-                // Thumb handler pointers carry bit 0.
                 if matches!(isa, Isa::Thumb2) {
                     entry.handler & !1
                 } else {
@@ -188,9 +150,6 @@ impl GatewayRegistry {
                 Some((start, end)) if start == handler => op::decode(image, isa, start, end),
                 Some((_, end)) if end > handler => continue,
                 _ => {
-                    // Android builds since 359206 list only the C++ functions in
-                    // `.eh_frame_hdr`, so the next listed function or handler
-                    // bounds the decode and the handler's own flow ends it.
                     let next_listed = functions.get(at).map_or(usize::MAX, |&(start, _)| start);
                     let next_handler = sorted
                         .get(sorted.partition_point(|&start| start <= handler))
@@ -202,8 +161,6 @@ impl GatewayRegistry {
                     flow_ended(op::decode(image, isa, handler, bound))
                 }
             };
-            // A handler that also returns an `Err` stores that tag too, so only
-            // handlers storing one constant vote.
             let mut words = stored_results(&steps, isa).into_iter();
             if let (Some(word), None) = (words.next(), words.next()) {
                 *votes.entry(word).or_default() += 1;
@@ -221,14 +178,8 @@ impl GatewayRegistry {
     }
 }
 
-/// How far [`GatewayRegistry::ok_word`] decodes a handler no unwind entry
-/// bounds. The longest handler 359201 arm64's unwind table bounds is 6908
-/// bytes.
 const LONGEST_UNLISTED: usize = 64 * 1024;
 
-/// `steps` through the first `ret` or unconditional jump back or out of
-/// `steps` that no earlier branch reaches past, where a function without
-/// unwind bounds ends.
 fn flow_ended(mut steps: Vec<op::Step>) -> Vec<op::Step> {
     let bound = steps.last().map_or(0, |step| step.at);
     let mut reach = 0;
@@ -247,9 +198,6 @@ fn flow_ended(mut steps: Vec<op::Step>) -> Vec<op::Step> {
     steps
 }
 
-/// The distinct pointer-sized constants `steps` store at offset 0 of the value
-/// the hidden return pointer points at, following the pointer through moves
-/// and spills to the stack or to slots off a frame register like `rbp`.
 fn stored_results(steps: &[op::Step], isa: Isa) -> HashSet<u64> {
     let width = if matches!(isa, Isa::Thumb2) { 4 } else { 8 };
     let sp = isa.sp();
@@ -338,9 +286,6 @@ fn stored_results(steps: &[op::Step], isa: Isa) -> HashSet<u64> {
     words
 }
 
-/// Finds the primary event table(s) containing [`SEED`]. Supports both a
-/// single flat table (Android) and one or more per-domain descriptor tables
-/// (Desktop `libdiscord`).
 fn locate_primary(image: &Image<'_>) -> Result<Vec<GatewayEntry>, Error> {
     let mut groups = table_entries(image, SEED, GATEWAY_HANDLER_FIELD);
     let mut seeds = groups.next().unwrap_or_default();
@@ -350,7 +295,6 @@ fn locate_primary(image: &Image<'_>) -> Result<Vec<GatewayEntry>, Error> {
         return Err(Error::NotFound { seed: SEED });
     }
 
-    // Try walking domain descriptor tables anchored at each seed slice first.
     let mut domain_entries = Vec::new();
     let mut all_domains = true;
     for &(slot, _) in &seeds {
@@ -362,9 +306,6 @@ fn locate_primary(image: &Image<'_>) -> Result<Vec<GatewayEntry>, Error> {
         merge_entries(&mut domain_entries, found);
     }
     if all_domains && !domain_entries.is_empty() {
-        // 2.0.101557 on Windows keeps a second copy of the domain table naming
-        // its events through its own strings, and dispatches relationships
-        // through that copy.
         for (slot, _) in groups.flatten() {
             let slice_start = walk_slice_start(image, slot);
             if let Some(found) = walk_domains_from_slice(image, slice_start, Descriptor::WithId) {
@@ -404,8 +345,6 @@ fn entry(image: &Image<'_>, slot: usize) -> Option<GatewayEntry> {
     let name = image.read_usize(slot)?;
     let len = image.read_usize(slot + ptr_size)?;
     let handler = image.read_usize(slot + 2 * ptr_size)?;
-    // The linker merges adjacent `.ARM.exidx` entries with the same unwind
-    // data, so a short Thumb handler can start inside the entry before it.
     let thumb_code = image.arm_exidx.is_some() && handler & 1 == 1 && image.is_code(handler);
     if !(1..=MAX_NAME).contains(&len) || !(image.is_function(handler) || thumb_code) {
         return None;
@@ -444,9 +383,6 @@ fn walk_from_slot(image: &Image<'_>, start: usize) -> Vec<GatewayEntry> {
         .collect()
 }
 
-/// The one flat table holding `seed`. A match whose walk finds no neighbouring
-/// record is skipped: 2.0.101086 keeps a `&str` naming `READY_SUPPLEMENTAL`
-/// right before a vtable whose first word starts a function.
 fn walk_flat(image: &Image<'_>, seed: &'static str) -> Result<Vec<GatewayEntry>, Error> {
     let mut seeds = table_entries(image, seed, 2 * image.pointer_width)
         .next()
@@ -468,9 +404,6 @@ fn walk_flat(image: &Image<'_>, seed: &'static str) -> Result<Vec<GatewayEntry>,
     }
 }
 
-/// Every flat table holding [`SPLIT_SEED`]. macOS and Windows keep two copies,
-/// each naming the event through its own copy of the string, and dispatch
-/// through the second.
 fn walk_split(image: &Image<'_>) -> Vec<Vec<GatewayEntry>> {
     let ptr_size = image.pointer_width;
     let mut slots = image
@@ -491,10 +424,6 @@ fn walk_split(image: &Image<'_>) -> Vec<Vec<GatewayEntry>> {
         .collect()
 }
 
-/// The [`Descriptor::WithoutId`] table holding the [`DOMAIN_SEED`] record
-/// that `domain` (its flat walk) found. The flat walk can run into the slice
-/// before the session one, so each record up to the seed is tried as the
-/// slice start, and a table counts only if it holds the seed's own slot.
 fn session_table(image: &Image<'_>, domain: &[GatewayEntry]) -> Option<Vec<GatewayEntry>> {
     let seed = domain.iter().find(|entry| entry.name == DOMAIN_SEED)?;
     let seed_slot = *seed.slots.first()?;
@@ -510,10 +439,6 @@ fn session_table(image: &Image<'_>, domain: &[GatewayEntry]) -> Option<Vec<Gatew
         })
 }
 
-/// Walks every whole `libdiscord` domain table, laid out as `layout`, with a
-/// descriptor pointing at `slice_start`. A table counts once it has two
-/// domains, so a lone descriptor that happens to point there is skipped.
-/// Desktop builds can hold duplicate copies of a table, which merge.
 fn walk_domains_from_slice(
     image: &Image<'_>,
     slice_start: usize,
@@ -557,7 +482,6 @@ fn walk_domains_from_slice(
     (!out.is_empty()).then_some(out)
 }
 
-/// Parses one `libdiscord` domain descriptor at `addr`, laid out as `layout`.
 fn domain_entries(image: &Image<'_>, addr: usize, layout: Descriptor) -> Option<Vec<GatewayEntry>> {
     let ptr_size = image.pointer_width;
     let name_ptr = image.read_usize(addr)?;
@@ -570,7 +494,6 @@ fn domain_entries(image: &Image<'_>, addr: usize, layout: Descriptor) -> Option<
     let slice_ptr = image.read_usize(slice)?;
     let slice_len = image.read_usize(slice + ptr_size)?;
 
-    // The hooks swap handlers through these slots as aligned words.
     if !(1..=MAX_NAME).contains(&name_len)
         || !known_id
         || slice_len > 256
@@ -593,9 +516,6 @@ fn domain_entries(image: &Image<'_>, addr: usize, layout: Descriptor) -> Option<
     Some(out)
 }
 
-/// `(slot, code)` for every `{name ptr, name len, ...}` entry named `key` whose
-/// pointer `field` bytes in starts a function, grouped by the copy of `key`
-/// they name it through, in address order.
 fn table_entries<'image>(
     image: &'image Image<'_>,
     key: &'image str,

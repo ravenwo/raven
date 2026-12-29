@@ -1,10 +1,3 @@
-//! Discord's `hosted::RadioGroup`.
-//!
-//! Read off the report form's radio question, which builds one by an
-//! `ElementId` from "report-radio", `new(id)`, `options` over its answers
-//! (each a `RadioOption::new(value, label)`), `value`, `on_change` and
-//! `into_any_element`.
-
 use crate::{
     Found,
     index::{Index, Op, flow::Val},
@@ -18,43 +11,24 @@ use crate::{
 };
 
 const ANCHOR: &[u8] = b"report-radio";
-/// A `Vec`'s dangling pointer before it allocates, its element's alignment.
 const OPTION_ALIGN: u64 = 8;
-/// How many calls deep `options` builds each `RadioOption`: 2498 does it in
-/// a fold closure under `Vec::extend`.
 const OPTION_DEPTH: usize = 3;
-/// Past the value and the label, each a 24-byte `SharedString`.
 const OPTION_LEAST: usize = 0x30;
 
-/// Discord's `RadioGroup` builders. Each takes its return slot first and
-/// moves the group in from its next argument.
 #[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Radio {
-    /// `RadioGroup::new(sret, &ElementId)`, moving the id in.
     pub new: usize,
-    /// `RadioOption::new(sret, &String value, &String label)`, moving both
-    /// in (Discord frees them, so they come from its allocator).
     pub option_new: usize,
-    /// `RadioGroup::value(sret, self, &Option<String>)`, the picked option's
-    /// value, moved in like `option_new`'s.
     pub value: usize,
-    /// `into_any_element(sret, &self, &Location)`.
     pub into_any: usize,
-    /// The `ElementId` `new` takes.
     pub id_size: usize,
-    /// Where its named variant's parts sit.
     pub id: IdLayout,
-    /// The `Vec<RadioOption>` `new` leaves empty.
     pub options: usize,
     pub option_size: usize,
-    /// `Option<Rc<dyn Fn(SharedString, &mut Window, &mut App)>>`, data
-    /// pointer and then vtable. The closure owns the value and drops it.
     pub on_change: usize,
     pub size: usize,
 }
 
-/// A named `ElementId`: its variant's tag byte, the `u64` key beside the
-/// name, and the 24-byte `SharedString` name ending it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct IdLayout {
     pub tag_at: usize,
@@ -63,9 +37,6 @@ pub struct IdLayout {
     pub name: usize,
 }
 
-/// [`IdLayout`] from the stores of the constructor naming the radio, which
-/// writes a constant tag, a key it hashes from its owner (so the constructor
-/// itself is never called), and the name last.
 fn id_layout(ix: &Index<'_>, ctor: usize, size: usize) -> Found<IdLayout> {
     const NAME: usize = 24;
     let stores = slot_stores(ix, ctor)?;
@@ -111,7 +82,6 @@ fn id_layout(ix: &Index<'_>, ctor: usize, size: usize) -> Found<IdLayout> {
     })
 }
 
-/// The builders, or `None` on a build that inlines them.
 pub fn radio(ix: &Index<'_>) -> Found<Option<Radio>> {
     let (page, hit, calls) = anchored_calls(ix, ANCHOR)?;
     if inlined(ix, &page, hit) {
@@ -128,8 +98,6 @@ pub fn radio(ix: &Index<'_>) -> Found<Option<Radio>> {
     let layout = id_layout(ix, calls[id].callee, id_size)?;
     let calls = &calls[id + 1..];
 
-    // `new` is the call opening the options `Vec`, and `on_change` the last
-    // to store a handler. `options` and then `value` sit between them.
     let (new_at, options) = calls
         .iter()
         .enumerate()
@@ -180,9 +148,6 @@ pub fn radio(ix: &Index<'_>) -> Found<Option<Radio>> {
     }))
 }
 
-/// `RadioOption::new` under `options`, the first call (breadth first)
-/// building into a stack slot from two more of its own, the value and label
-/// it moves in.
 fn option_new(ix: &Index<'_>, options: usize) -> Found<usize> {
     let mut level = vec![options];
     for _ in 0..OPTION_DEPTH {
@@ -199,7 +164,6 @@ fn option_new(ix: &Index<'_>, options: usize) -> Found<usize> {
         }) {
             return Ok(call.callee);
         }
-        // In call order, so `Vec::extend` comes before the drops after it.
         level.clear();
         for call in &calls {
             if !level.contains(&call.callee) {
@@ -210,7 +174,6 @@ fn option_new(ix: &Index<'_>, options: usize) -> Found<usize> {
     Err(format!("no RadioOption::new under {options:#x}"))
 }
 
-/// Every call `steps` make, with what their argument registers hold.
 fn calls_in(ix: &Index<'_>, steps: &[crate::index::Step]) -> Vec<Call> {
     let regs = regs_of(ix, steps);
     steps

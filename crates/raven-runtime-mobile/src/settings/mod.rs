@@ -1,11 +1,3 @@
-//! A "Raven" row in Discord's Settings that opens phoenix's own
-//! pages.
-//!
-//! Phoenix builds its UI as a stream of UI-op batches from Rust to Java. This
-//! module rewrites those batches to splice in nodes built from Phoenix's own
-//! layouts, and answers view events on them. Injected nodes use ids from
-//! `0x5000_0000`, far above the counter Rust allocates from.
-
 mod actions;
 mod batch;
 mod cards;
@@ -72,10 +64,7 @@ use crate::{
 pub use rows::is_radius;
 
 const FIRST_ID: i32 = 0x5000_0000;
-/// The host drops motion slots at or above 65536, and Rust counts its own up
-/// from 0, so phoenix takes them downward from the top.
 const SLOT_END: i32 = 1 << 16;
-/// The Settings row and the page it opens.
 const TITLE: &str = "Raven";
 const ICON_PLUGIN: &str = "res://ic_mana_puzzle_piece_plus";
 pub const ICON_CHECK: &str = "res://ic_mana_checkmark_large";
@@ -84,54 +73,35 @@ const ICON_UNINSTALL: &str = "res://ic_mana_puzzle_piece_minus";
 const ICON_CONSOLE: &str = "res://ic_mana_angle_brackets";
 const ICON_FILE: &str = "res://ic_mana_image_file_up";
 const ICON_THEMES: &str = "res://ic_mana_paintbrush_thick";
-/// Plugins are named by their index in [`raven_runtime::plugins`] as of the
-/// last render, which every install follows with a fresh one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Press {
    OpenMain,
    OpenConsole,
    OpenInstall,
    OpenPlugin(usize),
-   /// A plugin's code page, and saving what it holds.
    EditCode(usize),
    SaveCode(usize),
    PickFile,
-   /// Installs or uninstalls a plugin the site lists, by its index in
-   /// [`raven_runtime::update::catalog`].
    Listed(usize),
    Toggle(usize),
    Reload(usize),
    Uninstall(usize),
-   /// A plugin's switch or button, by its index in [`PluginInfo::settings`].
    Setting(usize, usize),
-   /// Option `option` of a plugin's select setting.
    Choose(usize, usize, usize),
-   /// Asks the site for Raven and plugin updates, and on Android for a
-   /// newer Discord.
    CheckUpdates,
-   /// Apply the pending update in-app (OTA plugins / APK self-updater).
    ApplyUpdate,
-   /// The site, to get the update [`crate::update`] found.
    OpenSite,
-   /// The page that updates Discord itself, and starting that update.
    OpenDiscordUpdate,
    StartDiscordUpdate,
-   /// A progress bar's track, which reports its width for its fill's spring.
    Measure,
    OpenThemes,
-   /// A theme's page, by its index in [`crate::themes::looks::list`].
    OpenTheme(usize),
-   /// Shows a theme by the same index, or Discord's colors when it is showing.
    ToggleTheme(usize),
    DeleteTheme(usize),
-   /// A press on `@param` `at` of theme `theme`, by their indexes in the list
-   /// and its params: its switch, or option `option` of its select.
    ThemeParam(usize, usize, usize),
    PickTheme,
    ToggleRemoteShell,
-   /// Switches between the stable and prerelease update channels.
    ToggleChannel,
-   /// Whether the install page leaves out the plugins that are already on.
    ToggleHideInstalled,
    Back,
 }
@@ -148,21 +118,15 @@ enum PageKind {
    Theme(usize),
 }
 
-/// What the UI thread hands to the worker. UI ops must not be sent from the
-/// main thread, where Rust may hold the UI lock while it waits on Java.
 enum Job {
    Press(Press),
    NavigateTo(usize),
-   /// A text field's contents after an edit.
    Draft(Field, String),
    Submit(Field),
    Log,
-   /// The file picker's answer, for a plugin or a theme.
    Picked(crate::picker::Picked),
    PickedTheme(crate::picker::Picked),
-   /// Something the open pages show changed.
    Refresh,
-   /// Phoenix redrawn Settings for another light/dark theme.
    ThemeChanged,
 }
 
@@ -171,22 +135,17 @@ enum Field {
    Eval,
    Install,
    ThemeUrl,
-   /// A number or color `@param`, indexed like [`Press::ThemeParam`].
    ThemeParam(usize, usize),
-   /// A text or number setting, indexed like [`Press::Setting`].
    Setting(usize, usize),
-   /// A plugin's code, by its index in [`raven_runtime::plugins`].
    Code(usize),
 }
 
-/// Nodes updated in place, so typing is not interrupted.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Slot {
    Input(Field),
    Log,
 }
 
-/// The "Raven" row in the Settings list.
 struct Entry {
    root: i32,
    ids:  Vec<i32>,
@@ -199,11 +158,9 @@ struct Page {
    content:  i32,
    sections: Vec<i32>,
    slots:    Vec<(i32, Slot)>,
-   /// The built sections, to update in place when a rerender keeps their shape.
    trees:    Vec<Tree>,
 }
 
-/// The open Settings screen and what phoenix added to it.
 struct Screen {
    list:      i32,
    rows:      Option<Rows>,
@@ -212,8 +169,6 @@ struct Screen {
    stack:     Vec<Page>,
 }
 
-/// Rust's own rows in the list and pages on the navigator, kept current
-/// from its batches.
 struct Rows {
    rust:   Vec<i32>,
    search: Option<i32>,
@@ -238,25 +193,17 @@ impl Screen {
 struct Settings {
    next_id:        i32,
    slots:          SlotPool,
-   /// Motion words for nodes built since the last batch went out. They run
-   /// after the batch attaches those nodes.
    motion:         Vec<i32>,
    navigators:     HashSet<i32>,
    screen:         Option<Screen>,
    handlers:       HashMap<i32, Press>,
    plugins:        Vec<PluginInfo>,
    drafts:         HashMap<Field, String>,
-   /// The line nodes in each console log box, replaced on every refresh.
    log_rows:       HashMap<i32, Vec<i32>>,
-   /// A counter for `forceValue`, which the host applies when it changes.
    force_seq:      i64,
-   /// What the last install did, shown on the install page.
    install_status: Option<(String, i64)>,
-   /// What the last theme import or delete did, shown on the Themes page.
    theme_status:   Option<(String, i64)>,
-   /// Site plugins downloading now, whose rows offer no button meanwhile.
    installing:     Vec<String>,
-   /// Whether the install page leaves out the plugins that are already installed.
    hide_installed: bool,
 }
 
@@ -284,7 +231,6 @@ static SETTINGS: LazyLock<Mutex<Settings>> = LazyLock::new(|| {
 });
 
 static WORKER: OnceLock<Sender<Job>> = OnceLock::new();
-/// Set while a [`Job::Log`] is queued, so a burst of lines costs one update.
 static LOG_QUEUED: AtomicBool = AtomicBool::new(false);
 
 fn settings() -> MutexGuard<'static, Settings> {
@@ -303,7 +249,6 @@ impl Sink for SettingsSink {
    }
 }
 
-/// Hooks the UI bridge and starts the worker that answers presses.
 pub fn start() {
    let (sender, receiver) = mpsc::channel::<Job>();
    if WORKER.set(sender).is_err() {
@@ -358,7 +303,6 @@ pub fn start() {
    });
    #[cfg(target_os = "android")]
    thread::spawn(|| {
-      // Raven's banner first, since a banner replaces the one showing.
       raven_runtime::update::check_and_notify();
       crate::discord_update::check();
    });
@@ -366,7 +310,6 @@ pub fn start() {
    raven_runtime::update::check();
 }
 
-/// Opens the Discord update page on the worker, over the main page.
 #[cfg(target_os = "android")]
 fn open_discord_update() {
    if let Some(worker) = WORKER.get() {
@@ -375,14 +318,12 @@ fn open_discord_update() {
    }
 }
 
-/// Rebuilds the open pages, for state that changed outside them.
 pub fn refresh() {
    if let Some(worker) = WORKER.get() {
       let _ = worker.send(Job::Refresh);
    }
 }
 
-/// Refreshes the console page's log, if one is open.
 pub fn log_changed() {
    if LOG_QUEUED.swap(true, Ordering::Relaxed) {
       return;
@@ -394,12 +335,10 @@ pub fn log_changed() {
    }
 }
 
-/// Hands the file picker's answer for a plugin to the worker.
 pub fn picked(picked: crate::picker::Picked) {
    send(Job::Picked(picked));
 }
 
-/// Hands the file picker's answer for a theme to the worker.
 pub fn picked_theme(picked: crate::picker::Picked) {
    send(Job::PickedTheme(picked));
 }

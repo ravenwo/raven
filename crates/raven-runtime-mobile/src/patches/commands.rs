@@ -45,7 +45,6 @@ use crate::{
    },
 };
 
-/// A slash command, as the `/` suggestions list it.
 #[derive(Clone)]
 pub struct Command {
    pub name:        String,
@@ -110,15 +109,12 @@ pub fn remove_wasm_command(id: u64) {
    let Some((_, name, plugin)) = removed else {
       return;
    };
-   // A JS command added later under this name replaced the entry, which stays.
    patches()
       .commands
       .retain(|command| command.name != name || command.plugin != plugin);
    queue(Job::Suggest);
 }
 
-/// Queues appending `text` to the open message box on the patches worker and
-/// waits for whether a message box was open.
 pub fn queue_insert_composer(text: &str) -> Result<(), raven_runtime::UiRefusal> {
    let (tx, rx) = std::sync::mpsc::sync_channel(1);
    queue(Job::InsertComposer {
@@ -131,7 +127,6 @@ pub fn queue_insert_composer(text: &str) -> Result<(), raven_runtime::UiRefusal>
    }
 }
 
-/// Appends `text` to the open message box and sends whether one was open.
 pub(super) fn insert_composer(text: &str, answer: &std::sync::mpsc::SyncSender<bool>) -> Vec<Op> {
    let current = patches()
       .mirror
@@ -156,19 +151,15 @@ pub fn commands() -> Vec<Command> {
    patches().commands.clone()
 }
 
-/// From the `suggestions` scroll to the list of rows: stack, view, the second
-/// view, then four more views down.
 const ROWS_PATH: [usize; 7] = [0, 0, 1, 0, 0, 0, 0];
 const SEQ: Key = Prop::named("seq").key();
 const START: Key = Prop::named("start").key();
 const END: Key = Prop::named("end").key();
 const ICON_TINT: i64 = 4_289_440_946;
 
-/// The `/` suggestions popup and the plugin rows in it.
 #[derive(Default)]
 pub struct Suggestions {
    pub scroll: Option<i32>,
-   /// The commands and rows node the plugin rows were drawn for.
    key:        String,
    row:        Option<Node>,
 }
@@ -189,7 +180,6 @@ impl Patches {
       Some(node)
    }
 
-   /// Keeps one of Rust's suggestion rows as the look for plugin rows.
    pub fn learn_suggestion_row(&mut self, created: &Created<'_>) {
       let Some(rows) = self.rows_node() else {
          return;
@@ -214,7 +204,6 @@ impl Patches {
       self.suggestions.row = Some(row);
    }
 
-   /// Forgets the plugin rows and returns their node ids.
    pub fn drop_suggestions(&mut self) -> Vec<i32> {
       self.suggestions.scroll = None;
       self.suggestions.key.clear();
@@ -243,8 +232,6 @@ impl Patches {
       out
    }
 
-   /// Brings the plugin rows in line with the message box. Appends ops to
-   /// `out` and returns whether anything changed.
    pub fn suggest(&mut self, out: &mut Vec<Op>) -> bool {
       if self.suggestions.scroll.is_none() {
          return false;
@@ -351,7 +338,6 @@ impl Patches {
    }
 }
 
-/// The view frame for the message box's text becoming `text`.
 pub fn change_text(input: i32, text: &str) -> Vec<u8> {
    encode_view_event(
       input,
@@ -360,11 +346,7 @@ pub fn change_text(input: i32, text: &str) -> Vec<u8> {
    )
 }
 
-/// Sets the message box to `text` with the caret at its end. Rust ignores
-/// `value` while the keyboard has edits in flight, and applies `forceValue`
-/// whenever its `seq` changes.
 pub fn force_text(input: i32, text: &str) -> Op {
-   // Counted from 2^40, so it never equals one of Rust's.
    static SEQUENCE: AtomicI64 = AtomicI64::new(1 << 40);
 
    let end = Value::I32(i32::try_from(text.encode_utf16().count()).unwrap_or(i32::MAX));
@@ -382,8 +364,6 @@ pub fn force_text(input: i32, text: &str) -> Op {
    }
 }
 
-/// Runs the commands and send interceptors on `text`, then sends what they
-/// left, or nothing.
 pub fn submit(input: i32, text: &str, frame: &[u8]) -> Vec<Op> {
    let context = press_context(&Place::Screen);
    let wasm_command = text.strip_prefix('/').and_then(|rest| {

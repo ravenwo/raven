@@ -1,7 +1,3 @@
-//! The parameters and subcommands a `raven.commands.register` call declares,
-//! and the `ctx.options` and `ctx.subcommand` its `execute` gets, on every
-//! platform.
-
 use std::sync::mpsc::SyncSender;
 
 use rquickjs::{Array, CatchResultExt, Ctx, Exception, Function, Object, Value, function::This};
@@ -13,27 +9,19 @@ use crate::{
     wasm::commands::Suggestion,
 };
 
-/// What a `register` call declares.
 pub struct Declared<'js> {
-    /// The declared `options`, empty for a command with subcommands, or `None`
-    /// when it declares neither, which keeps `execute` taking the text after
-    /// `/name`.
     pub parameters: Option<Vec<Parameter>>,
     pub subcommands: Vec<Subcommand>,
-    /// The options' `autocomplete` functions.
     pub autocomplete: Vec<Autocomplete<'js>>,
 }
 
-/// An option's `autocomplete` function.
 pub struct Autocomplete<'js> {
-    /// The path of the subcommand the option is on, empty for none.
     pub path: Vec<String>,
     pub option: String,
     pub function: Function<'js>,
 }
 
 impl<'js> Declared<'js> {
-    /// The `autocomplete` function of `option` on the subcommand at `path`.
     #[must_use]
     pub fn autocomplete_of(&self, path: &[String], option: &str) -> Option<&Function<'js>> {
         self.autocomplete
@@ -43,7 +31,6 @@ impl<'js> Declared<'js> {
     }
 }
 
-/// The `options` or `subcommands` `register` declares.
 pub fn declared<'js>(ctx: &Ctx<'js>, options: &Object<'js>) -> rquickjs::Result<Declared<'js>> {
     let refuse = |why: &str| Exception::throw_type(ctx, &format!("commands.register: {why}"));
     let declared_options = options.get::<_, Option<Array<'js>>>("options")?;
@@ -85,13 +72,10 @@ fn subcommands_of<'js>(
         .collect()
 }
 
-/// A name as [`arguments::validate`] keeps it, so autocomplete functions are
-/// found by the names commands run with.
 fn clean(name: Option<String>) -> String {
     name.unwrap_or_default().trim().to_lowercase()
 }
 
-/// A subcommand, or a group when it holds `subcommands`, under `path`.
 fn subcommand_of<'js>(
     ctx: &Ctx<'js>,
     declared: &Object<'js>,
@@ -127,7 +111,6 @@ fn subcommand_of<'js>(
     })
 }
 
-/// `declared` as parameters, their `autocomplete` functions kept under `path`.
 fn parameters_of<'js>(
     ctx: &Ctx<'js>,
     declared: &Array<'js>,
@@ -227,28 +210,19 @@ fn parameter_of<'js>(ctx: &Ctx<'js>, option: &Object<'js>) -> rquickjs::Result<P
     })
 }
 
-/// `number` when it is a whole number an `i64` holds.
 fn whole(number: f64) -> Option<i64> {
-    // 2^63, the first whole number past `i64::MAX`.
     let past = 2.0_f64.powi(63);
     #[expect(clippy::cast_possible_truncation, reason = "a whole number in range")]
     (number.fract() == 0.0 && (-past..past).contains(&number)).then_some(number as i64)
 }
 
-/// What `execute` gets for an input.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Parsed {
-    /// The text it takes as `args`: what was typed after the name, or the
-    /// values as one line.
     pub args: String,
-    /// The values for `ctx.options`, `None` for a command declaring none.
     pub options: Option<Vec<Argument>>,
-    /// The subcommand's path for `ctx.subcommand`.
     pub path: Vec<String>,
 }
 
-/// What `execute` gets for `input` to the subcommand at `path`, or why it
-/// does not fit the command.
 pub fn arguments_of(
     parameters: Option<&[Parameter]>,
     subcommands: &[Subcommand],
@@ -269,8 +243,6 @@ pub fn arguments_of(
     })
 }
 
-/// Sets `ctx.options` and `ctx.subcommand` on `context` for a command that
-/// declares options or subcommands.
 pub fn fill_context<'js>(
     ctx: &Ctx<'js>,
     context: &Object<'js>,
@@ -283,8 +255,6 @@ pub fn fill_context<'js>(
     context.set("subcommand", parsed.path.clone())
 }
 
-/// `arguments` as `ctx.options`, by name: numbers and booleans as themselves,
-/// ids as strings, files as `{ filename, contentType, data }`.
 pub fn options_object<'js>(
     ctx: &Ctx<'js>,
     arguments: &[Argument],
@@ -321,8 +291,6 @@ pub fn options_object<'js>(
     Ok(object)
 }
 
-/// Calls an `autocomplete` function with `typed` and `context`, and sends
-/// what it lists to `done` now, or once the promise it returns settles.
 pub fn autocomplete<'js>(
     ctx: &Ctx<'js>,
     function: &Function<'js>,
@@ -347,7 +315,6 @@ pub fn autocomplete<'js>(
         .call::<_, ()>((This(promise.clone()), listed))
 }
 
-/// The `{ name, value }` entries, or plain strings, `value` lists.
 fn suggestions(value: &Value<'_>) -> Vec<Suggestion> {
     let Some(array) = value.as_array() else {
         return Vec::new();

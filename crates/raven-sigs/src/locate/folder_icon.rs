@@ -1,6 +1,3 @@
-//! The `BlobMask` a collapsed server folder draws its servers' icons into,
-//! one layer each, and what a hook needs to draw one picture there instead.
-
 use std::collections::HashMap;
 
 use crate::{
@@ -22,36 +19,19 @@ use crate::{
 
 pub const MEDIA_BADGE: &[u8] = b"guild-folder-media-badge";
 pub const FOLDER: &[u8] = b"folder";
-/// How far past the layer's start its kind is looked for.
 const MAX_SOURCE: isize = 0x40;
-/// One for a collapsed folder and one while it opens.
 const GRID_SITES: usize = 2;
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct FolderGrid {
-    /// `fn(out: &mut BlobMask, id: &ElementId, color: &(u32, Hsla), guilds:
-    /// *const Arc<Guild>, count: usize, badge: &Badge, slide: f32, usize,
-    /// usize, [name: &str,] cx) -> out`, with `name` where
-    /// [`Self::takes_name`].
     pub grid: usize,
-    /// `BlobMask::layer(out: &mut BlobMask, self: &mut BlobMask, layer:
-    /// &Layer) -> out`, moving `self` into `out`.
     pub layer: usize,
-    /// Integer arguments [`Self::grid`] takes, from the highest stack slot it
-    /// reads. A float counts only where Win64 gives it a slot.
     pub args: Option<usize>,
     pub mask_size: usize,
     pub layout: LayerLayout,
-    /// `<ImageSource as From<&str>>::from(out, ptr, len) -> out`, which reads
-    /// a string that parses as no URL as an asset path.
     pub source: usize,
     pub folder_id: FolderId,
-    /// x86-64, and arm64 where the folder builds the id in place. Elsewhere
-    /// arm64 sets the tag in an outlined stub the walk cannot see into, and
-    /// `scale_fade` reads the same layout there.
     pub id: Option<IdLayout>,
-    /// Whether [`Self::grid`] takes [`MEDIA_BADGE`] as a `&str` just before
-    /// `cx`, which the folder hands it since 2.0.100825.
     pub takes_name: bool,
 }
 
@@ -62,44 +42,27 @@ pub struct IdLayout {
     pub key_at: usize,
 }
 
-/// How the folder builds the `ElementId` it names its grid with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FolderId {
-    /// `fn(out: &mut ElementId, name: *const u8, len: usize, id: u64) -> out`.
     Ctor(usize),
-    /// Inline from 2.0.101557, keyed by a hasher that is given only the folder
-    /// id and returns a lone written word as is, so the key is the folder id.
     Inline,
 }
 
-/// A layer is its `ImageSource`, then [`FIELDS`] `u16`s: its kind, four
-/// corner radii, its offset and its size. 2.0.100825 puts a field Discord
-/// leaves zero between them.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LayerLayout {
-    /// The bytes [`FolderGrid::layer`] reads.
     pub size: usize,
     pub source: usize,
-    /// Where the kind, the first of the [`FIELDS`], sits.
     pub fields: usize,
     pub image: u16,
 }
 
 pub const FIELDS: usize = 9;
-/// Returned by value, so a hook needs a buffer of exactly one of these.
 pub const MASK_SIZES: [usize; 2] = [0x1B8, 0x1E0];
 pub const SOURCE_BYTES: usize = 0x20;
-/// A layer is 0x38 bytes on the builds read so far.
 pub const LAYER_BYTES: usize = 0x40;
-/// Nothing locates an `ElementId`'s size.
 pub const ID_BYTES: usize = 0x80;
 
 impl FolderGrid {
-    /// The `ElementId` layout a hook with the buffer sizes above reads, from
-    /// `fade` where [`Self::id`] is `None`. Win64 gives each of the ten
-    /// arguments a slot, System V puts the slide in `xmm0` and three on the
-    /// stack, and arm64 uses registers, so a build adding one fails here. The
-    /// name adds two to each, spilling arm64's last two to the stack.
     pub fn check(
         &self,
         isa: Isa,
@@ -158,7 +121,6 @@ impl FolderGrid {
     }
 }
 
-/// A store at an offset from the entry stack pointer.
 #[derive(Clone, Copy)]
 struct Put {
     at: isize,
@@ -166,20 +128,10 @@ struct Put {
     value: Option<u64>,
 }
 
-/// The grid is the loader of [`MEDIA_BADGE`] that only the loader of
-/// [`rail::FOLDER`] calls, from `GRID_SITES` places. `img_new` is `img(&str)`
-/// from [`crate::locate::image::img_builders`].
-///
-/// 2.0.100825 has the folder load the id and hand it to the grid as a `&str`,
-/// in the first call after each load.
 pub fn folder_grid(ix: &Index<'_>, img_new: usize) -> Found<FolderGrid> {
-    /// How far past a load of the id in the folder its grid call comes.
     const NAME_REACH: usize = 0x80;
-    /// The longest outlined stub, in instructions.
     const OUTLINED: usize = 12;
     let folders = rail::loader(ix, rail::FOLDER)?;
-    // macOS 2.0.100825 loads the id in an outlined stub, which stands for
-    // the calls to it.
     let loads = ix
         .text(MEDIA_BADGE)
         .into_iter()
@@ -261,14 +213,10 @@ pub fn folder_grid(ix: &Index<'_>, img_new: usize) -> Found<FolderGrid> {
     })
 }
 
-/// The one call in `grid` taking a frame slot that holds a layer.
 fn layer_push(ix: &Index<'_>, grid: usize) -> Found<(usize, LayerLayout)> {
     layer_push_in(ix, grid, false).or_else(|err| layer_push_in(ix, grid, true).map_err(|_| err))
 }
 
-/// With `through`, the walk keeps its stores across calls and replays the
-/// stores of small leaf calls, where Intel macOS 2.0.101557 builds the layer
-/// through a constructor and a setter.
 fn layer_push_in(ix: &Index<'_>, grid: usize, through: bool) -> Found<(usize, LayerLayout)> {
     const RDI: Reg = 7;
     const RSI: Reg = 6;
@@ -279,7 +227,6 @@ fn layer_push_in(ix: &Index<'_>, grid: usize, through: bool) -> Found<(usize, La
     };
     let steps = ix.func(grid)?.flat_steps();
     let mut puts = Vec::<Put>::new();
-    // `(to, from)` of each frame word stored from another frame slot.
     let mut moved = Vec::<(isize, isize)>::new();
     let mut found = Vec::new();
     flow::walk(isa, &steps, |_, step, regs| {
@@ -325,8 +272,6 @@ fn layer_push_in(ix: &Index<'_>, grid: usize, through: bool) -> Found<(usize, La
                 puts.clear();
                 moved.clear();
             }
-            // macOS x86 2.0.100825 copies the layer it built into the slot it
-            // pushes with a `rep movsb`.
             _ if crate::locate::rep_movsb(ix, step) => {
                 if let (Val::Stack(to), Val::Stack(from), Val::Imm(len)) =
                     (val(RDI), val(RSI), val(RCX))
@@ -355,9 +300,6 @@ fn layer_push_in(ix: &Index<'_>, grid: usize, through: bool) -> Found<(usize, La
     }
 }
 
-/// Replays onto `puts` the stores a small leaf `callee` makes through its
-/// argument registers, given the frame slots `regs` hold, copying the puts a
-/// stored word was loaded from.
 fn setter_puts(ix: &Index<'_>, callee: usize, regs: &Regs, puts: &mut Vec<Put>) {
     const LEAF: usize = 0x80;
     let Some(func) = ix.func(callee).ok().filter(|func| func.size() <= LEAF) else {
@@ -443,8 +385,6 @@ fn setter_puts(ix: &Index<'_>, callee: usize, regs: &Regs, puts: &mut Vec<Put>) 
     }
 }
 
-/// Copies the puts over `from..from + len` to `to`, clipped to the range and
-/// keeping a value only where a put lies wholly inside it.
 fn copy_puts(puts: &mut Vec<Put>, from: isize, to: isize, len: u8) {
     let end = from + isize::from(len);
     let copied = puts
@@ -472,9 +412,6 @@ fn copy_puts(puts: &mut Vec<Put>, from: isize, to: isize, len: u8) {
     }
 }
 
-/// Where the layer pushed from `slot` was built, when every word moved into
-/// it came from the same distance away. Some builds fill the layer in one
-/// frame slot and move it field by field into the one they push.
 fn built_at(moved: &[(isize, isize)], slot: isize) -> Option<isize> {
     let end = slot.checked_add_unsigned(LAYER_BYTES)?;
     let mut deltas = moved
@@ -485,10 +422,6 @@ fn built_at(moved: &[(isize, isize)], slot: isize) -> Option<isize> {
     deltas.all(|other| other == delta).then_some(slot - delta)
 }
 
-/// A field holds the last store touching it only when that store covers
-/// exactly it, since the walk does not rebuild a wider or shifted one. The
-/// radii and offset need only be written, which 2.0.100825 does for the four
-/// radii at once.
 fn layer_layouts(puts: &[Put], slot: isize) -> Vec<LayerLayout> {
     let last = |offset: isize, size: u8| {
         let (start, end) = (slot + offset, slot + offset + isize::from(size));
@@ -530,8 +463,6 @@ fn layer_layouts(puts: &[Put], slot: isize) -> Vec<LayerLayout> {
         .collect()
 }
 
-/// The bytes of a layer `push` reads, and the constant length of its one copy
-/// of `self` into the return slot, the `BlobMask`'s size.
 fn push_sizes(ix: &Index<'_>, push: usize) -> Found<(usize, usize)> {
     let isa = ix.isa;
     let (Some(out), Some(this), Some(layer)) = (isa.slot(), isa.slot_arg(0), isa.slot_arg(1))
@@ -575,9 +506,6 @@ fn push_sizes(ix: &Index<'_>, push: usize) -> Found<(usize, usize)> {
     Ok((read, mask))
 }
 
-/// The one call `img(&str)` hands its string and a frame slot that writes
-/// `bytes` through the slot. x86-64 also passes the string to the element
-/// state's constructor, which writes another size.
 fn source_from_str(ix: &Index<'_>, img_new: usize, bytes: usize) -> Found<usize> {
     let isa = ix.isa;
     let (Some(out), Some(ptr), Some(len)) = (isa.slot(), isa.slot_arg(0), isa.slot_arg(1)) else {
@@ -623,8 +551,6 @@ fn source_from_str(ix: &Index<'_>, img_new: usize, bytes: usize) -> Found<usize>
     )
 }
 
-/// How far loads, or stores when `stores`, reach past `reg`. `None` when one
-/// reaches before it.
 fn reach(isa: Isa, steps: &[Step], reg: Reg, stores: bool) -> Option<usize> {
     let mut end = 0;
     let mut before = false;
@@ -652,8 +578,6 @@ fn reach(isa: Isa, steps: &[Step], reg: Reg, stores: bool) -> Option<usize> {
     usize::try_from(end).ok().filter(|&end| !before && end > 0)
 }
 
-/// The call in `folders` building the grid's id from [`FOLDER`], and the id's
-/// layout where the folder builds it in place.
 fn folder_id(ix: &Index<'_>, folders: usize, grid: usize) -> Found<(FolderId, Option<IdLayout>)> {
     let isa = ix.isa;
     let (Some(out), Some(ptr), Some(len)) = (isa.slot(), isa.slot_arg(0), isa.slot_arg(1)) else {
@@ -691,10 +615,6 @@ fn folder_id(ix: &Index<'_>, folders: usize, grid: usize) -> Found<(FolderId, Op
     one("the folder id the grid is named with", &ctors).map(|ctor| (FolderId::Ctor(ctor), None))
 }
 
-/// The `ElementId` the folder writes in place into a slot it names the grid
-/// with: a tag byte at the slot, [`FOLDER`] past it and a hash word read back
-/// from the slot a pass-through hasher write filled. Its layout is `None`
-/// where the tag is not a plain byte store.
 fn inline_id(ix: &Index<'_>, steps: &[Step], named: &[isize]) -> Found<Option<IdLayout>> {
     const ID_REACH: isize = 0x40;
     let isa = ix.isa;
@@ -734,7 +654,6 @@ fn inline_id(ix: &Index<'_>, steps: &[Step], named: &[isize]) -> Found<Option<Id
             if matches!(value, Val::Addr(text) if name(text)) {
                 texts.push(at);
             }
-            // Intel macOS builds the name in another slot and moves it in.
             let text = match value {
                 Val::Addr(text) => name(text),
                 Val::Spilled { slot, bias: 0 } => texts.contains(&slot),
@@ -778,7 +697,6 @@ fn inline_id(ix: &Index<'_>, steps: &[Step], named: &[isize]) -> Found<Option<Id
     }))
 }
 
-/// `(address, size, value)` of each word `step` stores into the frame.
 fn frame_stores(step: &Step, regs: &Regs) -> Vec<(isize, u8, Val)> {
     let val = |value: Value| {
         known(value, regs).map_or_else(
@@ -818,7 +736,6 @@ fn frame_stores(step: &Step, regs: &Regs) -> Vec<(isize, u8, Val)> {
     }
 }
 
-/// Whether `finish(hasher)` loads the word at `offset` in the hasher.
 fn reads_word(ix: &Index<'_>, finish: usize, offset: isize) -> bool {
     const SMALL: usize = 0x100;
     let Some(first) = ix.isa.arg(0) else {
@@ -835,8 +752,6 @@ fn reads_word(ix: &Index<'_>, finish: usize, offset: isize) -> bool {
     found
 }
 
-/// Where past its start `write(hasher, word)` stores `word` in the hasher, as
-/// the lone word that its finish returns unchanged.
 fn passes_first_word(ix: &Index<'_>, write: usize) -> Vec<isize> {
     const SMALL: usize = 0x100;
     let (Some(first), Some(second)) = (ix.isa.arg(0), ix.isa.arg(1)) else {
@@ -875,8 +790,6 @@ fn passes_first_word(ix: &Index<'_>, write: usize) -> Vec<isize> {
     found
 }
 
-/// The tag is the one constant byte `ctor` writes through its slot, and the
-/// key the one word stored straight from a call's return, the hash.
 fn id_layout(ix: &Index<'_>, ctor: usize) -> Found<IdLayout> {
     let isa = ix.isa;
     let slot = isa.slot().ok_or("no return slot register")?;

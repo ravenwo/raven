@@ -1,6 +1,3 @@
-//! Rules, the ones derived from them, and the index that finds an element's
-//! candidates.
-
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
@@ -11,14 +8,11 @@ use crate::elements::{
     selector::{NameSet, Selector, Target},
 };
 
-/// One selector and one block of declarations.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rule {
     pub selector: Selector,
-    /// The plain names the selector needs on an element's path.
     pub required: NameSet,
     pub block: Block,
-    /// Shared by the selectors of a list that take the same.
     pub props: Arc<[Prop]>,
 }
 
@@ -44,11 +38,6 @@ impl Rule {
     }
 }
 
-/// `rules`, each followed by what a theme means by a container's `color` and
-/// an icon's: most of Discord's components bring their own text and icon
-/// colors, so a container's color also goes to the text painted inside it,
-/// and an `svg`'s to icons however they are drawn. Painted after the hovered
-/// style, so not where a `:hover` of the same selector sets a color.
 pub(crate) fn with_derived(rules: Vec<Rule>) -> Vec<Rule> {
     let hovered = rules
         .iter()
@@ -80,18 +69,11 @@ pub(crate) fn with_derived(rules: Vec<Rule>) -> Vec<Rule> {
         .collect()
 }
 
-/// The rules that can apply to an element, found from the element alone: a
-/// rule's last part says which elements it can end at, so rules are filed
-/// under it, as browsers do with CSS.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Index {
-    /// Container rules whose last part is a plain ID.
     by_name: HashMap<Box<[u8]>, Vec<u32>>,
-    /// Container rules any named container may match: `*` patterns and `div`.
     patterns: Vec<u32>,
-    /// Container rules a container without an ID may match: those ending in `div`.
     divs: Vec<u32>,
-    /// The other rules, by what they end in.
     others: Vec<(Target, u32)>,
 }
 
@@ -121,8 +103,6 @@ impl Index {
         index
     }
 
-    /// The container rules that could end at a container with this name
-    /// (empty: it has none), in the order they apply in.
     pub fn candidates<'a>(&'a self, name: &[u8]) -> impl Iterator<Item = u32> + use<'a> {
         let (mut exact, mut patterns) = match name {
             [] => (&[][..], &self.divs[..]),
@@ -143,7 +123,6 @@ impl Index {
         })
     }
 
-    /// The rules ending in `target`, which is not a container.
     pub fn ending_in(&self, target: Target) -> impl Iterator<Item = u32> + '_ {
         self.others
             .iter()

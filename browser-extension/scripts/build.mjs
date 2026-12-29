@@ -1,12 +1,4 @@
 #!/usr/bin/env node
-// Builds the Raven Web extension for Chrome and Firefox.
-//
-// For each browser this copies `src/` to `dist/<browser>/`, writes that
-// browser's manifest with the release version, adds the Liquid Glass theme
-// from `themes/liquid-glass.theme.css`, and packs the folder into
-// `<out>/raven-web-<browser>.zip` for the GitHub release.
-//
-// Usage: node scripts/build.mjs [--out <dir>] [--version <x.y.z>]
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
@@ -34,7 +26,6 @@ function cargoVersion() {
   return match[1];
 }
 
-// --- Minimal deterministic zip writer (deflate, UTF-8 names, 0644 files). ---
 
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -117,7 +108,6 @@ function zip(entries) {
   return Buffer.concat([...locals, directory, end]);
 }
 
-// --- Build. ---
 
 function listFiles(dir, base = dir) {
   const files = [];

@@ -1,6 +1,3 @@
-//! Releases from the official plugins repository. The site archive
-//! remains the fallback for older loaders and offline registries.
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use semver::Version;
@@ -44,8 +41,6 @@ pub struct Release {
 #[derive(Default)]
 pub struct Releases {
     pub available: BTreeMap<String, Release>,
-    // Old site archives can also list registry plugins. An incompatible
-    // release must not make the installer fall back to that older copy.
     pub names: BTreeSet<String>,
 }
 

@@ -1,7 +1,3 @@
-//! Cards, rows, text and buttons built from plain views, for pages Phoenix
-//! has no captured layout for. Phoenix's own groups shrink children they do
-//! not know, so these stretch themselves.
-
 use std::sync::atomic::{
    AtomicU64,
    Ordering,
@@ -32,27 +28,17 @@ use crate::settings::{
 
 pub const BLURPLE: i64 = 0xFF58_65F2;
 pub const GREEN: i64 = 0xFF23_A55A;
-/// Discord's danger button, the same in light and dark.
 pub const RED: i64 = 0xFFDA_373C;
 pub const WHITE: i64 = 0xFFFF_FFFF;
-/// The settings rows' translucent surface and the track under a bar, as the
-/// captured dark layouts have them; [`template_color`] maps them for light.
 const SURFACE: i64 = 0x1497_979F;
 const TRACK: i64 = 0x1F97_979F;
-/// Damped past critical (2 * sqrt(200) is about 28.3), so a bar eases into
-/// each new width without overshooting and never moves back.
 const EASE: Spring = Spring {
    mass:      1.0,
    stiffness: 200.0,
    damping:   30.0,
 };
-/// A bar track's width in dp, as its `layout` event last gave it. Every bar
-/// spans its card, so one width serves them all.
 static BAR_WIDTH: AtomicU64 = AtomicU64::new(0);
 
-/// Records a bar track's width, and whether it is the first, which the bars
-/// drawn before it need a refresh for. Later ones apply on the next render,
-/// so bars of slightly different widths cannot refresh each other forever.
 pub fn measured(width: f64) -> bool {
    width > 0.0 && BAR_WIDTH.swap(width.to_bits(), Ordering::Relaxed) == 0
 }
@@ -99,7 +85,6 @@ pub fn column(gap: f64, kids: Vec<Tree>) -> Tree {
    )
 }
 
-/// A thin line between a card's items.
 pub fn divider() -> Tree {
    node(
       ViewKind::View,
@@ -112,7 +97,6 @@ pub fn divider() -> Tree {
    )
 }
 
-/// A paragraph across its parent.
 pub fn line(value: &str, color: i64) -> Tree {
    let mut node = label(value, 14.0, 400, color);
    node.set(prop!("width"), Some(Value::Str("fill".to_owned())));
@@ -133,7 +117,6 @@ pub fn label(value: &str, size: f64, weight: i32, color: i64) -> Tree {
    )
 }
 
-/// A round `color` badge holding `icon` (a `res://` image) or a glyph.
 pub fn badge(color: i64, size: f64, icon: &str) -> Tree {
    let inner = if icon.starts_with("res://") {
       node(
@@ -164,7 +147,6 @@ pub fn badge(color: i64, size: f64, icon: &str) -> Tree {
    )
 }
 
-/// A badge, a title and a subtitle, and what trails them.
 pub fn heading(badge: Tree, title: &str, subtitle: &str, trailing: Option<Tree>) -> Tree {
    let mut kids = vec![
       badge,
@@ -177,7 +159,6 @@ pub fn heading(badge: Tree, title: &str, subtitle: &str, trailing: Option<Tree>)
    row(14.0, kids)
 }
 
-/// A full-width button.
 pub fn button(text_value: &str, press: Press) -> Tree {
    pressable(
       vec![
@@ -191,7 +172,6 @@ pub fn button(text_value: &str, press: Press) -> Tree {
    )
 }
 
-/// A small rounded button for the end of a row.
 pub fn pill(text_value: &str, press: Press) -> Tree {
    pressable(
       vec![
@@ -230,9 +210,6 @@ fn pressable(mut props: Props, content: Tree, name: &str, press: Press) -> Tree 
    tree
 }
 
-/// A bar filled `fraction` of the way in `color`. Once a track has reported
-/// its width, the fill has one in dp and springs to each new width on the
-/// host; until then it is two flex weights.
 pub fn bar(fraction: f64, height: f64, color: i64) -> Tree {
    let fill_props = |width: (Prop, Value)| {
       vec![

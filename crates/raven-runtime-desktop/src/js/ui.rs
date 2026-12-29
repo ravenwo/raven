@@ -1,10 +1,3 @@
-//! Desktop `raven.ui` bindings backed by [`raven_ui_desktop`] and native
-//! GPUI message accessories ([`crate::accessories`]).
-//!
-//! Native clipboard, toasts, notifications, and `addMessageAccessory` run live
-//! on Desktop Phoenix. Remaining mobile-only UI-op slot hooks return harmless
-//! no-op removers so cross-platform plugins load cleanly without throwing.
-
 use std::{
     cell::RefCell,
     hash::{DefaultHasher, Hash, Hasher},
@@ -66,15 +59,12 @@ pub struct DesktopAccessory<'js> {
     pub render: Function<'js>,
 }
 
-/// A `raven.ui.addMemberDecoration` or `addMessageHeaderDecoration`
-/// callback.
 #[derive(Clone)]
 pub struct DesktopMember<'js> {
     pub id: u64,
     pub plugin: String,
     pub priority: i32,
     pub render: Function<'js>,
-    /// Where a channel decoration draws in its row.
     pub side: Side,
 }
 
@@ -87,13 +77,9 @@ pub struct DesktopAction<'js> {
     pub danger: bool,
     pub priority: i32,
     pub visible: Option<Function<'js>>,
-    /// Asked as the row's submenu opens, for rows whose label depends on what
-    /// the menu is on.
     pub relabel: Option<Function<'js>>,
     pub on_press: Function<'js>,
-    /// The action whose submenu this one sits in.
     pub parent: Option<u64>,
-    /// Which context menu the row is in.
     pub kind: MenuTarget,
 }
 
@@ -120,15 +106,10 @@ fn noop_handle<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Function<'js>> {
     Ok(remove)
 }
 
-/// Whether a render's icon may draw the image at a `uri`, checked against its
-/// plugin's permissions.
 type MayLoad<'a> = &'a dyn Fn(&str) -> bool;
 
-/// For results that keep only SVGs, such as message accessories.
 const NO_IMAGES: MayLoad<'static> = &|_| false;
 
-/// Whether an icon of `plugin` may draw the `http(s)` image at `uri`. GPUI
-/// hands any other string to Discord's asset loader, so those keep the SVG.
 fn web_image(ctx: &Ctx<'_>, plugin: &str, uri: &str) -> bool {
     let web = ["https://", "http://"].iter().any(|scheme| {
         uri.get(..scheme.len())
@@ -141,8 +122,6 @@ fn decoration_image(ctx: &Ctx<'_>, plugin: &str, uri: &str) -> bool {
     uri == crate::icons::CREATOR_BADGE_URI || web_image(ctx, plugin, uri)
 }
 
-/// What a render returned. Under message `message`, an object with `markup:
-/// true` has its text drawn as Discord markup.
 fn parse_rendered(
     value: &Value<'_>,
     priority: i32,
@@ -212,11 +191,7 @@ fn parse_rendered(
     None
 }
 
-/// `icons: [{ svg | frames, frameMs, color, uri }]`, registered for drawing,
-/// with each `uri` kept where `may_load` allows it. Empty where icons cannot
-/// be drawn, which leaves the text.
 fn parse_icons(obj: &Object<'_>, may_load: MayLoad<'_>) -> Vec<crate::gpui::Icon> {
-    /// Frames an animated icon keeps, so one plugin cannot fill the icon store.
     const MAX_FRAMES: usize = 60;
     let Ok(Some(list)) = obj.get::<_, Option<Array<'_>>>("icons") else {
         return Vec::new();
@@ -371,7 +346,6 @@ fn evaluate_sync_only<'js>(ctx: &Ctx<'js>, message_id: u64) -> Vec<RenderedAcces
     out
 }
 
-/// Evaluates every registered desktop `addMessageAccessory` for `message_id`.
 pub fn render_accessories(
     engine: &Engine,
     message_id: u64,
@@ -380,7 +354,6 @@ pub fn render_accessories(
     engine.with(|ctx| evaluate_accessories_in_ctx(&ctx, message_id, revision))
 }
 
-/// The plugin API name registering `place`'s decorations.
 const fn api_name(place: Place) -> &'static str {
     match place {
         Place::Members => "addMemberDecoration",
@@ -389,7 +362,6 @@ const fn api_name(place: Place) -> &'static str {
     }
 }
 
-/// Calls every decoration registered for `place` with `user_id`.
 fn evaluate_decorations_in_ctx<'js>(
     ctx: &Ctx<'js>,
     place: Place,
@@ -408,7 +380,6 @@ fn evaluate_decorations_in_ctx<'js>(
 
     let mut out = Vec::new();
     for decoration in &snapshot {
-        // Each render gets its own object, so one changing it can't reach the next.
         let Ok(arg) = Object::new(ctx.clone()) else {
             return out;
         };
@@ -437,13 +408,10 @@ fn evaluate_decorations_in_ctx<'js>(
     out
 }
 
-/// Evaluates every decoration registered for `place` with `user_id`.
 pub fn render_decorations(engine: &Engine, place: Place, user_id: u64) -> Vec<RenderedAccessory> {
     engine.with(|ctx| evaluate_decorations_in_ctx(&ctx, place, user_id))
 }
 
-/// Calls every `addServerTooltip` render with `guild_id`: each returns one
-/// piece or a list of them, which make one row, rows by priority.
 fn evaluate_server_tooltips_in_ctx(ctx: &Ctx<'_>, guild_id: u64) -> Vec<Vec<crate::gpui::Piece>> {
     let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
         return Vec::new();
@@ -453,7 +421,6 @@ fn evaluate_server_tooltips_in_ctx(ctx: &Ctx<'_>, guild_id: u64) -> Vec<Vec<crat
 
     let mut rows = Vec::new();
     for tooltip in &snapshot {
-        // Each render gets its own, so one changing it never misleads the next.
         let Ok(arg) = Object::new(ctx.clone()) else {
             break;
         };
@@ -489,12 +456,10 @@ fn evaluate_server_tooltips_in_ctx(ctx: &Ctx<'_>, guild_id: u64) -> Vec<Vec<crat
     rows.into_iter().map(|(_, pieces)| pieces).collect()
 }
 
-/// What every `addServerTooltip` adds to `guild_id`'s tooltip.
 pub fn render_server_tooltip(engine: &Engine, guild_id: u64) -> Vec<Vec<crate::gpui::Piece>> {
     engine.with(|ctx| evaluate_server_tooltips_in_ctx(&ctx, guild_id))
 }
 
-/// `addServerTooltip`: rows at the bottom of a server's tooltip.
 fn add_server_tooltip<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -554,8 +519,6 @@ fn add_server_tooltip<'js>(
     Ok(remove)
 }
 
-/// `addMemberDecoration` and `addMessageHeaderDecoration`, which differ only
-/// in where they draw.
 fn add_decoration<'js>(
     ctx: &Ctx<'js>,
     place: Place,
@@ -692,7 +655,6 @@ fn add_message_accessory<'js>(
     Ok(remove)
 }
 
-/// The author of `message_id` in Phoenix's message store.
 pub fn cached_author(message_id: u64) -> Option<u64> {
     let json = cached_message_and_me(0, message_id).0?;
     let message = serde_json::from_str::<serde_json::Value>(&json).ok()?;
@@ -721,8 +683,6 @@ fn cached_message_and_me(channel_id: u64, message_id: u64) -> (Option<String>, O
     let Ok(db) = store::database(&state.files_dir()) else {
         return (None, None);
     };
-    // Phoenix keys messages `<channel>:<message>`, each zero-padded to 20
-    // digits.
     let rows = if channel_id != 0 {
         store::query(
             &db,
@@ -800,7 +760,6 @@ fn check_visible<'js>(
         return true;
     };
     match visible.call::<_, Value<'_>>((arg,)).catch(ctx) {
-        // Nothing can wait on a promise while Discord draws the menu.
         Ok(val) if val.is_promise() => true,
         Ok(val) => val.as_bool().unwrap_or(true),
         Err(err) => {
@@ -831,7 +790,6 @@ fn invoke_action<'js>(
     }
 }
 
-/// Evaluates an `addMessageAction`'s synchronous `visible(ctx)` predicate.
 pub fn check_action_visible(
     engine: &Engine,
     action_id: u64,
@@ -845,7 +803,6 @@ pub fn check_action_visible(
     })
 }
 
-/// Invokes a registered `addMessageAction`'s `onPress(ctx)` callback.
 pub fn invoke_message_action(engine: &Engine, action_id: u64, message_id: u64, channel_id: u64) {
     engine.with(|ctx| {
         invoke_action(&ctx, action_id, "addMessageAction", |ctx| {
@@ -854,8 +811,6 @@ pub fn invoke_message_action(engine: &Engine, action_id: u64, message_id: u64, c
     });
 }
 
-/// The `ctx` a menu row's callbacks get: the id of the thing the menu is on,
-/// under `id` and under the name its own kind carries, like `userId`.
 fn build_menu_context<'js>(
     ctx: &Ctx<'js>,
     target: MenuTarget,
@@ -866,7 +821,6 @@ fn build_menu_context<'js>(
         MenuTarget::User => ("user", "userId"),
         MenuTarget::Channel => ("channel", "channelId"),
         MenuTarget::Guild => ("guild", "guildId"),
-        // Message rows are called with `build_message_context` instead.
         MenuTarget::Message => ("message", "messageId"),
     };
     arg.set("target", kind)?;
@@ -879,7 +833,6 @@ fn build_menu_context<'js>(
     Ok(arg)
 }
 
-/// Evaluates an `addMenuAction`'s synchronous `visible(ctx)` predicate.
 pub fn check_menu_visible(engine: &Engine, action_id: u64, target: MenuTarget, id: u64) -> bool {
     engine.with(|ctx| {
         check_visible(&ctx, action_id, "addMenuAction", |ctx| {
@@ -888,7 +841,6 @@ pub fn check_menu_visible(engine: &Engine, action_id: u64, target: MenuTarget, i
     })
 }
 
-/// Invokes a registered `addMenuAction`'s `onPress(ctx)` callback.
 pub fn invoke_menu_action(engine: &Engine, action_id: u64, target: MenuTarget, id: u64) {
     engine.with(|ctx| {
         invoke_action(&ctx, action_id, "addMenuAction", |ctx| {
@@ -897,8 +849,6 @@ pub fn invoke_menu_action(engine: &Engine, action_id: u64, target: MenuTarget, i
     });
 }
 
-/// One row of a `relabel` answer: a label on its own, or `{ label, icon,
-/// danger }`.
 fn menu_row(ctx: &Ctx<'_>, plugin: &str, row: &Value<'_>) -> Option<ChoiceSpec> {
     if let Some(label) = row.as_string() {
         return Some(ChoiceSpec {
@@ -917,8 +867,6 @@ fn menu_row(ctx: &Ctx<'_>, plugin: &str, row: &Value<'_>) -> Option<ChoiceSpec> 
     })
 }
 
-/// Asks an `addMenuAction`'s `relabel(ctx)` what its submenu rows should say
-/// for the thing this menu is on. Nothing leaves the registered rows standing.
 pub fn menu_children(
     engine: &Engine,
     action_id: u64,
@@ -1002,8 +950,6 @@ fn add_action<'js>(
         }
     };
     let id = NEXT_ACTION.fetch_add(1, Ordering::Relaxed);
-    // Read every child before registering anything, so a bad one leaves no
-    // half-built submenu behind.
     let children = children
         .into_iter()
         .flatten()
@@ -1060,7 +1006,6 @@ fn add_message_action<'js>(
     )
 }
 
-/// Which menu a row asked for, as `target` names it.
 fn menu_target(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<MenuTarget> {
     match name {
         "user" => Ok(MenuTarget::User),
@@ -1073,8 +1018,6 @@ fn menu_target(ctx: &Ctx<'_>, name: &str) -> rquickjs::Result<MenuTarget> {
     }
 }
 
-/// `addMessageAction`'s shape for the menus about one thing, which name it
-/// in `target` and hand their callbacks that thing's id.
 fn add_menu_action<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -1086,10 +1029,7 @@ fn add_menu_action<'js>(
 
 static NEXT_PAGE: AtomicU64 = AtomicU64::new(1);
 static NEXT_BTN: AtomicU64 = AtomicU64::new(1);
-/// Numbers each header a panel is handed, so a press queued against the row
-/// as it was cannot run the item that took that place since.
 static NEXT_HEADER: AtomicU64 = AtomicU64::new(1);
-/// Runs a page button's callback, with the submitted text for an input.
 fn invoke_page_button(button_id: u64, text: Option<String>) {
     let Some(engine) = raven_runtime::engine() else {
         return;
@@ -1108,15 +1048,10 @@ fn invoke_page_button(button_id: u64, text: Option<String>) {
     });
 }
 
-/// What a section reported, by the place it sits in its page.
 enum Control {
-    /// A track drag and the track it was dragged on: a range's pair, or a
-    /// slider's one value twice, of which its handler hears the first.
     Track(f32, f32, crate::slider::Shape),
     Toggled(bool),
     Typed(String),
-    /// The `value` of the option picked in a select, and the menu it was
-    /// picked from.
     Picked(String, u64),
 }
 
@@ -1131,7 +1066,6 @@ impl Control {
     }
 }
 
-/// Runs the handler of the section at `owner` and `section`.
 fn invoke_page_control(owner: u64, section: usize, control: Control) {
     let Some(engine) = raven_runtime::engine() else {
         return;
@@ -1140,8 +1074,6 @@ fn invoke_page_control(owner: u64, section: usize, control: Control) {
         let Some((plugin, handler)) = ctx.userdata::<Desktop<'_>>().and_then(|registry| {
             let map = registry.page_controls.borrow();
             let held = map.get(&(owner, section))?;
-            // A redraw can put another section in this place while a report is
-            // queued, so it only reaches a control of the same kind and scale.
             (held.kind == control.kind()).then(|| (held.plugin.clone(), held.func.clone()))
         }) else {
             return;
@@ -1159,8 +1091,6 @@ fn invoke_page_control(owner: u64, section: usize, control: Control) {
     });
 }
 
-/// Holds what a panel's header items press, replacing whatever the panel's
-/// last header left. A header is handed over whole, so nothing piles up.
 fn register_header<'js>(
     ctx: &Ctx<'js>,
     owner: u64,
@@ -1185,9 +1115,6 @@ fn register_header<'js>(
     }
 }
 
-/// Drops a page's button and control callbacks once the page is gone. The
-/// dismissal runs on a thread of its own, with no `Ctx` to hand in, so it
-/// takes the engine the way a header press does.
 fn forget_page_callbacks(page_id: u64) {
     let Some(engine) = raven_runtime::engine() else {
         return;
@@ -1195,9 +1122,6 @@ fn forget_page_callbacks(page_id: u64) {
     engine.with(|ctx| drop_page_callbacks(&ctx, page_id));
 }
 
-/// The same for a caller already inside a plugin's call: the engine is one
-/// lock, held by this thread, so taking it again would hang the call and
-/// every plugin callback behind it.
 fn drop_page_callbacks(ctx: &Ctx<'_>, page_id: u64) {
     let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
         return;
@@ -1212,9 +1136,6 @@ fn drop_page_callbacks(ctx: &Ctx<'_>, page_id: u64) {
         .retain(|(pid, _), _| *pid != page_id);
 }
 
-/// Runs what the header item at `at` of panel `owner` presses, for the row
-/// `header` numbers. A press is queued for the engine and `setHeader` can
-/// run first, so the row it was pressed on has to be the row drawn now.
 fn invoke_header_press(owner: u64, at: usize, header: u64) {
     let Some(engine) = raven_runtime::engine() else {
         return;
@@ -1233,9 +1154,6 @@ fn invoke_header_press(owner: u64, at: usize, header: u64) {
     });
 }
 
-/// A panel's header items: what the plugin draws beside the collapse and
-/// close controls, as the nodes a page is built from. The handlers come back
-/// by place in the row, for the caller to register once it owns them.
 fn header_items<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -1245,14 +1163,10 @@ fn header_items<'js>(
     header: u64,
 ) -> rquickjs::Result<Option<Arc<crate::floating_panels::HeaderExtra>>> {
     let mut children: Vec<PageNode> = Vec::new();
-    // A slot whose getter throws fails the call, so a header is never cleared
-    // for an item that could not be read. One that is not an object is skipped.
     for entry in items.iter::<Value<'js>>() {
         let Some(item) = entry?.into_object() else {
             continue;
         };
-        // Its place in the row is its key, so a press names it without an id
-        // of its own and a header handed over again replaces the lot.
         let at = children.len();
         let kind = match item
             .get::<_, Option<String>>("type")?
@@ -1288,8 +1202,6 @@ fn header_items<'js>(
                     style: if item.get::<_, Option<bool>>("muted")?.unwrap_or(true) {
                         TextStyle::Muted
                     } else {
-                        // The muted text's size in the text colour, since a label
-                        // is dimmed too.
                         TextStyle::Body
                     },
                     color: item.get::<_, Option<u32>>("color")?,
@@ -1308,8 +1220,6 @@ fn header_items<'js>(
     }
     Ok(Some(Arc::new(crate::floating_panels::HeaderExtra {
         root: PageNode {
-            // The row itself is pressed by nothing, and no item ever reaches
-            // this key: a header of that many items would not fit a screen.
             key: u32::MAX,
             kind: PageKind::Row {
                 gap: Space::Sm,
@@ -1326,8 +1236,6 @@ fn header_items<'js>(
     })))
 }
 
-/// A track's units as a section wrote them, or None for a scale no track
-/// could draw: a NaN reaching `clamp` panics on the page worker.
 fn read_scale(sec: &Object<'_>) -> rquickjs::Result<Option<Scale>> {
     Ok(Scale::checked(
         sec.get::<_, Option<f32>>("min")?.unwrap_or(0.0),
@@ -1336,14 +1244,8 @@ fn read_scale(sec: &Object<'_>) -> rquickjs::Result<Option<Scale>> {
     ))
 }
 
-/// What a section's handler is staged as before it is registered: its place,
-/// its kind and the callback.
 type StagedControl<'js> = (usize, ControlKind, Function<'js>);
 
-/// Registers the callbacks a fresh set of sections carries, dropping the set
-/// `owner` had before so a page that redraws does not pile up handlers. A
-/// section's handler is keyed by its place, which is what lets a drag or a
-/// keystroke keep reporting through the redraws it causes.
 fn register_sections<'js>(
     ctx: &Ctx<'js>,
     owner: u64,
@@ -1374,30 +1276,20 @@ fn register_sections<'js>(
     }
 }
 
-/// Parses the `sections` of a page or a floating panel, collecting the
-/// handlers everything in it carries so the caller can register them: a
-/// button's by its own id, everything else's by its place in the page.
 #[expect(clippy::too_many_lines, reason = "one arm per section kind")]
 fn page_sections<'js>(
     ctx: &Ctx<'js>,
-    // Whose page it is, which says what it may draw an icon from.
     plugin: &str,
     options: &Object<'js>,
-    // The page or floating panel the sections belong to, which keys the
-    // handlers of the sections in it.
     owner: u64,
     new_buttons: &mut Vec<(u64, Function<'js>)>,
     new_controls: &mut Vec<StagedControl<'js>>,
-    // Where each section sits and how wide it may grow, filled in step with
-    // the sections so the renderer can read it by index.
     new_frames: &mut Vec<SectionFrame>,
 ) -> rquickjs::Result<Vec<ModalSection>> {
     let sections_js = options.get::<_, Option<Array<'js>>>("sections")?;
 
     let mut sections = Vec::new();
     if let Some(arr) = sections_js {
-        // Read as values, so a getter that throws fails the update rather than
-        // reading as a malformed entry and dropping a section.
         for entry in arr.iter::<Value<'js>>() {
             let Some(sec) = entry?.into_object() else {
                 continue;
@@ -1507,7 +1399,6 @@ fn page_sections<'js>(
                     }
                     let value = sec.get::<_, Option<String>>("value")?;
                     sections.push(ModalSection::Field {
-                        // Named by `modal::name_sections` once every getter has run.
                         id: String::new(),
                         label: sec_title.unwrap_or_default(),
                         description: sec.get::<_, Option<String>>("description")?,
@@ -1524,8 +1415,6 @@ fn page_sections<'js>(
                     let on_change = sec.get::<_, Option<Function<'js>>>("onChange")?;
                     let menu = (owner, u32::try_from(at).unwrap_or(u32::MAX));
                     let picked = sec.get::<_, Option<String>>("value")?;
-                    // A getter that throws fails the whole read, so an update never
-                    // swaps in a menu missing options.
                     let mut offered = Vec::new();
                     for option in sec
                         .get::<_, Option<Vec<Value<'js>>>>("options")?
@@ -1547,8 +1436,6 @@ fn page_sections<'js>(
                         };
                         offered.push((label, value));
                     }
-                    // A pick queued before an update put another select here only
-                    // reaches a handler whose menu offers the same values.
                     let offers = {
                         let mut hasher = DefaultHasher::new();
                         for (_, value) in &offered {
@@ -1559,8 +1446,6 @@ fn page_sections<'js>(
                     if let Some(func) = on_change {
                         new_controls.push((at, ControlKind::Pick(offers), func));
                     }
-                    // What the picker reads: the chosen option, or the first where
-                    // the plugin named none of them.
                     let mut shown = None;
                     let mut options = Vec::new();
                     for (label, value) in offered {
@@ -1574,7 +1459,6 @@ fn page_sections<'js>(
                         });
                         options.push((label, chosen, press));
                     }
-                    // Discord's own select shows only an option marked chosen.
                     if !options.iter().any(|(_, chosen, _)| *chosen)
                         && let Some(first) = options.first_mut()
                     {
@@ -1594,8 +1478,6 @@ fn page_sections<'js>(
                 }
                 "slider" | "range" => {
                     let Some(scale) = read_scale(&sec)? else {
-                        // Drawn wrong is worse than not drawn, so a scale no
-                        // track could draw gets no track and no handler.
                         log::warn!(
                             "[{plugin}] page track {}: min below max, a finite span and a step that \
                       divides it",
@@ -1613,8 +1495,6 @@ fn page_sections<'js>(
                         let value = sec.get::<_, Option<f32>>("value")?.unwrap_or(scale.min);
                         (value, value)
                     };
-                    // A low end above the high one fills backwards, and the drag's
-                    // own constraint comes too late for the first frame.
                     if !values.0.is_finite() || !values.1.is_finite() || values.0 > values.1 {
                         log::warn!(
                             "[{plugin}] page track {}: finite values, low at most high",
@@ -1640,8 +1520,6 @@ fn page_sections<'js>(
                 }
                 _ => {}
             }
-            // A kind nothing matched added no section, and then nothing of its
-            // frame is kept either.
             new_frames.resize(sections.len(), frame);
         }
     }
@@ -1649,8 +1527,6 @@ fn page_sections<'js>(
     Ok(sections)
 }
 
-/// The chrome options an object named, each one it left out still open, so a
-/// caller can fill those in from the panel after a plugin's getters have run.
 struct AskedChrome {
     drag_anywhere: Option<bool>,
     minimizable: Option<bool>,
@@ -1662,8 +1538,6 @@ struct AskedChrome {
 }
 
 impl AskedChrome {
-    /// What the panel draws with: every option this asked for, `was` for the
-    /// rest.
     fn merge(self, was: crate::floating_panels::Chrome) -> crate::floating_panels::Chrome {
         crate::floating_panels::Chrome {
             drag_anywhere: self.drag_anywhere.unwrap_or(was.drag_anywhere),
@@ -1677,22 +1551,16 @@ impl AskedChrome {
     }
 }
 
-/// Whether `px` can lay a card out. Anything else reads as not given, as a
-/// corner that is not finite does.
 const fn size(px: f32) -> bool {
     px.is_finite() && px >= 0.0
 }
 
-/// Reads the chrome options an object names, leaving the rest to
-/// `AskedChrome::merge`.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "sizes in pixels, which GPUI takes as f32"
 )]
 fn asked_chrome(options: &Object<'_>) -> rquickjs::Result<AskedChrome> {
     let drag = options.get::<_, Option<String>>("drag")?;
-    // The one string either size takes, so a typo is read as the number it
-    // is not and leaves the panel as it was.
     let fits = |value: &Value<'_>| -> rquickjs::Result<bool> {
         match value.as_string() {
             Some(text) => Ok(text.to_string()? == "fit"),
@@ -1700,7 +1568,6 @@ fn asked_chrome(options: &Object<'_>) -> rquickjs::Result<AskedChrome> {
         }
     };
     let width = match options.get::<_, Option<Value<'_>>>("width")? {
-        // "fit" is as wide as its widest row, a number is that many pixels.
         Some(width) if fits(&width)? => Some(PanelWidth::Fit),
         Some(width) => width
             .as_number()
@@ -1714,7 +1581,6 @@ fn asked_chrome(options: &Object<'_>) -> rquickjs::Result<AskedChrome> {
         minimizable: options.get::<_, Option<bool>>("minimizable")?,
         closable: options.get::<_, Option<bool>>("closable")?,
         max_height: match options.get::<_, Option<Value<'_>>>("maxHeight")? {
-            // "fit" is as tall as its sections, a number is that many pixels.
             Some(height) if fits(&height)? => Some(PanelHeight::Fit),
             Some(height) => height
                 .as_number()
@@ -1733,27 +1599,18 @@ fn asked_chrome(options: &Object<'_>) -> rquickjs::Result<AskedChrome> {
     })
 }
 
-/// `raven.ui.showFloatingPanel`: a floating panel over Discord's window, drawn from
-/// the same sections as `openPage` and dragged by its header.
 fn open_floating_panel<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
     options: &Object<'js>,
 ) -> rquickjs::Result<Object<'js>> {
-    // One counter with the pages, so a panel and a page of the same plugin
-    // never answer to the same id.
     let panel_id = NEXT_PAGE.fetch_add(1, Ordering::Relaxed);
-    // A promise job of an unloaded plugin can still get here, and nothing
-    // would close its panel, so it and a build that cannot draw one get a
-    // closed panel's handle, before any of the plugin's getters can throw.
     if granted(ctx, plugin).is_none() || !crate::floating_panels::supported() {
         return panel_handle(ctx, panel_id, plugin, String::new());
     }
     let title = options
         .get::<_, Option<String>>("title")?
         .unwrap_or_else(|| "Raven".to_owned());
-    // A corner that is not a finite number opens where an absent one does,
-    // since no clamp into the window places it.
     let at = (
         options
             .get::<_, Option<f32>>("x")?
@@ -1784,7 +1641,6 @@ fn open_floating_panel<'js>(
             )?,
             None => None,
         },
-        // A JS panel's `onClose` is kept with its other handlers instead.
         on_close: None,
     };
     let handlers = PanelHandlers {
@@ -1805,15 +1661,10 @@ fn open_floating_panel<'js>(
         &mut new_controls,
         &mut frames,
     )?;
-    // A getter above runs the plugin's code, which can have unloaded it.
     if granted(ctx, plugin).is_none() {
         return panel_handle(ctx, panel_id, plugin, title);
     }
-    // Built before anything is published, so a handle that fails to build
-    // (a plugin at its heap limit) leaves no panel the plugin cannot close.
     let handle = panel_handle(ctx, panel_id, plugin, title.clone())?;
-    // After the last read that could throw: a panel that never opened has no
-    // handle to take its callbacks off again.
     register_header(ctx, panel_id, plugin, header_presses, header_rev);
     register_sections(ctx, panel_id, plugin, new_buttons, new_controls);
     modal::name_sections(panel_id, &mut sections);
@@ -1836,9 +1687,6 @@ fn open_floating_panel<'js>(
     Ok(handle)
 }
 
-/// What a panel handle's `update` does: everything the plugin passes is read
-/// before anything the panel draws is replaced, so a getter that throws or
-/// closes the panel leaves it as it was drawn.
 fn update_panel<'js>(
     ctx: &Ctx<'js>,
     panel_id: u64,
@@ -1846,14 +1694,9 @@ fn update_panel<'js>(
     opened_with: &str,
     options: &Object<'js>,
 ) -> rquickjs::Result<bool> {
-    // Before anything is registered: a refresh of a panel that closed would
-    // leave its handlers behind until its plugin unloads.
     if !crate::floating_panels::holds(panel_id) {
         return Ok(false);
     }
-    // Read here and applied below: what this call named is what it changes,
-    // and what it left out comes from the panel as it stands after the
-    // plugin's own getters, so an update one of them made is not undone.
     let asked_title = options.get::<_, Option<String>>("title")?;
     let asked = asked_chrome(options)?;
     let mut new_buttons = Vec::new();
@@ -1868,21 +1711,15 @@ fn update_panel<'js>(
         &mut new_controls,
         &mut frames,
     )?;
-    // A getter of the plugin's can close the panel on the way through, and
-    // callbacks registered for a closed panel would stay until it unloads.
     let Some(was) = crate::floating_panels::chrome(panel_id) else {
         return Ok(false);
     };
-    // The title it draws now, not the one it opened with: an update that
-    // leaves the title out keeps whatever the last one set.
     let title = asked_title
         .or_else(|| crate::floating_panels::title(panel_id))
         .unwrap_or_else(|| opened_with.to_owned());
     register_sections(ctx, panel_id, plugin, new_buttons, new_controls);
     modal::name_sections(panel_id, &mut sections);
     crate::floating_panels::set_chrome(panel_id, asked.merge(was));
-    // The boxes the new sections dropped are freed once the panel draws them
-    // and no longer the old ones, which `update` takes away.
     let kept = modal::kept_fields(&sections);
     modal::keep_selects(panel_id, &sections);
     modal::follow_page_fields(&sections);
@@ -1896,16 +1733,11 @@ fn update_panel<'js>(
     );
     modal::keep_page_fields(panel_id, if drawn { &kept } else { &[] });
     if !drawn {
-        // Closed on the drawing thread since the check above, after its close
-        // cleared what it held. `onClose` stays for that close to report.
         drop_page_callbacks(ctx, panel_id);
     }
     Ok(drawn)
 }
 
-/// What a panel handle's `setHeader` does: the items alone, so feeding a
-/// badge a new number costs the plugin nothing but the row it draws.
-/// Without them, or with an explicit null, the header goes away.
 fn set_panel_header<'js>(
     ctx: &Ctx<'js>,
     panel_id: u64,
@@ -1917,8 +1749,6 @@ fn set_panel_header<'js>(
     }
     let mut presses = Vec::new();
     let header_rev = NEXT_HEADER.fetch_add(1, Ordering::Relaxed);
-    // An `Opt<Array>` would have thrown on a null or an undefined: it skips
-    // the conversion only for an argument that is not there at all.
     let given = items
         .0
         .filter(|items| !items.is_null() && !items.is_undefined());
@@ -1934,22 +1764,17 @@ fn set_panel_header<'js>(
         }
         None => None,
     };
-    // As above: a getter can close the panel while its items are read.
     if !crate::floating_panels::holds(panel_id) {
         return Ok(false);
     }
     register_header(ctx, panel_id, plugin, presses, header_rev);
     let drawn = crate::floating_panels::set_header(panel_id, header);
     if !drawn {
-        // The row never reached a panel that is already closed, so an empty
-        // header takes its presses back off.
         register_header(ctx, panel_id, plugin, Vec::new(), header_rev);
     }
     Ok(drawn)
 }
 
-/// The `FloatingPanelHandle` a plugin holds: everything it can do to the
-/// panel it just opened.
 fn panel_handle<'js>(
     ctx: &Ctx<'js>,
     panel_id: u64,
@@ -1988,8 +1813,6 @@ fn panel_handle<'js>(
     obj.set(
         "close",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-            // A panel the user closed first is forgotten by the `onClose` its
-            // close queued, which needs the handlers still there to run.
             let closed = crate::floating_panels::close(panel_id);
             if closed {
                 forget_floating_panel(&ctx, panel_id);
@@ -2000,7 +1823,6 @@ fn panel_handle<'js>(
     Ok(obj)
 }
 
-/// Drops a panel's button callbacks and its handlers, whoever closed it.
 fn forget_floating_panel<'js>(ctx: &Ctx<'js>, panel_id: u64) -> Option<PanelHandlers<'js>> {
     drop_page_callbacks(ctx, panel_id);
     let registry = ctx.userdata::<Desktop<'js>>()?;
@@ -2008,12 +1830,9 @@ fn forget_floating_panel<'js>(ctx: &Ctx<'js>, panel_id: u64) -> Option<PanelHand
         .panel_headers
         .borrow_mut()
         .retain(|(pid, _), _| *pid != panel_id);
-    // The borrow of the userdata ends with this function, so a callback is
-    // taken out rather than called under it.
     registry.floating_panels.borrow_mut().remove(&panel_id)
 }
 
-/// Runs a panel's `onClose` after the close cross was pressed.
 pub fn closed_floating_panel(panel_id: u64) {
     let Some(engine) = raven_runtime::engine() else {
         return;
@@ -2031,14 +1850,10 @@ pub fn closed_floating_panel(panel_id: u64) {
     });
 }
 
-/// Runs a panel's `onMove` once a drag of it ends, so a plugin can remember
-/// where its panel was left.
 pub fn moved_floating_panel(panel_id: u64, x: f32, y: f32) {
     call_panel_handler(panel_id, "onMove", |found| found.on_move.clone(), (x, y));
 }
 
-/// Runs a panel's `onMinimize` after its own control collapsed or reopened
-/// it. A plugin that collapses one itself already knows.
 pub fn minimized_floating_panel(panel_id: u64, minimized: bool) {
     call_panel_handler(
         panel_id,
@@ -2048,7 +1863,6 @@ pub fn minimized_floating_panel(panel_id: u64, minimized: bool) {
     );
 }
 
-/// Runs the panel handler `pick` names, which stays registered either way.
 fn call_panel_handler<A>(
     panel_id: u64,
     which: &str,
@@ -2095,8 +1909,6 @@ fn open_page<'js>(
         &mut new_controls,
         &mut frames,
     )?;
-    // A promise job of an unloaded plugin can still get here, and a getter
-    // above can unload it, so this is checked once they have run.
     if granted(ctx, plugin).is_none() {
         let obj = Object::new(ctx.clone())?;
         obj.set("close", Function::new(ctx.clone(), || {})?)?;
@@ -2105,8 +1917,6 @@ fn open_page<'js>(
     register_sections(ctx, page_id, plugin, new_buttons, new_controls);
     modal::name_sections(page_id, &mut sections);
 
-    // Its text boxes and handlers go however it ends: the user's cross and a
-    // replacing page report here, the handle's `close` does it itself.
     let dismissed: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
         modal::recycle_page_later(Some(page_id), &[]);
         forget_page_callbacks(page_id);
@@ -2130,9 +1940,6 @@ fn open_page<'js>(
     obj.set(
         "close",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
-            // However the page ended, its handlers go. A page the user dismissed
-            // or another one replaced already dropped them, which this repeats
-            // to no effect.
             drop_page_callbacks(&ctx, page_id);
             if let Some(registry) = ctx.userdata::<Desktop<'js>>() {
                 registry
@@ -2140,8 +1947,6 @@ fn open_page<'js>(
                     .borrow_mut()
                     .take_if(|open| open.modal == modal_id);
             }
-            // Its text boxes only go back on the free list when this close is
-            // what ended the page, since a page that is still drawn reads them.
             if modal::close_page(modal_id) {
                 modal::recycle_page_later(Some(page_id), &[]);
             }
@@ -2150,8 +1955,6 @@ fn open_page<'js>(
     Ok(obj)
 }
 
-/// A `raven.ui.addProfileTab`. Desktop has no profile tabs, so it is a
-/// message action that shows the tab for the message's author in a page.
 struct ProfileTab<'js> {
     plugin: String,
     title: String,
@@ -2159,8 +1962,6 @@ struct ProfileTab<'js> {
     shown: RefCell<Option<ShownTab>>,
 }
 
-/// The page a [`ProfileTab`] is on, the key its page buttons are under, and
-/// whose profile it shows.
 #[derive(Clone)]
 struct ShownTab {
     page: u64,
@@ -2171,7 +1972,6 @@ struct ShownTab {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TabShow {
     Open,
-    /// Redraws the page on screen, and leaves a closed one closed.
     Refresh,
 }
 
@@ -2328,7 +2128,6 @@ fn present_tab<'js>(
     *tab.shown.borrow_mut() = Some(ShownTab { page, owner, user });
 }
 
-/// A page button that runs `func`.
 fn page_button<'js>(
     label: String,
     danger: bool,
@@ -2347,8 +2146,6 @@ fn page_button<'js>(
     }
 }
 
-/// A `ProfileAction` list as page buttons. Actions without `onPress` are
-/// labels, returned joined.
 fn profile_actions<'js>(
     list: Option<&Array<'js>>,
     out: &mut Vec<ModalButton>,
@@ -2369,9 +2166,6 @@ fn profile_actions<'js>(
     Ok(labels)
 }
 
-/// Lays out a profile tab's blocks as page sections. An entry is a text
-/// section and a row of its actions, and an input is a button that asks for
-/// the text, then opens the tab again.
 #[expect(clippy::too_many_lines, reason = "one arm per block type")]
 fn profile_sections<'js>(
     ctx: &Ctx<'js>,
@@ -2506,10 +2300,7 @@ fn profile_sections<'js>(
     Ok(sections)
 }
 
-/// `raven.ui.hide`. `dm.call` hides the voice and video buttons together,
-/// since one function builds both.
 fn hide<'js>(ctx: &Ctx<'js>, plugin: &str, id: &str) -> rquickjs::Result<Function<'js>> {
-    // A promise job of an unloaded plugin can still get here.
     if granted(ctx, plugin).is_none() {
         return noop_handle(ctx);
     }
@@ -2525,7 +2316,6 @@ fn hide<'js>(ctx: &Ctx<'js>, plugin: &str, id: &str) -> rquickjs::Result<Functio
     }
 }
 
-/// A remover for `hold`, or one that does nothing where this build lacks it.
 fn hold_handle<'js>(ctx: &Ctx<'js>, plugin: &str, hold: Hold) -> rquickjs::Result<Function<'js>> {
     let Some(id) = holds::take(plugin, hold) else {
         return noop_handle(ctx);
@@ -2533,14 +2323,10 @@ fn hold_handle<'js>(ctx: &Ctx<'js>, plugin: &str, hold: Hold) -> rquickjs::Resul
     Function::new(ctx.clone(), move || holds::release(id))
 }
 
-/// `raven.ui.collapseChannels`: the channel sidebar stays collapsed while
-/// any plugin holds it.
 fn collapse_channels<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Function<'js>> {
     hold_handle(ctx, plugin, Hold::CollapsedChannels)
 }
 
-/// `raven.ui.stayAfterForward`: forwarding to one destination stays in the
-/// current channel while any plugin holds it.
 fn stay_after_forward<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Function<'js>> {
     hold_handle(ctx, plugin, Hold::StayAfterForward)
 }
@@ -2564,8 +2350,6 @@ fn spotify_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<
     Ok(object)
 }
 
-/// `raven.ui.addHeaderButton`: a button after the member list toggle in the
-/// channel header toolbar. `update` changes its icon or label.
 fn add_header_button<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -2625,7 +2409,6 @@ fn add_header_button<'js>(
     Ok(remove)
 }
 
-/// Runs the `onPress` of header button `id`.
 pub fn press_header_button(engine: &Engine, id: u64) {
     engine.with(|ctx| {
         let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
@@ -2650,11 +2433,6 @@ pub fn press_header_button(engine: &Engine, id: u64) {
     });
 }
 
-/// `raven.ui.addComposerButton`: a button ahead of the chat bar's own, or
-/// `raven.ui.addAccountButton`, ahead of Mute in the account row, by
-/// `place`. `update` changes its label, tint or icon until it is removed.
-/// Where the account row isn't hooked, and for a plugin no longer loaded, it
-/// returns a handle that does nothing.
 fn add_composer_button<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -2679,7 +2457,6 @@ fn add_composer_button<'js>(
         log::warn!("[{plugin}] addAccountButton: the account row isn't hooked on this build");
         return noop_handle(ctx);
     }
-    // A promise job of an unloaded plugin can still get here.
     if granted(ctx, plugin).is_none() {
         return noop_handle(ctx);
     }
@@ -2719,10 +2496,7 @@ fn add_composer_button<'js>(
         Function::new(
             ctx.clone(),
             move |ctx: Ctx<'js>, patch: Object<'js>| -> rquickjs::Result<()> {
-                // Reading the patch runs its getters, which can update or remove
-                // this button, so it is read in full before anything is borrowed.
                 let label = patch.get::<_, Option<String>>("label")?;
-                // `tint: null` resets the tint, and no `tint` keeps it.
                 let tint = if patch.contains_key("tint")? {
                     patch
                         .get::<_, Option<u32>>("tint")?
@@ -2731,8 +2505,6 @@ fn add_composer_button<'js>(
                     Tint::Keep
                 };
                 let icon = patch.get::<_, Option<String>>("icon")?;
-                // A removed button stays removed, so an update can't draw it back
-                // without its press.
                 let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
                     return Ok(());
                 };
@@ -2773,15 +2545,11 @@ fn add_composer_button<'js>(
     Ok(remove)
 }
 
-/// A composer button's icon when it is SVG source, which Desktop draws. A
-/// `res://` Mana icon has no SVG to draw, so the button shows its label.
 fn composer_icon(icon: Option<String>) -> Option<&'static str> {
     icon.filter(|icon| icon.contains("<svg"))
         .and_then(|svg| crate::icons::register(&svg))
 }
 
-/// A press of a `raven.ui.addUserPanel` button, kept until its panel is
-/// drawn anew, hidden or removed.
 pub struct UserPanelPress<'js> {
     pub button: u64,
     pub panel: u64,
@@ -2789,8 +2557,6 @@ pub struct UserPanelPress<'js> {
     pub on_press: Function<'js>,
 }
 
-/// A panel's text and its buttons' labels, icons and presses, as a plugin
-/// passed them.
 struct PanelSpec<'js> {
     image: Option<String>,
     title: String,
@@ -2806,7 +2572,6 @@ struct ButtonSpec<'js> {
     on_press: Function<'js>,
 }
 
-/// An image `plugin` may not draw is left out.
 fn read_panel<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -2853,7 +2618,6 @@ fn read_panel<'js>(
     })
 }
 
-/// Draws `spec` as panel `id`, replacing its buttons' presses.
 fn show_panel<'js>(registry: &Desktop<'js>, plugin: &str, id: u64, spec: PanelSpec<'js>) {
     static NEXT_BUTTON: AtomicU64 = AtomicU64::new(1);
 
@@ -2886,7 +2650,6 @@ fn show_panel<'js>(registry: &Desktop<'js>, plugin: &str, id: u64, spec: PanelSp
     });
 }
 
-/// Takes panel `id` and its presses away.
 fn hide_panel(registry: &Desktop<'_>, id: u64) {
     registry
         .user_panel_buttons
@@ -2895,10 +2658,6 @@ fn hide_panel(registry: &Desktop<'_>, id: u64) {
     crate::user_panel::remove(&[id]);
 }
 
-/// `raven.ui.addUserPanel`: a panel above the account row until the
-/// returned remover runs, which `update` redraws (or hides, given `null`).
-/// `{ before, after, hidden }`, the rows drawn around a view and whether the
-/// view itself is.
 fn view_spec(patch: &Object<'_>) -> crate::views::Spec {
     let pieces = |key: &str| {
         patch
@@ -2978,7 +2737,6 @@ fn add_user_panel<'js>(
                     return Ok(());
                 };
                 let spec = read_panel(&ctx, &owner, panel)?;
-                // Reading the panel runs its getters, which can remove it.
                 if registry
                     .user_panels
                     .borrow()
@@ -2991,7 +2749,6 @@ fn add_user_panel<'js>(
             },
         )?,
     )?;
-    // A promise job of an unloaded plugin can still get here.
     if granted(ctx, plugin).is_none() {
         return Ok(remove);
     }
@@ -3006,7 +2763,6 @@ fn add_user_panel<'js>(
     Ok(remove)
 }
 
-/// Runs the press of panel button `id`.
 pub fn press_user_panel_button(engine: &Engine, id: u64) {
     engine.with(|ctx| {
         let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
@@ -3028,7 +2784,6 @@ pub fn press_user_panel_button(engine: &Engine, id: u64) {
     });
 }
 
-/// Drops the user panels `plugin` added.
 pub fn unload_user_panels(registry: &Desktop<'_>, plugin: &str) {
     let mut gone = Vec::new();
     registry.user_panels.borrow_mut().retain(|(id, owner)| {
@@ -3045,7 +2800,6 @@ pub fn unload_user_panels(registry: &Desktop<'_>, plugin: &str) {
     crate::user_panel::remove(&gone);
 }
 
-/// Drops the composer and account buttons `plugin` added.
 pub fn unload_composer_buttons(registry: &Desktop<'_>, plugin: &str) {
     let mut gone = Vec::new();
     registry
@@ -3061,7 +2815,6 @@ pub fn unload_composer_buttons(registry: &Desktop<'_>, plugin: &str) {
     composer::buttons::remove(&gone);
 }
 
-/// Runs the `onPress` of composer or account button `id`.
 pub fn press_composer_button(engine: &Engine, id: u64) {
     engine.with(|ctx| {
         let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
@@ -3086,9 +2839,6 @@ pub fn press_composer_button(engine: &Engine, id: u64) {
     });
 }
 
-/// `raven.ui.addServerListButton`: a button under Home in the server list.
-/// `update` changes its label until it is removed. Where the server list was
-/// not hooked, it returns a handle that does nothing.
 fn add_server_list_button<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -3104,7 +2854,6 @@ fn add_server_list_button<'js>(
         return noop_handle(ctx);
     }
     let id = NEXT_BUTTON.fetch_add(1, Ordering::Relaxed);
-    // Whether the button is still registered, read before drawing anew.
     let held = move |ctx: &Ctx<'js>| {
         ctx.userdata::<Desktop<'js>>().is_some_and(|registry| {
             registry
@@ -3115,7 +2864,6 @@ fn add_server_list_button<'js>(
         })
     };
 
-    // The handle is whole before the button shows, so a failure leaves none.
     let remove = Function::new(ctx.clone(), move |ctx: Ctx<'js>| {
         let Some(registry) = ctx.userdata::<Desktop<'js>>() else {
             return;
@@ -3132,7 +2880,6 @@ fn add_server_list_button<'js>(
         Function::new(
             ctx.clone(),
             move |ctx: Ctx<'js>, patch: Object<'js>| -> rquickjs::Result<()> {
-                // Read first: a `label` getter may remove the button.
                 let label = patch.get::<_, Option<String>>("label")?;
                 if let Some(label) = label
                     && held(&ctx)
@@ -3156,7 +2903,6 @@ fn add_server_list_button<'js>(
     Ok(remove)
 }
 
-/// Drops the server list buttons `plugin` added.
 pub fn unload_rail_buttons(registry: &Desktop<'_>, plugin: &str) {
     let mut gone = Vec::new();
     registry
@@ -3172,7 +2918,6 @@ pub fn unload_rail_buttons(registry: &Desktop<'_>, plugin: &str) {
     server_list::remove(&gone);
 }
 
-/// Runs the `onPress` of server list button `id`.
 pub fn press_server_list_button(engine: &Engine, id: u64) {
     engine.with(|ctx| {
         let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
@@ -3194,7 +2939,6 @@ pub fn press_server_list_button(engine: &Engine, id: u64) {
     });
 }
 
-/// `raven.ui.addShortcut`: consumes a modified key while Discord is focused.
 fn add_shortcut<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -3244,7 +2988,6 @@ fn add_shortcut<'js>(
     })
 }
 
-/// Runs the `raven.ui.addShortcut` handlers for `shortcut`.
 pub fn run_shortcut(engine: &Engine, shortcut: &Shortcut) {
     engine.with(|ctx| {
         let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
@@ -3266,7 +3009,6 @@ pub fn run_shortcut(engine: &Engine, shortcut: &Shortcut) {
     });
 }
 
-/// `raven.ui.onEvent`. Desktop sends `rowDoubleTap`, on message rows.
 fn on_event<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -3295,8 +3037,6 @@ fn on_event<'js>(
     })
 }
 
-/// Runs the `rowDoubleTap` handlers for a double click on `message_id`, and
-/// returns the message menu item one pressed with `ev.press`.
 pub fn double_tap(engine: &Engine, message_id: u64) -> Option<String> {
     engine.with(|ctx| {
         let handlers = ctx
@@ -3336,7 +3076,6 @@ fn drop_page_buttons(ctx: &Ctx<'_>, owner: u64) {
     }
 }
 
-/// `raven.ui.toast`, as a banner named after the plugin.
 fn toast(plugin: &str, message: &str) {
     if notices::show(Notice::plain(plugin, message, None)).is_some() {
         log::info!("[toast] {plugin}: {message}");
@@ -3345,8 +3084,6 @@ fn toast(plugin: &str, message: &str) {
     }
 }
 
-/// `raven.ui.notify`, as a banner named after the plugin. Returns a function
-/// that dismisses it.
 fn notify<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -3407,7 +3144,6 @@ fn notify<'js>(
     Ok(dismiss)
 }
 
-/// Runs the `onPress` of banner `id`, whose Open button was pressed.
 pub fn press_notice(id: u64) {
     let Some(engine) = raven_runtime::engine() else {
         return;
@@ -3425,8 +3161,6 @@ pub fn press_notice(id: u64) {
     });
 }
 
-/// Wires desktop `raven.ui`, `raven.messages.onSend` / `onEmojiPick` /
-/// `onStickerPick`, and `raven.commands` onto the plugin's API objects.
 pub fn desktop_patch_api<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -3710,8 +3444,6 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
         )?,
     )?;
 
-    // Graceful no-op shims for remaining mobile UI-op surfaces so cross-platform
-    // plugins load without throwing on desktop.
     let header_owner = plugin.to_owned();
     ui.set(
         "addHeaderButton",
@@ -3786,8 +3518,6 @@ pub fn desktop_ui_object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<
     Ok(ui)
 }
 
-/// `raven.ui.choose` as a native Mana modal; the picked index, or -1 when it
-/// was dismissed.
 fn choose_dialog<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -3807,7 +3537,6 @@ fn choose_dialog<'js>(
     in_background(ctx, plugin, move || answer(title, body, items))
 }
 
-/// `raven.ui.showSheet` as a native Mana modal with the code viewer.
 fn sheet_dialog<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,
@@ -3832,8 +3561,6 @@ fn sheet_dialog<'js>(
     in_background(ctx, plugin, move || answer(title, Some(body), items))
 }
 
-/// Opens a choose dialog and waits for the picked index, -1 when it is
-/// dismissed or left open for ten minutes.
 fn answer(
     title: String,
     body: Option<ModalSection>,
@@ -3867,9 +3594,6 @@ fn parse_choice_options<'js>(options: &Object<'js>) -> rquickjs::Result<Vec<moda
         .collect())
 }
 
-/// Runs a plugin command the message types out, then the
-/// `raven.messages.onSend` hooks and slash commands, against the JSON payload
-/// of an outgoing `POST /channels/<channel_id>/messages` request on desktop.
 pub fn intercept_send_body(
     engine: Option<&Engine>,
     channel_id: &str,
@@ -3933,12 +3657,10 @@ pub fn intercept_send_body(
     )
 }
 
-/// The context `onSend` hooks and commands get for a message to `channel_id`.
 pub fn send_context<'js>(ctx: &Ctx<'js>, channel_id: &str) -> rquickjs::Result<Object<'js>> {
     let argument = Object::new(ctx.clone())?;
     argument.set("channelId", channel_id)?;
     argument.set("currentUserId", Value::new_null(ctx.clone()))?;
-    // Desktop shows a wasm command's reply the same way.
     argument.set(
         "reply",
         Function::new(ctx.clone(), |text: String| raven_runtime::toast(&text))?,
@@ -3946,8 +3668,6 @@ pub fn send_context<'js>(ctx: &Ctx<'js>, channel_id: &str) -> rquickjs::Result<O
     Ok(argument)
 }
 
-/// `text` after every `raven.messages.onSend` hook, or `None` when one
-/// cancels the send.
 pub fn intercept_text(ctx: &Ctx<'_>, channel_id: &str, text: String) -> Option<String> {
     let interceptors = ctx.userdata::<Registry<'_>>().map_or_default(|registry| {
         registry
@@ -3980,8 +3700,6 @@ pub fn intercept_text(ctx: &Ctx<'_>, channel_id: &str, text: String) -> Option<S
     Some(value)
 }
 
-/// Counts the handler toward the emoji unlock. Desktop has no picker presses
-/// to give it: the unlocked picker inserts the emoji itself.
 fn on_emoji_pick<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Function<'js>> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -4030,8 +3748,6 @@ fn on_sticker_pick<'js>(
     })
 }
 
-/// Offers sticker `sticker_id`, chosen in `channel_id`, to the
-/// `onStickerPick` handlers, and whether one took it.
 pub fn pick_sticker(engine: &Engine, sticker_id: u64, channel_id: u64) -> bool {
     engine.with(|ctx| {
         let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
@@ -4067,7 +3783,6 @@ pub fn pick_sticker(engine: &Engine, sticker_id: u64, channel_id: u64) -> bool {
     })
 }
 
-/// `raven.ui.hideCount`, until the returned remover runs.
 fn hide_count<'js>(ctx: &Ctx<'js>, plugin: &str, name: &str) -> rquickjs::Result<Function<'js>> {
     let count = name.parse::<Count>().map_err(|()| {
         Exception::throw_type(
@@ -4078,7 +3793,6 @@ fn hide_count<'js>(ctx: &Ctx<'js>, plugin: &str, name: &str) -> rquickjs::Result
     hold_handle(ctx, plugin, Hold::HiddenCount(count))
 }
 
-/// `raven.ui.disableCallIdle`, until the returned remover runs.
 fn disable_call_idle<'js>(
     ctx: &Ctx<'js>,
     plugin: &str,

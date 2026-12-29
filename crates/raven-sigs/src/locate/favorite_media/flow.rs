@@ -1,9 +1,3 @@
-//! Where values reach a function's calls under Win64 and System V: its own
-//! arguments, fields of them, frame slots, addresses and constants, followed
-//! through registers, spills and pushes. Windows builds keep `rbp` frames and
-//! store stack arguments, Linux builds address `rsp` and push them, so frame
-//! slots are kept relative to the stack pointer at entry.
-
 use std::collections::HashMap;
 
 use iced_x86::{
@@ -17,16 +11,11 @@ use crate::{
     index::{Func, Index, Isa},
 };
 
-/// An x86-64 calling convention.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Abi {
-    /// Integer argument registers.
     regs: &'static [Register],
-    /// Callee-saved registers.
     saved: &'static [Register],
-    /// Room the caller leaves above the return address.
     shadow: i64,
-    /// Win64 numbers integer and float arguments together, System V apart.
     positional: bool,
 }
 
@@ -41,7 +30,6 @@ const WIN64: Abi = Abi {
         Register::R13,
         Register::R14,
         Register::R15,
-        // Registers are kept by their full name.
         Register::ZMM6,
         Register::ZMM7,
         Register::ZMM8,
@@ -82,7 +70,6 @@ const FLOATS: [Register; 8] = [
     Register::XMM7,
 ];
 
-/// Stack arguments followed per call.
 const STACK_ARGS: usize = 20;
 
 impl Abi {
@@ -94,7 +81,6 @@ impl Abi {
         }
     }
 
-    /// Integer argument register `n`, `Register::None` past the last.
     pub fn reg(self, n: usize) -> Register {
         self.regs.get(n).copied().unwrap_or(Register::None)
     }
@@ -103,61 +89,41 @@ impl Abi {
         self.regs
     }
 
-    /// Where [`Val::Arg`] `n` arrives on the stack, from the entry stack
-    /// pointer, if past the registers.
     pub fn stack(self, n: usize) -> Option<i64> {
         let k = i64::try_from(n.checked_sub(self.regs.len())?).ok()?;
         Some(8 + self.shadow + 8 * k)
     }
 
-    /// Integer argument `n`'s value at a call, `depth` bytes below entry.
     fn int(self, n: usize, depth: Option<i64>, state: &State) -> Option<Val> {
         if let Some(&reg) = self.regs.get(n) {
             return state.regs.get(&reg).copied();
         }
-        // The callee's stack arguments start right above the return address.
         let at = self.stack(n)? - 8 - depth?;
         state.slots.get(&at).copied()
     }
 }
 
-/// A value the tracker can name.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Val {
-    /// Argument `n` as it arrived.
     Arg(usize),
-    /// What `[arg + offset]` held, for argument `arg`.
     Field(usize, i64),
-    /// `arg + offset`, a field's address.
     FieldAddr(usize, i64),
-    /// What `[[arg + field] + offset]` held, such as a method in the vtable of
-    /// a `dyn` field.
     Inner(usize, i64, i64),
-    /// A frame slot's address, from the entry stack pointer.
     Frame(i64),
-    /// A fixed address in the image.
     Addr(u64),
     Imm(u64),
-    /// What the call at this index in [`Flow::calls`] returned. A builder
-    /// method returns the handle it was called on, so a call whose first
-    /// argument is a returned value passes that value on.
     Ret(usize),
 }
 
-/// A call and the values its arguments hold.
 pub struct Call {
-    /// The call's index in [`Body::code`].
     pub index: usize,
     pub target: Option<usize>,
-    /// What an indirect call jumps to, `rax` for a call to Windows' CFG
-    /// dispatch (`jmp rax`).
     pub via: Option<Val>,
     ints: Vec<Option<Val>>,
     floats: Vec<Option<Val>>,
 }
 
 impl Call {
-    /// Integer argument `n`.
     pub fn int(&self, n: usize) -> Option<Val> {
         self.ints.get(n).copied().flatten()
     }
@@ -166,22 +132,17 @@ impl Call {
         &self.ints
     }
 
-    /// Float arguments in order: positions on Win64, `xmm0` to `xmm7` and then
-    /// none on System V.
     pub fn floats(&self) -> &[Option<Val>] {
         &self.floats
     }
 }
 
-/// A `rep movs` copy.
 pub struct Copy {
     pub index: usize,
     pub src: Option<Val>,
     pub len: Option<Val>,
 }
 
-/// A `cmp` against an immediate, or a register `test`ed against itself
-/// (`imm` none).
 pub struct Compare {
     pub index: usize,
     pub value: Option<Val>,
@@ -189,7 +150,6 @@ pub struct Compare {
     pub size: usize,
 }
 
-/// A store of a constant through a register, `[base + offset] = value`.
 pub struct Store {
     pub index: usize,
     pub base: Option<Val>,
@@ -198,14 +158,12 @@ pub struct Store {
     pub size: usize,
 }
 
-/// A store of a named value into a frame slot.
 pub struct Fill {
     pub slot: i64,
     pub value: Val,
     pub size: usize,
 }
 
-/// A write through a register to memory outside the frame: `[base + offset]`.
 pub struct Write {
     pub base: Option<Val>,
     pub offset: i64,
@@ -228,18 +186,13 @@ struct State {
     slots: HashMap<i64, Val>,
 }
 
-/// A decoded function and its stack depth at each instruction.
 pub struct Body {
     pub code: Vec<Instruction>,
-    /// Bytes below the entry stack pointer before each instruction.
     depth: Vec<Option<i64>>,
-    /// `rbp` from the entry stack pointer, once the prologue makes it the
-    /// frame pointer.
     rbp: Option<i64>,
     abi: Abi,
 }
 
-/// The function `insn` calls, directly or through a pointer slot.
 pub fn callee(ix: &Index<'_>, insn: &Instruction) -> Option<usize> {
     let target = match insn.flow_control() {
         FlowControl::Call => usize::try_from(insn.near_branch_target()).ok()?,
@@ -251,7 +204,6 @@ pub fn callee(ix: &Index<'_>, insn: &Instruction) -> Option<usize> {
     ix.image.is_code(target).then_some(target)
 }
 
-/// Whether `insn` calls through Windows' CFG dispatch slot.
 fn dispatches_rax(ix: &Index<'_>, insn: &Instruction) -> bool {
     insn.is_ip_rel_memory_operand()
         && ix
@@ -288,13 +240,10 @@ impl Body {
         })
     }
 
-    /// The function holding `at`.
     pub fn at(ix: &Index<'_>, abi: Abi, at: impl TryInto<usize>) -> Option<Self> {
         Self::new(ix, abi, ix.function(at.try_into().ok()?)?)
     }
 
-    /// The frame slot `code[n]`'s memory operand addresses, from the entry
-    /// stack pointer.
     pub fn slot(&self, n: usize) -> Option<i64> {
         let insn = self.code.get(n)?;
         let memory = (0..insn.op_count()).any(|op| insn.op_kind(op) == OpKind::Memory);
@@ -309,8 +258,6 @@ impl Body {
         }
     }
 
-    /// Follows values through the body in order. Control flow is not
-    /// merged: after a jump or return only callee-saved registers keep theirs.
     #[expect(clippy::too_many_lines, reason = "one pass over each instruction kind")]
     pub fn flow(&self, ix: &Index<'_>) -> Flow {
         let abi = self.abi;
@@ -327,8 +274,6 @@ impl Body {
         let mut info = InstructionInfoFactory::new();
         for (n, insn) in self.code.iter().enumerate() {
             let depth = self.depth.get(n).copied().flatten();
-            // A struct built in the frame is often filled through a register
-            // holding its address.
             let slot = self.slot(n).or_else(|| {
                 let memory = (0..insn.op_count()).any(|op| insn.op_kind(op) == OpKind::Memory);
                 match state.regs.get(&insn.memory_base().full_register()) {
@@ -451,7 +396,6 @@ impl Body {
                 }
                 _ => {}
             }
-            // What a register or slot written here holds afterwards.
             let value = match mnemonic {
                 Mnemonic::Mov
                 | Mnemonic::Movzx
@@ -482,9 +426,6 @@ impl Body {
                 {
                     Some(Val::Imm(0))
                 }
-                // Moving a value into a zeroed register under a condition makes
-                // the `Option` of it a getter would return (build 2498 inlines
-                // the accessory context's).
                 Mnemonic::Cmove | Mnemonic::Cmovne
                     if state.regs.get(&insn.op0_register().full_register())
                         == Some(&Val::Imm(0)) =>
@@ -570,9 +511,6 @@ impl Body {
     }
 }
 
-/// The stack depth before each instruction and the frame pointer. Code
-/// after a jump or return continues at the depth a branch to it had, or the
-/// deepest any branch had so far, the body's.
 fn depths(code: &[Instruction]) -> (Vec<Option<i64>>, Option<i64>) {
     let mut out = Vec::with_capacity(code.len());
     let mut depth = Some(0i64);

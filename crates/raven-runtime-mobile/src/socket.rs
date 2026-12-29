@@ -1,7 +1,3 @@
-//! `READY`, which Phoenix's gateway session applies itself and never passes
-//! through the registry. It is read off the host's `@ws` events, where Java
-//! hands Rust each inflated gateway message.
-
 use std::sync::OnceLock;
 
 use memchr::memmem;
@@ -23,8 +19,6 @@ use crate::{
    host::Event,
 };
 
-/// Discord's gateway JSON is compact, so a READY message holds these bytes
-/// and every other frame is skipped with one scan.
 const READY_TAG: &[u8] = br#""t":"READY""#;
 
 #[derive(Deserialize)]
@@ -54,7 +48,6 @@ impl Sink for Socket {
       let Ok(items) = decode_dispatch(frame) else {
          return Action::Pass;
       };
-      // Before the host names load, the body alone tells a gateway message.
       let ws = crate::host::table().and_then(|host| host.event(Event::Ws));
       let edits = items
          .iter()

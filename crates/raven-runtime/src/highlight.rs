@@ -1,6 +1,3 @@
-//! Token colors for JavaScript and JSON syntax highlighting across mobile and
-//! desktop views.
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Plain,
@@ -65,7 +62,6 @@ const KEYWORDS: &[&str] = &[
     "yield",
 ];
 
-/// Consumes digits with optional numeric separators.
 fn digits(bytes: &[u8], mut at: usize, radix: u32) -> usize {
     let digit = |byte: &u8| char::from(*byte).is_digit(radix);
     while bytes.get(at).is_some_and(digit) {
@@ -104,7 +100,6 @@ fn js_number(bytes: &[u8], mut at: usize) -> usize {
     at + usize::from(!fraction && bytes.get(at) == Some(&b'n'))
 }
 
-/// Keeps non-ASCII identifier text together without a Unicode category table.
 const fn identifier_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric()
         || matches!(ch, '_' | '$')
@@ -141,9 +136,6 @@ fn colored_runs<K: PartialEq>(source: &str, token: impl Fn(usize) -> (K, usize))
     runs
 }
 
-/// Splits JavaScript `source` into colored runs that together are all of it.
-// ponytail: no regex literals or template `${}` nesting; both read as strings
-// or plain text, which only miscolors, never drops text.
 #[must_use]
 pub fn js(source: &str) -> Vec<(Kind, &str)> {
     let bytes = source.as_bytes();
@@ -197,8 +189,6 @@ pub fn js(source: &str) -> Vec<(Kind, &str)> {
     })
 }
 
-/// Splits JSON `source` into colored runs distinguishing object keys, string
-/// values, numbers, booleans, `null`, and structural punctuation.
 #[must_use]
 pub fn json(source: &str) -> Vec<(JsonKind, &str)> {
     let bytes = source.as_bytes();
@@ -209,7 +199,6 @@ pub fn json(source: &str) -> Vec<(JsonKind, &str)> {
         let kind = match byte {
             b'"' => {
                 at = string_end(source, at);
-                // A JSON key and its colon can be separated by any JSON whitespace.
                 let mut look = at;
                 while look < len && matches!(bytes[look], b' ' | b'\t' | b'\r' | b'\n') {
                     look += 1;
@@ -265,8 +254,6 @@ pub fn json(source: &str) -> Vec<(JsonKind, &str)> {
     })
 }
 
-/// Returns true if `text` looks like JSON (starts with `{` or `[` after
-/// whitespace).
 #[must_use]
 pub fn looks_like_json(text: &str) -> bool {
     matches!(text.trim_start().as_bytes().first(), Some(b'{' | b'['))

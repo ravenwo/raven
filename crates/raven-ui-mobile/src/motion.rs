@@ -1,11 +1,3 @@
-//! Phoenix's motion driver, which runs springs natively on the host so an
-//! animation costs one batch instead of one per frame.
-//!
-//! - A view's `worklet` prop binds its animated channels to numbered slots.
-//! - [`Op::Motion`](crate::Op::Motion) words set slots or spring them to a
-//!   target.
-//! - Channel numbers are the cases of the host's setter, `mh.e0.d`.
-
 use raven_wire::Value;
 
 use crate::{
@@ -30,7 +22,6 @@ pub enum WorkletError {
    Channel(i32),
 }
 
-/// A view property the host can drive from a slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
    TranslateX,
@@ -66,7 +57,6 @@ impl TryFrom<i32> for Channel {
 }
 
 impl Channel {
-   /// The value this channel rests at for a view with `props`.
    fn level(self, props: &Props) -> Level {
       let (key, absent) = match self {
          Self::TranslateX => (prop!("translateX"), 0.0),
@@ -90,7 +80,6 @@ enum Level {
    Argb([f32; 4]),
 }
 
-/// Compares bits, since an unset size is NaN and must equal itself.
 impl PartialEq for Level {
    fn eq(&self, other: &Self) -> bool {
       match (self, other) {
@@ -128,7 +117,6 @@ fn color(props: &Props, key: Prop) -> [f32; 4] {
    argb.to_be_bytes().map(f32::from)
 }
 
-/// The spring Phoenix gives its own switches.
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
    pub mass:      f32,
@@ -157,7 +145,6 @@ pub enum Command {
    },
 }
 
-/// The words of an [`Op::Motion`](crate::Op::Motion) running `commands`.
 #[must_use]
 pub fn words(commands: &[Command]) -> Vec<i32> {
    let bits = |value: f32| value.to_bits().cast_signed();
@@ -166,8 +153,6 @@ pub fn words(commands: &[Command]) -> Vec<i32> {
       .flat_map(|command| {
          match *command {
             Command::Set { slot, value } => vec![SET, slot, bits(value)],
-            // The words around the spring's own are copied from Phoenix's
-            // switch toggle, and their meaning is unknown.
             Command::Spring {
                slot,
                target,
@@ -194,7 +179,6 @@ pub fn words(commands: &[Command]) -> Vec<i32> {
       .collect()
 }
 
-/// A worklet program captured from Phoenix, with its slots still unassigned.
 #[derive(Debug)]
 pub struct Worklet {
    words:    Vec<i32>,
@@ -228,14 +212,11 @@ impl TryFrom<Vec<i32>> for Worklet {
 }
 
 impl Worklet {
-   /// Checks the channel kinds and scalar/color widths before rebinding a live
-   /// program.
    #[must_use]
    pub fn same_channels(&self, other: &Self) -> bool {
       self.channels == other.channels
    }
 
-   /// How many slots [`Self::bind`] uses.
    #[must_use]
    pub fn slot_count(&self) -> i32 {
       self
@@ -245,7 +226,6 @@ impl Worklet {
          .sum()
    }
 
-   /// The program with its slots numbered from `first`.
    #[must_use]
    pub fn bind(&self, first: i32) -> Bound {
       let mut words = self.words.clone();
@@ -269,26 +249,22 @@ impl Worklet {
    }
 }
 
-/// A worklet program with its own slots.
 pub struct Bound {
    words: Vec<i32>,
    slots: Vec<(Channel, [i32; 4])>,
 }
 
 impl Bound {
-   /// The `worklet` prop that attaches this program to a view.
    #[must_use]
    pub fn prop(&self) -> (Prop, Value) {
       (prop!("worklet"), Value::Words(self.words.clone()))
    }
 
-   /// Places every channel at its value for `props`.
    #[must_use]
    pub fn rest(&self, props: &Props) -> Vec<Command> {
       self.commands(props, |_| true, |slot, value| Command::Set { slot, value })
    }
 
-   /// Springs each channel whose value differs between `from` and `to`.
    #[must_use]
    pub fn spring(&self, from: &Props, to: &Props, spring: Spring) -> Vec<Command> {
       self.commands(
@@ -304,9 +280,6 @@ impl Bound {
       )
    }
 
-   /// Springs every channel to where it already rests for `props`. A spring
-   /// that a deleted view left running keeps driving its slots, and placing
-   /// them does not stop it.
    #[must_use]
    pub fn pin(&self, props: &Props, spring: Spring) -> Vec<Command> {
       self.commands(
@@ -354,8 +327,6 @@ mod tests {
 
    #[test]
    fn rebinding_preserves_the_live_descriptor_after_the_channels() {
-      // Both versions bind the same scalar and ARGB channels. Only the
-      // host interprets the words after their slot table.
       let program = |tail: &[i32]| {
          let mut words = vec![MAGIC, 2, 1, 0, 42, 42, 42, 42, 8, 1, 43, 44, 45, 46];
          words.extend(tail);

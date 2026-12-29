@@ -1,7 +1,3 @@
-//! The channel sidebar's width, the channel header toolbar's member list
-//! button and the channel list's rows, which `raven.ui.collapseChannels`,
-//! `addHeaderButton` and `addChannelDecoration` patch.
-
 use iced_x86::Mnemonic;
 
 use crate::{
@@ -15,74 +11,35 @@ use crate::{
     one,
 };
 
-/// The type name `Entity::read` panics with for the sidebar's width state,
-/// under `discord_desktop` or `discord_desktop_workspace`.
 const SIDEBAR_RESIZE: &[u8] = b"sidebar_resize::SidebarResize";
-/// The workspace's id for the channel sidebar's resize handle.
 const SIDEBAR_HANDLE_ID: &[u8] = b"channel-sidebar-resize";
-/// The channel header toolbar's member list button id.
 const TOOLBAR_MEMBERS_ID: &[u8] = b"tb-members";
 const TOOLBAR_MEMBERS_LABEL: &[u8] = b"MEMBER_LIST_HIDDEN";
-/// The most bytes the width getter and the two small functions calling it
-/// take. The getter's third caller, which saves the width, takes 160 or more.
 const SMALL: usize = 0x60;
-/// How far past the call answering whether an overlay covers the workspace
-/// `Workspace::render` loads the resize handle's id, or calls the helper that
-/// does.
 const HANDLE_REACH: usize = 0x400;
 
-/// What collapses the channel sidebar.
-///
-/// The workspace sizes the sidebar from `SidebarResize`'s width, the server
-/// rail plus 1 px plus the channel column (clamped to 264..432 px by the
-/// handle): `column` returns `width - rail - 1`, and `publish` hands the whole
-/// width to other views. The width getter's third caller saves the width to
-/// settings, so the getter answers the rail only inside the other two.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ChannelSidebar {
-    /// `f32 width(&RootModel, &App)`.
     pub width: usize,
-    /// `f32 column(&RootModel, &App)`.
     pub column: usize,
-    /// `call width` in `column`, for x86 builds whose `column` opens with a
-    /// `call [rip + slot]` sunhook can't move.
     pub column_site: usize,
-    /// `publish(&RootModel, target, &App)`.
     pub publish: usize,
-    /// `call width` in `Workspace::render`, on builds that inline `publish`
-    /// there (macOS x86-64 2.0.101557).
     pub publish_site: Option<usize>,
-    /// `f32 rail()`, the server rail's width.
     pub rail: usize,
     pub gate: HandleGate,
 }
 
-/// What leaves out the resize handle in `Workspace::render` when true.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub enum HandleGate {
-    /// `bool covered(&RootModel, ..)` and its call in the render. Build 2383
-    /// also calls `covered` from a helper that leaves the sidebar out of a
-    /// position it computes, so x86 hooks this one call to leave that helper
-    /// alone.
     Call { covered: usize, site: usize },
-    /// The flag byte the render reads at entry and tests after the publish,
-    /// where builds inline `covered`: on arm64 its load becomes `mov wN, #1`,
-    /// on x86 the test compares it with 2 so its branch takes the covered path.
     Field(CodePatch),
 }
 
-/// Finds [`ChannelSidebar`] from `SidebarResize`'s type name.
-///
-/// The width getter is the small function whose only call is that
-/// `Entity::read`, and `publish` is the small caller handing a stack slot to
-/// its other call.
 pub fn channel_sidebar(ix: &Index<'_>) -> Found<ChannelSidebar> {
     let named = ix.literal(SIDEBAR_RESIZE);
     if named.is_empty() {
         return Err("SidebarResize is never named in code".to_owned());
     }
-    // arm64 loads the type name in a three-instruction stub `Entity::read`
-    // calls.
     let reads = named
         .iter()
         .filter(|func| func.size() <= SMALL / 4)
@@ -90,8 +47,6 @@ pub fn channel_sidebar(ix: &Index<'_>) -> Found<ChannelSidebar> {
         .chain(named.iter().copied())
         .collect::<Vec<_>>();
     let target = [ix.isa.arg(2), ix.isa.arg(3)];
-    // Builds that inline `Entity::read` into the getter load the type name in
-    // the getter's own panic path, and its check branches.
     let inlined = named
         .iter()
         .filter(|func| func.size() <= SMALL * 2)
@@ -151,8 +106,6 @@ pub fn channel_sidebar(ix: &Index<'_>) -> Found<ChannelSidebar> {
     })
 }
 
-/// Whether `func` runs to its one `ret` without branching, as the width
-/// getter does. A sibling reading the same state branches on its variant.
 fn straight(func: &Func<'_>) -> bool {
     let steps = func.flat_steps();
     steps.last().is_some_and(|step| step.op == Op::Ret)
@@ -161,8 +114,6 @@ fn straight(func: &Func<'_>) -> bool {
             .any(|step| matches!(step.op, Op::Branch(_) | Op::Jump(_)))
 }
 
-/// Whether a call past `width` in `func` gets a stack slot in its third or
-/// fourth argument.
 fn passes_stack(ix: &Index<'_>, func: &Func<'_>, width: usize, args: [Option<Reg>; 2]) -> bool {
     let steps = func.flat_steps();
     let mut past_width = false;
@@ -183,12 +134,6 @@ fn passes_stack(ix: &Index<'_>, func: &Func<'_>, width: usize, args: [Option<Reg
     passes
 }
 
-/// The call after `publish`'s in `Workspace::render`, the function loading the
-/// resize handle's id soon after (build 2383 moved the load into a
-/// `sidebar_resize` helper that `Workspace::render` alone calls there), and
-/// its site. macOS x86-64 2.0.101557 inlines `publish` into the render, which
-/// then calls the width and, a call or two later, `publish`'s last callee, so
-/// that width call comes back too.
 fn covered(ix: &Index<'_>, publish: &Func<'_>, width: usize) -> Found<(HandleGate, Option<usize>)> {
     const INLINED: usize = 3;
     let tail = flat_calls(publish).last().map(|&(_, callee)| callee);
@@ -247,9 +192,6 @@ fn covered(ix: &Index<'_>, publish: &Func<'_>, width: usize) -> Found<(HandleGat
             "the sidebar handle id {id:#x} loads at {load:#x}, not just past {site:#x}"
         ));
     }
-    // Only x86 hooks the call itself; elsewhere hooking `covered` must reach
-    // nothing but the render, directly or through a helper (macOS) only it
-    // calls.
     let callers = ix.func(covered)?.callers();
     let in_render = |caller: &Func<'_>| {
         let outer = caller.callers().one("").map(|outer| outer.start);
@@ -264,18 +206,6 @@ fn covered(ix: &Index<'_>, publish: &Func<'_>, width: usize) -> Found<(HandleGat
     Ok((HandleGate::Call { covered, site }, inlined))
 }
 
-/// The inlined gate: right after the publish at `publish_at` the render loads
-/// a frame slot and branches on it, and that slot's one store keeps a byte the
-/// render loaded from its state. `None` when the render tests no slot there.
-///
-/// Windows frames over a page address their slots through a register set once
-/// to `sp` past `__chkstk` (`lea rbp, [rsp + n]` on x86), which only the
-/// epilogue restores.
-///
-/// x86 builds from 2498 inline the gate too, and the call after the publish
-/// builds the handle instead (2.0.100825 passes it the handle's slot), so a
-/// hook there would skip filling that slot. x86 patches the test's
-/// immediate, which leaves the render's other reads of the flag alone.
 fn field_gate(ix: &Index<'_>, steps: &[Step], publish_at: usize) -> Option<Found<CodePatch>> {
     let sp = ix.isa.sp();
     let x86 = matches!(ix.isa, Isa::X86_64 { .. });
@@ -300,8 +230,6 @@ fn field_gate(ix: &Index<'_>, steps: &[Step], publish_at: usize) -> Option<Found
         .unwrap_or(sp);
     let in_frame = |base: Reg| base == sp || base == frame;
     let after = steps.iter().position(|step| step.at == publish_at)? + 1;
-    // Builds with a `covered` call make it before any branch. macOS
-    // 2.0.101056 spills three registers between the test's load and branch.
     let window = steps
         .get(after..after + 6)?
         .iter()
@@ -337,7 +265,6 @@ fn field_gate(ix: &Index<'_>, steps: &[Step], publish_at: usize) -> Option<Found
             if in_frame(base) && stored == offset)
         })
         .collect::<Vec<_>>();
-    // macOS x86-64 2.0.101557 reuses the flag's slot for a pointer later.
     if stores.len() > 1 {
         stores.retain(|(_, step)| matches!(step.op, Op::Store { size: 1, .. }));
     }
@@ -372,16 +299,10 @@ fn field_gate(ix: &Index<'_>, steps: &[Step], publish_at: usize) -> Option<Found
     if x86 {
         return Some(covered_compare(ix, window[at], branch));
     }
-    // `mov wN, #1`.
     let set = 0x5280_0020 | u32::from(held);
     Some(CodePatch::at(ix, load.at, &set.to_le_bytes()))
 }
 
-/// Sends the x86 test `cmp byte [flag], 0` and its branch down the covered
-/// path by comparing the flag with 2, which a bool never holds: ZF stays
-/// clear, so a `je` (taken while the flag is clear) never jumps and a `jne`
-/// always does. One byte is written whole wherever it sits, while 2498's
-/// Windows `je` ends a word and so can't be rewritten at once.
 fn covered_compare(ix: &Index<'_>, compare: &Step, branch: &Step) -> Found<CodePatch> {
     if !matches!(branch.native, Native::X86(Mnemonic::Je | Mnemonic::Jne)) {
         return Err(format!(
@@ -394,7 +315,6 @@ fn covered_compare(ix: &Index<'_>, compare: &Step, branch: &Step) -> Found<CodeP
         .image
         .read(compare.at, len)
         .ok_or_else(|| format!("{:#x} is unmapped", compare.at))?;
-    // `80 /7 ib` behind an optional REX, with the immediate last.
     let opcode = bytes.iter().find(|&&byte| byte & 0xF0 != 0x40);
     if opcode != Some(&0x80) || bytes.last() != Some(&0) {
         return Err(format!(
@@ -405,31 +325,16 @@ fn covered_compare(ix: &Index<'_>, compare: &Step, branch: &Step) -> Found<CodeP
     CodePatch::at(ix, compare.at + len - 1, &[2])
 }
 
-/// The channel header toolbar's member list button, which plugin header
-/// buttons follow.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ChannelToolbar {
-    /// `button(out, id, id_len, icon: u16, tooltip: &mut SharedString,
-    /// selected, _, cx) -> out`, the toolbar icon button builder.
     pub button: usize,
-    /// `append(out, &mut toolbar, &mut button) -> out`, which pushes the button
-    /// into the toolbar in place and then moves the toolbar to `out`.
     pub append: usize,
-    /// The member list button's id, the `id` the builder gets for it.
     pub members_id: usize,
-    /// The button's bytes.
     pub button_size: usize,
-    /// Bytes `append` moves from the toolbar to its return slot.
     pub toolbar_size: usize,
-    /// The button's `Option<Rc<dyn Fn>>` click handler: data, then vtable.
     pub on_click: usize,
 }
 
-/// Finds [`ChannelToolbar`] from the member list button's id.
-///
-/// The function loading the id builds the button with the first call that
-/// takes the id, sets its click handler, and appends it to the toolbar it
-/// returns with the last call before its first return past the build.
 pub fn channel_toolbar(ix: &Index<'_>) -> Found<ChannelToolbar> {
     let labels = ix.literal(TOOLBAR_MEMBERS_LABEL);
     let loads = ix
@@ -491,8 +396,6 @@ pub fn channel_toolbar(ix: &Index<'_>) -> Found<ChannelToolbar> {
             _ => None,
         })
         .collect::<Vec<_>>();
-    // The runtime adds plugin buttons after the next `append` the member list
-    // button's build reaches, which has to be the toolbar's.
     if between.iter().any(|&callee| {
         callee == append
             || ix
@@ -511,7 +414,6 @@ pub fn channel_toolbar(ix: &Index<'_>) -> Found<ChannelToolbar> {
     let toolbar_arg = ix.isa.slot_arg(0).ok_or("no toolbar argument register")?;
     let append_steps = ix.func(append)?.flat_steps();
     let mut toolbar_copies = copies_from(ix, &append_steps, toolbar_arg);
-    // 101557's arm64 `append` moves the toolbar with `ldp q` and `stp q`.
     if toolbar_copies.is_empty()
         && let Some((0, size)) = moved_block(ix.isa, &append_steps)
     {
@@ -539,9 +441,6 @@ pub fn channel_toolbar(ix: &Index<'_>) -> Found<ChannelToolbar> {
     })
 }
 
-/// Where a click handler setter stores the handler in the button it takes,
-/// and the button's bytes it then copies out: the `Rc` data word and the
-/// vtable address after it, both stored off the button.
 fn handler_store(ix: &Index<'_>, setter: usize) -> Option<(usize, usize)> {
     let button = ix.isa.slot_arg(0)?;
     let steps = ix.func(setter).ok()?.flat_steps();
@@ -591,8 +490,6 @@ fn handler_store(ix: &Index<'_>, setter: usize) -> Option<(usize, usize)> {
     Some((on_click, size))
 }
 
-/// The sizes `steps` copy from what `src` held on entry, through a call taking
-/// `(dst, src, len)` or x86's `rep movs`, each once.
 fn copies_from(ix: &Index<'_>, steps: &[Step], src: Reg) -> Vec<usize> {
     let held = holders(ix.isa, steps, src);
     let (Some(from), Some(len)) = (ix.isa.arg(1), ix.isa.arg(2)) else {
@@ -618,7 +515,6 @@ fn copies_from(ix: &Index<'_>, steps: &[Step], src: Reg) -> Vec<usize> {
     sizes
 }
 
-/// The calls in `func`'s flattened steps, with their indices.
 fn flat_calls(func: &Func<'_>) -> Vec<(usize, usize)> {
     func.flat_steps()
         .iter()
@@ -630,8 +526,6 @@ fn flat_calls(func: &Func<'_>) -> Vec<(usize, usize)> {
         .collect()
 }
 
-/// The one load of `id`'s exact address, and that address. Ids are packed back
-/// to back without a NUL, so a load of an earlier literal doesn't count.
 fn exact_load(ix: &Index<'_>, id: &[u8]) -> Found<(usize, usize)> {
     let loads = ix
         .text(id)
@@ -641,82 +535,41 @@ fn exact_load(ix: &Index<'_>, id: &[u8]) -> Found<(usize, usize)> {
     one(&format!("{} load", String::from_utf8_lossy(id)), &loads)
 }
 
-/// The channel row's element id, keyed by its channel.
 const CHANNEL_ROW_ID: &[u8] = b"sidebar-channel";
-/// The id of the channel name's element in the row.
 const CHANNEL_NAME_ID: &[u8] = b"ch-name";
-/// mana-html's list item, whose label setter the row hands the name to.
 const LIST_ITEM_SOURCE: &str = "list_item.rs";
-/// Label setters are a few dozen instructions.
 const MAX_LABEL_SETTER: usize = 0x100;
-/// How far from the name id's load the row keys it by the channel.
 const ID_WINDOW: usize = 8;
-/// How far back a register is traced to the instruction setting it.
 const TRACE: usize = 64;
-/// Win64 frames address their slots from `rbp`.
 const RBP: Reg = 5;
-/// How many instructions into the row its prologue spills its arguments.
 const PROLOGUE: usize = 32;
 
-/// The channel list's row renderer, and where the channel's name joins it.
-///
-/// The row builds the name element with an id of its own (`ch-name`, keyed by
-/// the channel id it reads from a frame slot) and hands it to mana-html's
-/// `ListItem` label setter, `(sret, item, &name) -> ListItem`, which converts
-/// it into the `AnyElement` kept in one of the item's slots.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct ChannelRow {
     pub func: usize,
-    /// The one call setting a `ListItem` label in the row.
     pub site: usize,
     pub setter: usize,
-    /// What the island hands the detour, which the slot is read from.
     pub frame: Frame,
-    /// `[frame+channel]` is the row's channel id.
     pub channel: usize,
-    /// `frame+name` is the name the setter is handed, from which arm64's
-    /// entry hook on the setter finds the frame.
     pub name: usize,
-    /// The label's `AnyElement` in the list item the setter returns.
     pub label: usize,
-    /// Where the row keeps its `window` and `cx`, when its prologue spills
-    /// them as decoded.
     pub args: Option<RenderArgs>,
-    /// Where the row sets the item's start slot, which holds the channel's
-    /// type icon, when found. Win64 only.
     pub start: Option<StartSlot>,
 }
 
-/// The row's call to the `ListItem` setter that stores the start slot,
-/// `(sret, item, &element) -> ListItem` like the label's, after the label.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct StartSlot {
     pub site: usize,
-    /// The slot's `AnyElement` in the list item the setter returns.
     pub slot: usize,
 }
 
-/// Where the row's prologue spills `RenderOnce::render(self, window, cx)`'s
-/// last two arguments.
-///
-/// `[frame+window]` is the `&mut Window` and `[frame+app]` the `&mut App`
-/// rendering the channel list, unchanged up to the label call.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct RenderArgs {
     pub window: usize,
     pub app: usize,
 }
 
-/// Finds [`ChannelRow`] from the row's `sidebar-channel` id.
-///
-/// ```text
-/// mov rcx,[rbp+channel]
-/// lea rdx,["ch-name"]
-/// mov [rax+18h],rdx
-/// mov [rax+8],rcx
-/// ```
 pub fn channel_row(ix: &Index<'_>) -> Found<ChannelRow> {
-    // A second view keys its element by the same id but builds no name label.
     crate::locate::one_decoded("channel row", ix.literal(CHANNEL_ROW_ID), |func| {
         if ix.isa == (Isa::X86_64 { win64: true }) {
             frame_row(ix, func)
@@ -726,7 +579,6 @@ pub fn channel_row(ix: &Index<'_>) -> Found<ChannelRow> {
     })
 }
 
-/// [`channel_row`] for Win64 frames addressed from `rbp`.
 fn frame_row(ix: &Index<'_>, func: Func<'_>) -> Found<ChannelRow> {
     let steps = func.steps();
     let names = ix.text(CHANNEL_NAME_ID);
@@ -800,16 +652,8 @@ fn frame_row(ix: &Index<'_>, func: Func<'_>) -> Found<ChannelRow> {
     })
 }
 
-/// The channel id's offset in its `ElementId` below the name's pointer.
 const CHANNEL_BELOW_NAME: isize = 0x10;
 
-/// [`channel_row`] for frames addressed from the stack pointer, System V's
-/// and arm64's, whose outlined stubs store the id's fields straight to `sp`.
-///
-/// The row stores the `ch-name` literal into the name's id and the channel id
-/// it loaded from a stack slot 16 bytes below it, then hands the label setter
-/// three stack slots, the name last. Slots are relative to the stack pointer
-/// at that call.
 fn stack_row(ix: &Index<'_>, func: Func<'_>) -> Found<ChannelRow> {
     let steps = func.flat_steps();
     let names = ix.text(CHANNEL_NAME_ID);
@@ -912,18 +756,10 @@ fn stack_row(ix: &Index<'_>, func: Func<'_>) -> Found<ChannelRow> {
     })
 }
 
-/// What one walk over a row addressing its frame from the stack pointer finds,
-/// each with its step's index and slots relative to the stack pointer on
-/// entry.
 struct FrameAccesses {
-    /// 8-byte register stores, with the value stored.
     stores: Vec<(usize, isize, Val)>,
-    /// Every write and its bytes, 0 for taking a slot's address.
     writes: Vec<(usize, isize, isize)>,
-    /// Stores of what an argument register held on entry, with the register.
     spills: Vec<(usize, Reg, isize)>,
-    /// Direct calls with the stack pointer and the return slot, first and
-    /// second slot arguments.
     calls: Vec<(usize, usize, Val, [Option<Val>; 3])>,
 }
 
@@ -1001,8 +837,6 @@ fn frame_accesses(ix: &Index<'_>, steps: &[Step], args: [Reg; 2]) -> FrameAccess
     found
 }
 
-/// Where the row's prologue spills its third and fourth arguments, both left
-/// alone up to the label call at `call_at`.
 fn render_args(ix: &Index<'_>, steps: &[Step], call_at: usize) -> Option<RenderArgs> {
     let spill = |arg| {
         let reg = ix.isa.arg(arg)?;
@@ -1028,10 +862,6 @@ fn render_args(ix: &Index<'_>, steps: &[Step], call_at: usize) -> Option<RenderA
     })
 }
 
-/// The one `ListItem` label setter call in the row, after the channel id's
-/// store at `stored_at`, with the label's field. The call must pass three
-/// frame slots, the third the name built after its id, and nothing from the
-/// channel id's load at `loaded_at` to the call may change its `slot`.
 fn label_call(
     ix: &Index<'_>,
     steps: &[Step],
@@ -1062,9 +892,6 @@ fn label_call(
         })
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| format!("the label call at {:#x} passes no frame slots", call.at))?;
-    // The name element is built by a call after its id, into the slot the
-    // setter is handed. Before 2.0.3 it is the first call after the id; 2.0.3
-    // builds it elsewhere first and may wrap it into that slot.
     let first = ix.isa.arg(0).ok_or("no first argument register")?;
     let built = (stored_at + 1..call_at)
         .any(|at| flow::calls(&steps[at]) && frame_arg(ix, steps, at, first) == Some(args[2]));
@@ -1083,8 +910,6 @@ fn label_call(
     Ok((call_at, label, args[2]))
 }
 
-/// The index of the instruction that last set `reg` before `at`, or `None`
-/// when a call clobbering it comes first or nothing does within [`TRACE`].
 fn setter_of(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<usize> {
     let bit = 1 << reg;
     let clobbered = ix.isa.caller_saved() & bit != 0;
@@ -1097,8 +922,6 @@ fn setter_of(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<usiz
     })?
 }
 
-/// The frame slot whose address `reg` holds at `at`: `lea reg,[rbp+slot]`,
-/// directly or through one `mov`.
 fn frame_arg(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<isize> {
     let set = setter_of(ix, steps, at, reg)?;
     match steps[set].op {
@@ -1115,8 +938,6 @@ fn frame_arg(ix: &Index<'_>, steps: &[Step], at: usize, reg: Reg) -> Option<isiz
     }
 }
 
-/// Whether `step` writes the 8-byte frame slot at `slot` or takes its
-/// address.
 fn touches_slot(step: &Step, slot: usize) -> bool {
     let Ok(slot) = isize::try_from(slot) else {
         return true;
@@ -1141,16 +962,11 @@ fn touches_slot(step: &Step, slot: usize) -> bool {
     }
 }
 
-/// The item slot `setter` stores the label in, when it is a `ListItem` label
-/// setter: a short function naming `list_item.rs` in a panic location that
-/// saves the item it gets, takes the address of one field of it, and returns
-/// the `sret` it was handed.
 fn label_slot(ix: &Index<'_>, setter: usize) -> Option<usize> {
     let func = ix.func(setter).ok()?;
     if func.size() > MAX_LABEL_SETTER {
         return None;
     }
-    // macOS builds can load the location in an outlined stub.
     let named = func.flat_steps().iter().any(|step| {
         let (Op::Addr { target, .. } | Op::Global { target, .. }) = step.op else {
             return false;
@@ -1167,16 +983,11 @@ fn label_slot(ix: &Index<'_>, setter: usize) -> Option<usize> {
     win64_field(ix, &func).map(|setter| setter.field)
 }
 
-/// The field a Win64 `ListItem` setter stores in, and the function it drops
-/// the field's old value with where it calls one.
 struct SetterField {
     field: usize,
     drop: Option<usize>,
 }
 
-/// A Win64 `ListItem` setter's field: a function that saves the item it
-/// gets, takes the address of one field of it, drops what the field held,
-/// and returns the `sret` it was handed.
 fn win64_field(ix: &Index<'_>, func: &Func<'_>) -> Option<SetterField> {
     let steps = func.steps();
     if !returns_sret(ix, &steps) {
@@ -1227,8 +1038,6 @@ fn win64_field(ix: &Index<'_>, func: &Func<'_>) -> Option<SetterField> {
     Some(SetterField { field, drop })
 }
 
-/// The Win64 channel row's start slot, or why it is not found, which
-/// [`channel_row`] leaves out of its result: the row works without it.
 pub fn channel_row_start(ix: &Index<'_>) -> Found<StartSlot> {
     let row = channel_row(ix)?;
     let steps = ix.func(row.func)?.steps();
@@ -1239,10 +1048,6 @@ pub fn channel_row_start(ix: &Index<'_>) -> Found<StartSlot> {
     start_slot_call(ix, &steps, label_at, row.setter, row.label)
 }
 
-/// The row's one call after the label's at `label_at` to a `ListItem` setter
-/// that stores an element like the label's, by dropping its field's old value
-/// with the function the label setter uses, into another field: the start
-/// slot holding the channel's type icon. Its site and the field.
 fn start_slot_call(
     ix: &Index<'_>,
     steps: &[Step],
@@ -1282,8 +1087,6 @@ fn start_slot_call(
     })
 }
 
-/// Whether the one `ret` in `steps` returns the `sret` the function got,
-/// kept in a callee-saved register across its calls.
 fn returns_sret(ix: &Index<'_>, steps: &[Step]) -> bool {
     let rets = steps
         .iter()
@@ -1306,9 +1109,6 @@ fn returns_sret(ix: &Index<'_>, steps: &[Step]) -> bool {
     )
 }
 
-/// The one field of the item a System V or arm64 label setter takes the
-/// address of, to drop the old label in place. The item stays in a
-/// callee-saved register, where Win64 spills it.
 fn item_field(ix: &Index<'_>, func: &Func<'_>) -> Option<usize> {
     let steps = func.flat_steps();
     let held = holders(ix.isa, &steps, ix.isa.slot_arg(0)?);

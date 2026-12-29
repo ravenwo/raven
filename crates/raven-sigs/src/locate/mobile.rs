@@ -1,5 +1,3 @@
-//! Locators for the Android and iOS hosts, one Rust tree.
-
 use memchr::memmem;
 use raven_hook::arm64::Insn;
 
@@ -10,9 +8,6 @@ use crate::{
     one,
 };
 
-/// The access gate's two evaluators, which open it when both return
-/// `Some(true)`. They share a body: compare the gate state with 2, read a
-/// flag byte off the first argument, and return 2 (`None`) early.
 pub fn access_gate(ix: &Index<'_>) -> Found<[usize; 2]> {
     const HEAD: usize = 14;
     let this = ix.isa.arg(0).ok_or("no first argument register")?;
@@ -28,7 +23,6 @@ pub fn access_gate(ix: &Index<'_>) -> Found<[usize; 2]> {
         flow::walk(ix.isa, head, |at, step, regs| {
             flags[at] = match step.op {
                 Op::Load { base, size: 1, .. } => base == this,
-                // Past 4095 the flag's offset goes in a register.
                 Op::LoadIndexed {
                     base,
                     index,
@@ -59,17 +53,6 @@ pub fn access_gate(ix: &Index<'_>) -> Found<[usize; 2]> {
     }
 }
 
-/// The host's client-access evaluator.
-///
-/// It returns `None` (2) early while the gate state is unset, then reads the
-/// `2026-11-phoenix-app-access` experiment and returns `Some(allowed)`. The
-/// patcher rewrites it to return `Some(true)` on disk, and the Android runtime
-/// hooks it in memory, so this reads the same function on both.
-///
-/// Through 359201 the body loaded the experiment name as a `{ptr, len}` table
-/// slot, 359206 built that slice from the string inline. 359211 looks the
-/// experiment up by id with no load of the name, so the name no longer reaches
-/// the evaluator and [`by_prelude`] matches it by its guard prelude instead.
 pub fn access_evaluator(ix: &Index<'_>) -> Found<usize> {
     const EXPERIMENT: &[u8] = b"2026-11-phoenix-app-access";
     let width = ix.image.pointer_width;
@@ -120,21 +103,8 @@ pub fn access_evaluator(ix: &Index<'_>) -> Found<usize> {
     }
 }
 
-/// Finds the client-access evaluator by shape for builds whose evaluator no
-/// longer loads the experiment name (359211 and later).
-///
-/// A small dispatcher enters on the gate-state guard, forwards to the evaluator,
-/// and maps its result. The evaluator opens with a frame push, does the
-/// experiment lookup, and returns `None` while the gate state is unset, so the
-/// dispatcher's entry guard finds the dispatcher and its one call names the
-/// evaluator. The patcher's on-disk rewrite and the runtime hook both target the
-/// evaluator, matching what the name anchor returned on earlier builds. The call
-/// is read off the dispatcher's own steps, since a patched APK's evaluator opens
-/// with `mov w0, #1; ret` and [`Func::calls`] drops that as an outlined stub.
 fn by_prelude(ix: &Index<'_>) -> Found<usize> {
     let arg0 = ix.isa.arg(0).ok_or("no first argument register")?;
-    // Thumb leaves its compares undecoded, so the arm64 override check (`cmn x,
-    // #1`, a compare with the wrapped -1) has no Thumb counterpart here.
     let entry_guard = move |steps: &[Step]| match ix.isa {
         Isa::Aarch64 => {
             let gate = matches!(steps.first().map(|step| step.op), Some(Op::Load { base, size: 8, .. }) if base == arg0)
@@ -194,9 +164,6 @@ fn by_prelude(ix: &Index<'_>) -> Found<usize> {
     }
 }
 
-/// Whether `func`'s first steps, before any call, return `mov <ret>, #2;
-/// ret` inline (Thumb-2 skips over it) or branch to it (arm64 keeps it past
-/// the body).
 fn returns_none_early(ix: &Index<'_>, func: &Func<'_>) -> bool {
     const HEAD: usize = 24;
     let ret = ix.isa.ret();
@@ -217,12 +184,6 @@ fn returns_none_early(ix: &Index<'_>, func: &Func<'_>) -> bool {
     })
 }
 
-/// The iOS build expiry check, which writes `Valid` (0), `ExpiringSoon` (1)
-/// or `Expired` (2) to its `sret` return slot.
-///
-/// Anchored from the disconnect helper that logs `"build expired:
-/// disconnecting"`: its first call is the expiry coordinator, which evaluates
-/// the current status into its own `sret` slot by calling this leaf evaluator.
 pub fn build_expiry(ix: &Index<'_>) -> Found<usize> {
     let disconnect = ix
         .literal(b"build expired: disconnecting")
@@ -240,9 +201,6 @@ pub fn build_expiry(ix: &Index<'_>) -> Found<usize> {
     forwarded.sort_unstable();
     forwarded.dedup();
     let evaluator = if forwarded.is_empty() {
-        // If the coordinator stops forwarding its own `sret` directly (for
-        // example by evaluating into a stack temp), pick the unique leaf callee
-        // that writes a discriminant to `[sret]`.
         let mut leaves = check.calls();
         leaves.sort_unstable();
         leaves.dedup();
@@ -267,8 +225,6 @@ fn is_leaf(func: &Func<'_>) -> bool {
     func.calls().is_empty() && !func.steps().iter().any(flow::calls)
 }
 
-/// Whether `func` stores a 1- or 4-byte discriminant at offset 0 of its `sret`
-/// slot (matching the `str wzr, [x8]; ret` patch).
 fn writes_discriminant(ix: &Index<'_>, func: &Func<'_>) -> bool {
     let sret = ix.isa.sret();
     let mut writes = false;
@@ -294,12 +250,6 @@ fn writes_discriminant(ix: &Index<'_>, func: &Func<'_>) -> bool {
 
 const NOP: u32 = 0xD503_201F;
 
-/// The media viewer's gate on its favorite star.
-///
-/// The gate skips still images (kind 0, not animated) and plain videos
-/// (kind 1) and flags GIF videos (kind 2). Patching both skips to `nop` and
-/// the flag to `kind >= 1` gives them the star, plain videos saved as videos.
-/// On already patched code every patch's shipped bytes equal its patched ones.
 pub fn viewer_star(ix: &Index<'_>) -> Found<[CodePatch; 4]> {
     if ix.isa != Isa::Aarch64 {
         return Err("the viewer star patches are arm64 code".to_owned());
@@ -320,7 +270,6 @@ pub fn viewer_star(ix: &Index<'_>) -> Found<[CodePatch; 4]> {
             _ => None,
         })
         .ok_or("media viewer star is not an address load")?;
-    // 358204 moved the gate into a function the viewer calls before the star.
     let callees = steps.iter().filter_map(|s| match s.op {
         Op::Call(target) if s.at < star => ix.func(target).ok().map(|func| func.steps()),
         _ => None,
@@ -340,14 +289,10 @@ pub fn viewer_star(ix: &Index<'_>) -> Found<[CodePatch; 4]> {
     let (cmp, cset) = video_flag(ix, &body[merge..], kind)?;
     let video = match video {
         VideoSkip::Taken(at) => CodePatch::at(ix, at, &NOP.to_le_bytes())?,
-        // `b.ne merge` with its condition set to `al` always takes it.
         VideoSkip::Around(at) => CodePatch::at(ix, at, &((word(at)? & !0xF) | 0xE).to_le_bytes())?,
     };
-    // `subs wzr, wK, #imm`: imm12 sits at bits 10..22.
     let cmp_one = (word(cmp)? & !(0xFFF << 10)) | (1 << 10);
-    // `cset wV, eq` is `csinc wV, wzr, wzr, ne`; `hs` inverts to `lo` (3).
     let cset_hs = (word(cset)? & !(0xF << 12)) | (3 << 12);
-    // The flag first, so a video never reaches the star before it is one.
     Ok([
         CodePatch::at(ix, cmp, &cmp_one.to_le_bytes())?,
         CodePatch::at(ix, cset, &cset_hs.to_le_bytes())?,
@@ -356,24 +301,17 @@ pub fn viewer_star(ix: &Index<'_>) -> Found<[CodePatch; 4]> {
     ])
 }
 
-/// How the video arm of [`viewer_star`]'s gate skips plain videos.
 #[derive(Clone, Copy)]
 enum VideoSkip {
-    /// `b.eq none; b merge`
     Taken(usize),
-    /// `b.ne merge; b none`
     Around(usize),
 }
 
-/// The kind tests of [`viewer_star`]'s gate, as `(kind register, merge's
-/// index in steps, video skip, still skip)`. Inline, `frame` holds the stack
-/// pointer the kinds are read from and the star load the gate precedes.
 fn star_gates(
     steps: &[Step],
     frame: Option<(Reg, usize)>,
 ) -> impl Iterator<Item = (Reg, usize, VideoSkip, usize)> {
     let index_of = |at: usize| steps.iter().position(|s| s.at == at);
-    // The same register, or one copied from the other before `end`.
     let same = move |one: Reg, other: Reg, end: usize| {
         one == other
          || steps[..end].iter().any(|s| {
@@ -393,7 +331,6 @@ fn star_gates(
         if frame.is_some_and(|(sp, _)| base != sp) {
             return None;
         }
-        // Register copies may sit between the load and its test.
         let test = steps[at + 1..]
             .iter()
             .position(|s| !matches!(s.op, Op::Move { .. }))?
@@ -410,8 +347,6 @@ fn star_gates(
         if rt != kind {
             return None;
         }
-        // The video arm: `cmp wK, #1; b.eq none; ...; b merge` or
-        // `cmp wK, #1; b.ne merge; b none`.
         let rest = &steps[test + 1..(test + 12).min(steps.len())];
         let cmp = rest
             .iter()
@@ -425,7 +360,6 @@ fn star_gates(
         let video = rest[branch];
         let after = &rest[branch + 1..];
         let (none, merge, skip) = match video.native {
-            // `b.eq none`, or the `nop` [`viewer_star`] puts there.
             Native::Arm64(Insn::BCond { cond: 0, .. } | Insn::Other(NOP)) => {
                 let Op::Jump(jump) = after
                     .iter()
@@ -440,7 +374,6 @@ fn star_gates(
                 };
                 (none, jump, VideoSkip::Taken(video.at))
             }
-            // `b.ne merge`, or `b.al merge` once patched.
             Native::Arm64(Insn::BCond {
                 cond: 1 | 0xE,
                 target,
@@ -468,9 +401,6 @@ fn star_gates(
     })
 }
 
-/// The image arm of [`viewer_star`]'s gate, which tests the animated byte
-/// just below the kind and skips stills to `none` (or holds the patched
-/// `nop`), as `(the byte's base, its offset, the skip)`.
 fn still_skip(arm: &[Step], none: Option<usize>) -> Option<(Reg, isize, usize)> {
     let (animated, base, below) = arm.iter().take(2).find_map(|s| match s.op {
         Op::Load {
@@ -510,9 +440,6 @@ fn still_skip(arm: &[Step], none: Option<usize>) -> Option<(Reg, isize, usize)> 
     tests.then_some((base, below, arm[still].at))
 }
 
-/// `cmp wK, #2; ...; cset wV, eq` with no other flag reader before the next
-/// call, as `(cmp, cset)`, else the `cmp wK, #1; ...; cset wV, hs` it is
-/// patched to.
 fn video_flag(ix: &Index<'_>, steps: &[Step], kind: u8) -> Found<(usize, usize)> {
     let flag = |value: u64, cond: u32| {
         let cset = move |s: &Step| {

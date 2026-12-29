@@ -1,28 +1,13 @@
-//! Locates message arrival and deletion instant-motion call sites for
-//! `no-animation-message-fade`.
-//!
-//! `features_ui::message_arrival::MessageArrival` animates new rows in and
-//! `chat::row_motion` fades deleted rows out. Both call Mana's instant-motion
-//! check (`fn(&App) -> bool`) first and skip their spring when it returns true
-//! (as in an unfocused window). Redirecting only those two call sites skips
-//! message fades without hooking the renders themselves or affecting other
-//! callers of the check.
-
 use crate::{
     Found,
     index::{Func, Index, Isa, Op},
 };
 
-/// Upper bound on the instant-motion check's size (22 bytes on Linux x86-64,
-/// 30 bytes on Windows x86-64).
 const MOST: usize = 0x30;
 
-/// The two call sites to Mana's instant-motion check (`fn(&App) -> bool`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MessageFade {
-    /// Call site in `MessageArrival::render`.
     pub arrival: usize,
-    /// Call site in `chat::row_motion`'s deleted row render.
     pub deletion: usize,
 }
 
@@ -51,8 +36,6 @@ pub fn message_fade(ix: &Index<'_>) -> Found<MessageFade> {
     })
 }
 
-/// The one hookable call to `target` in `func` whose boolean result is
-/// branched on right after.
 fn call_site(ix: &Index<'_>, func: &Func<'_>, target: usize, what: &str) -> Found<usize> {
     let steps = func.steps();
     let sites = steps
@@ -71,9 +54,6 @@ fn call_site(ix: &Index<'_>, func: &Func<'_>, target: usize, what: &str) -> Foun
     crate::only(sites, &format!("{what} instant motion call"))
 }
 
-/// Matches a small function that makes one call and returns a byte loaded from
-/// its return value. Rejecting memory comparisons/tests excludes Reduced
-/// Motion's check, which reads a flag from the window first.
 fn is_instant_check(ix: &Index<'_>, start: usize) -> bool {
     let Some(func) = ix.function(start) else {
         return false;

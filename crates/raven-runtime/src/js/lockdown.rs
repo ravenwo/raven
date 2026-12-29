@@ -1,12 +1,5 @@
-//! Freezes every built-in the plugins share, so one plugin cannot swap
-//! `String.prototype.replace` or `Promise.prototype.then` to read what another
-//! passes through them, and freezes `globalThis` so none can leave anything for
-//! another to pick up.
-
 use rquickjs::{Array, CatchResultExt, Ctx, Function, Object, Value};
 
-/// Built-ins no property path from `globalThis` reaches. An expression a build
-/// of `QuickJS` cannot evaluate names a feature it lacks, and is skipped.
 const HIDDEN: [&str; 12] = [
     "Object.getPrototypeOf(function* () {})",
     "Object.getPrototypeOf(async function () {})",
@@ -23,10 +16,6 @@ const HIDDEN: [&str; 12] = [
     })()",
 ];
 
-/// Inherited properties that code assigns on its own objects, like
-/// `this.name = "MyError"` in an `Error` subclass. Frozen as data, an
-/// assignment would throw, so each becomes an accessor whose setter defines the
-/// property on the object assigned to.
 const ASSIGNED: [(&str, &[&str]); 12] = [
     (
         "Object",
@@ -54,9 +43,6 @@ const ASSIGNED: [(&str, &[&str]); 12] = [
     ("AggregateError", &["constructor", "name", "message"]),
 ];
 
-/// Builds the accessor in JS, since a Rust closure holding the prototype would
-/// keep it alive past the runtime's last collection, which `QuickJS` asserts
-/// on.
 const ACCESSOR: &str = "(define, home, key, original) => ({
    get() { return original; },
    set(value) {
@@ -90,8 +76,6 @@ fn settable<'js>(ctx: &Ctx<'js>, define: &Function<'js>) -> rquickjs::Result<()>
     Ok(())
 }
 
-/// Freezes everything reachable from `globalThis`, the [`HIDDEN`] built-ins
-/// and `extra`, through properties, accessors and prototypes.
 pub fn lockdown<'js>(ctx: &Ctx<'js>, extra: Vec<Value<'js>>) -> rquickjs::Result<()> {
     let object = ctx.globals().get::<_, Object>("Object")?;
     let freeze = object.get::<_, Function>("freeze")?;

@@ -1,18 +1,3 @@
-//! Plugin icons and text after the author's name in message headers
-//! (`raven.ui.addMessageHeaderDecoration`) on Desktop Phoenix.
-//!
-//! Headers are Discord's own `Rc<Node>` trees, not GPUI elements. Each display
-//! mode's header row adds the name wrapper with one `child_node` call, found by
-//! [`header::message_header`]; those calls are pointed at [`name_detour`],
-//! which adds the decorations' icons as Discord's node SVG leaves right after,
-//! and their text as nodes of its own ([`header::node_text`]).
-//!
-//! The header only knows the message id, so a worker looks its author up in
-//! Phoenix's message store once per message.
-//!
-//! A message tint also colors the name: the name producer takes the role color
-//! as an argument ([`header::name_color`]), which a detour swaps for the tint.
-
 use std::{
     collections::HashSet,
     ffi::c_void,
@@ -29,57 +14,32 @@ use crate::{
     members::{HEADERS, MIN_SNOWFLAKE},
 };
 
-/// `child_node(node, child) -> node`, `Rc<Node>` handles in and out.
 type ChildNodeFn = unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void;
-/// `svg_new(out, path ptr, path len, size)`, writing a node SVG leaf.
 type SvgNewFn = unsafe extern "C" fn(*mut u8, *const u8, usize, f32) -> *mut u8;
-/// `push_svg(node, &leaf) -> node`, moving the leaf into a child.
 type PushSvgFn = unsafe extern "C" fn(*mut c_void, *mut u8) -> *mut c_void;
-/// `node_new() -> node`.
 type NodeNewFn = unsafe extern "C" fn() -> *mut c_void;
-/// `text_color(node, rgba) -> node`.
 type TextColorFn = unsafe extern "C" fn(*mut c_void, u32) -> *mut c_void;
-/// `push_text(node, &text) -> node`, moving the text into a child.
 type PushTextFn = unsafe extern "C" fn(*mut c_void, *const SmolStr) -> *mut c_void;
-/// `typography(node, style) -> node`.
 type TypographyFn = unsafe extern "C" fn(*mut c_void, u32) -> *mut c_void;
-/// `scale(px) -> px`.
 type ScaleFn = unsafe extern "C" fn(f32) -> f32;
-/// `skip_second() -> bool` of an inlined scale.
 type SkipFn = unsafe extern "C" fn() -> bool;
-/// `read(setting) -> f32` of an inlined scale.
 type ReadFn = unsafe extern "C" fn(*const c_void) -> f32;
-/// `line_height(node, px) -> node`.
 type LineHeightFn = unsafe extern "C" fn(*mut c_void, f32) -> *mut c_void;
 
-/// Room for the leaf, which is 0x38 bytes on builds so far; a larger one turns
-/// the feature off.
 const LEAF_WORDS: usize = 32;
-/// The box each header icon gets, in px, where the name's line height
-/// ([`header::NameStyle::height`]) is unknown. Icons get the line height
-/// itself: a taller box made the row taller than the name, which the row then
-/// centred at a fractional offset (1.5 device px at 150%), and since GPUI
-/// snaps icons and glyphs to device pixels apart, icons bobbed a pixel against
-/// the name. Plugins place the shape inside it with their SVG's viewBox.
-/// Discord scales node SVG sizes by its zoom itself (the icon measured 1.5
-/// times as large at 150%), so this stays in px where GPUI rows use rems.
 const ICON_SIZE: f32 = 22.0;
-/// One detour per header builder.
 const SITES: usize = header::MAX_HEADER_BUILDERS;
 
 pub struct Symbols {
     nodes: Nodes,
-    /// `[frame+slot]` holds the message id at each site.
     slots: Vec<usize>,
 }
 
-/// Discord's node builders that decorations are drawn with.
 struct Nodes {
     child_node: ChildNodeFn,
     svg_new: SvgNewFn,
     push_svg: PushSvgFn,
     svg_color: usize,
-    /// Absent where [`header::node_text`] missed, so only icons are drawn.
     text: Option<TextFns>,
 }
 
@@ -87,11 +47,9 @@ struct TextFns {
     new: NodeNewFn,
     color: TextColorFn,
     push: PushTextFn,
-    /// Absent where [`header::name_style`] missed, so text keeps GPUI's font.
     style: Option<NameStyle>,
 }
 
-/// The name's typography, set on text so it lines up with the name.
 struct NameStyle {
     typography: TypographyFn,
     style: u32,
@@ -100,7 +58,6 @@ struct NameStyle {
     height: f32,
 }
 
-/// [`header::Scale`] with its functions typed.
 enum Scale {
     Call(ScaleFn),
     Inline {
@@ -112,14 +69,7 @@ enum Scale {
 }
 
 impl Scale {
-    /// `px` at Discord's zoom, as the name's own line height gets it.
-    ///
-    /// # Safety
-    ///
-    /// The functions and settings are the ones the locator found on this
-    /// build, called where Discord's render code calls them.
     unsafe fn apply(&self, px: f32) -> f32 {
-        // SAFETY: forwarded from the caller.
         unsafe {
             match *self {
                 Self::Call(scale) => scale(px),
@@ -141,16 +91,12 @@ impl Scale {
     }
 }
 
-/// The `SmolStr` Discord keeps node text in, built so it owns nothing: up to
-/// 23 bytes inline after the length byte, longer text as a `&'static str`.
 #[repr(C, align(8))]
 struct SmolStr([u8; 24]);
 
 impl SmolStr {
     const INLINE: usize = 23;
     const STATIC: u8 = 0x18;
-    /// Longer text is kept for good, so it is cut to this many bytes, and only
-    /// this many distinct ones are kept before the rest are shortened instead.
     const MAX: usize = 64;
     const MAX_KEPT: usize = 2048;
 
@@ -178,10 +124,8 @@ impl SmolStr {
     }
 }
 
-/// Longer header text, leaked so Discord can borrow it as `&'static str`.
 static KEPT: LazyLock<Mutex<HashSet<&'static str>>> = LazyLock::new(Mutex::default);
 
-/// `text` as `&'static str`, or nothing once `cap` texts are kept.
 fn keep(text: &str, cap: usize) -> Option<&'static str> {
     let mut kept = KEPT.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(&known) = kept.get(text) {
@@ -198,15 +142,12 @@ fn keep(text: &str, cap: usize) -> Option<&'static str> {
 
 static SYMBOLS: OnceLock<Symbols> = OnceLock::new();
 
-/// `Some(Hsla)` as the name producers take the name's color: a `u32` tag, then
-/// the color.
 #[repr(C)]
 struct NameColor {
     tag: u32,
     hsla: [f32; 4],
 }
 
-/// The tint of the message rendering on this thread, as its name's color.
 fn name_tint() -> Option<NameColor> {
     if !accessories::active() {
         return None;
@@ -218,8 +159,6 @@ fn name_tint() -> Option<NameColor> {
     })
 }
 
-/// The name producer up to its color, then the rest of its registers and the
-/// stack words its callers pass, all forwarded untouched.
 type ProducerFn = unsafe extern "C" fn(
     usize,
     usize,
@@ -239,7 +178,6 @@ type ProducerFn = unsafe extern "C" fn(
 
 static PRODUCERS: [OnceLock<ProducerFn>; SITES] = [const { OnceLock::new() }; SITES];
 
-/// Hooks the name producers that take the name's color.
 fn install_name_tint(image: &Image<'static>, producers: &[usize]) {
     let detours: [usize; SITES] = [
         producer_detour::<0> as *const () as usize,
@@ -247,8 +185,6 @@ fn install_name_tint(image: &Image<'static>, producers: &[usize]) {
         producer_detour::<2> as *const () as usize,
     ];
     for ((&producer, detour), orig) in producers.iter().zip(detours).zip(&PRODUCERS) {
-        // SAFETY: runs from `prepare` before Discord threads execute; the detour
-        // forwards every argument register and the stack words callers pass.
         let Some(hooked) = (unsafe {
             crate::hook::<ProducerFn>(
                 image,
@@ -286,12 +222,9 @@ unsafe extern "C" fn producer_detour<const PRODUCER: usize>(
     };
     let tint = std::panic::catch_unwind(name_tint).ok().flatten();
     let color = tint.as_ref().map_or(color, std::ptr::from_ref);
-    // SAFETY: forwards the producer's own arguments, the color swapped for one
-    // of the same layout that outlives the call.
     unsafe { orig(a0, a1, a2, color, a4, a5, s0, s1, s2, s3, s4, s5, s6, s7) }
 }
 
-/// Hooks the header builders' name calls, from `DllMain`.
 pub fn install(image: &Image<'static>, found: Result<Located, String>) {
     let (symbols, sites, frame, tinted) = match found {
         Ok(found) => found,
@@ -311,10 +244,6 @@ pub fn install(image: &Image<'static>, found: Result<Located, String>) {
     }
     let frame = frame.island(raven_hook::x86::Abi::of(image).arg(2));
     for (site, detour) in sites.into_iter().zip(detours) {
-        // SAFETY: runs from `prepare` before Discord threads execute; the island
-        // only sets the third argument register, which the two-argument
-        // `child_node` does not read, and the detour calls `child_node` itself,
-        // stored above.
         match unsafe { image.hook_call(site, &frame, detour) } {
             Ok(target) if target == child_node => {
                 log::info!("desktop headers: hooked the header name @ {site:#x}");
@@ -326,11 +255,8 @@ pub fn install(image: &Image<'static>, found: Result<Located, String>) {
     install_name_tint(image, &tinted);
 }
 
-/// The symbols, the call adding the name in each header builder, what the
-/// detours read the message id from, and the name producers taking a color.
 type Located = (Symbols, Vec<usize>, Frame, Vec<usize>);
 
-/// Finds [`Located`]. Runs before any hook goes in.
 pub fn locate(image: &Image<'_>, ix: &crate::located::LazyIndex<'_>) -> Result<Located, String> {
     let found = crate::located::HEADER.get(ix)?;
     if found.sites.len() > SITES {
@@ -340,9 +266,6 @@ pub fn locate(image: &Image<'_>, ix: &crate::located::LazyIndex<'_>) -> Result<L
     if svg.size > LEAF_WORDS * 8 {
         return Err(format!("the node SVG leaf is {:#x} bytes", svg.size));
     }
-    // SAFETY: decoded from Discord's own calls with these signatures: two
-    // handles; `out`, path and the float size; the handle and the leaf's
-    // address.
     let symbols = unsafe {
         Symbols {
             nodes: Nodes {
@@ -367,15 +290,11 @@ pub fn locate(image: &Image<'_>, ix: &crate::located::LazyIndex<'_>) -> Result<L
     ))
 }
 
-/// Discord's node text builders and the name's typography, as far as they
-/// are found.
 fn text_fns(ix: &crate::located::LazyIndex<'_>) -> Option<TextFns> {
     let text = crate::located::HEADER_TEXT
         .get(ix)
         .inspect_err(|err| log::warn!("desktop headers: {err}, drawing icons only"))
         .ok()?;
-    // macOS picks the name's style with a select `name_style` does not read,
-    // and member rows draw the text at their own size without it.
     #[cfg(x86_desktop)]
     let style = crate::located::NAME_STYLE
         .get(ix)
@@ -383,10 +302,6 @@ fn text_fns(ix: &crate::located::LazyIndex<'_>) -> Option<TextFns> {
         .ok();
     #[cfg(not(x86_desktop))]
     let style = None::<header::NameStyle>;
-    // SAFETY: decoded from Discord's own calls with these signatures: nothing;
-    // a handle and a packed color; a handle and the text's address; a handle
-    // and a style index; a float, or nothing and a setting's address; a handle
-    // and a float.
     unsafe {
         Some(TextFns {
             new: std::mem::transmute::<usize, NodeNewFn>(text.new),
@@ -418,7 +333,6 @@ fn text_fns(ix: &crate::located::LazyIndex<'_>) -> Option<TextFns> {
     }
 }
 
-/// Message id to author id, `0` while the lookup is pending or found nothing.
 static AUTHORS: LazyLock<RwLock<BoundedCache<u64>>> =
     LazyLock::new(|| RwLock::new(BoundedCache::new(MAX_AUTHORS)));
 static RESOLVER: OnceLock<mpsc::Sender<u64>> = OnceLock::new();
@@ -434,9 +348,6 @@ struct Author {
     id: String,
 }
 
-/// Learns the author of the row about to render `message_id` from its live
-/// JSON ([`crate::rows`]), so its header icons draw with it. A new message
-/// renders before Phoenix stores it, where [`author_of`] otherwise reads.
 pub fn rendered(message_id: u64, json: Option<&str>) {
     if !HEADERS.active() || message_id < MIN_SNOWFLAKE {
         return;
@@ -445,7 +356,6 @@ pub fn rendered(message_id: u64, json: Option<&str>) {
         .and_then(|json| serde_json::from_str::<Authored>(json).ok())
         .and_then(|authored| authored.author.id.parse::<u64>().ok());
     let Some(author) = author else {
-        // The store lookup, when Discord's serializer was not found.
         let _ = author_of(message_id);
         return;
     };
@@ -455,7 +365,6 @@ pub fn rendered(message_id: u64, json: Option<&str>) {
     let _ = HEADERS.lookup(author);
 }
 
-/// The author of `message_id`, queueing the store lookup when unknown.
 fn author_of(message_id: u64) -> Option<u64> {
     if let Some(&author) = AUTHORS.read().ok()?.get(message_id) {
         return (author != 0).then_some(author);
@@ -495,7 +404,6 @@ fn resolver() -> &'static mpsc::Sender<u64> {
                     let stored = AUTHORS.write().is_ok_and(|mut map| {
                         map.replace_at(message_id, revision, author).is_some()
                     });
-                    // Queues the decorations, or redraws with ones already known.
                     if stored && HEADERS.lookup(author).is_some() {
                         redraw();
                     }
@@ -505,27 +413,19 @@ fn resolver() -> &'static mpsc::Sender<u64> {
     })
 }
 
-/// Messages whose header rendered while `message-header` decorators were on,
-/// so their decorations draw there and not under the content.
 static WITH_HEADER: LazyLock<RwLock<BoundedCache<()>>> =
     LazyLock::new(|| RwLock::new(BoundedCache::new(MAX_AUTHORS)));
 
-/// Whether anything draws in message headers.
 fn active() -> bool {
     HEADERS.active() || raven_runtime::wasm_decorates(Decoration::MessageHeader)
 }
 
-/// Whether `message_id`'s header rendered, which takes its `message-header`
-/// decorations.
 pub fn has_header(message_id: u64) -> bool {
     WITH_HEADER
         .read()
         .is_ok_and(|seen| seen.contains_key(message_id))
 }
 
-/// What the header decorations drew for `message_id`'s author, then what
-/// `message-header` decorators drew for the message itself, queueing what is
-/// unknown.
 fn drawn_for_message(message_id: u64) -> Vec<RenderedAccessory> {
     if message_id < MIN_SNOWFLAKE {
         return Vec::new();
@@ -548,7 +448,6 @@ fn drawn_for_message(message_id: u64) -> Vec<RenderedAccessory> {
     drawn
 }
 
-/// The icons the header decorations drew for `message_id`'s author.
 #[cfg(arm64_desktop)]
 fn icons_for_message(message_id: u64) -> Vec<(&'static str, Option<u32>)> {
     drawn_for_message(message_id)
@@ -558,18 +457,14 @@ fn icons_for_message(message_id: u64) -> Vec<(&'static str, Option<u32>)> {
         .collect()
 }
 
-/// What the header decorations drew for the author of the message at
-/// `frame`, queueing what is unknown.
 fn drawn(symbols: &Symbols, site: usize, frame: *const u8) -> Vec<RenderedAccessory> {
     let Some(&slot) = symbols.slots.get(site) else {
         return Vec::new();
     };
-    // SAFETY: the builder keeps the message id at `[frame+slot]` at the call.
     let message_id = unsafe { frame.add(slot).cast::<u64>().read_unaligned() };
     drawn_for_message(message_id)
 }
 
-/// Appends `icons` to `node`, each in a `size` px box.
 fn append_icons(
     mut node: *mut c_void,
     svg_new: SvgNewFn,
@@ -581,9 +476,6 @@ fn append_icons(
     for (path, color) in icons {
         let mut leaf = [0u64; LEAF_WORDS];
         let leaf = leaf.as_mut_ptr().cast::<u8>();
-        // SAFETY: `leaf` has room for the node SVG leaf; Discord copies `path`
-        // into its own string, and `push_svg` moves the leaf into the node and
-        // returns the node's handle, which may be a fresh clone.
         unsafe {
             svg_new(leaf, path.as_ptr(), path.len(), size);
             if let Some(argb) = color {
@@ -601,8 +493,6 @@ fn append_icons(
     node
 }
 
-/// Adds `text` to `node` as a node of its own, in the name's typography and
-/// `color` or the header's.
 fn append_text(
     node: *mut c_void,
     child_node: ChildNodeFn,
@@ -611,9 +501,6 @@ fn append_text(
     color: Option<u32>,
 ) -> *mut c_void {
     let text = SmolStr::new(text);
-    // SAFETY: runs on the render thread inside the header builder, where
-    // Discord makes its own nodes; each call takes a live handle and returns
-    // one, and `push_text` moves the 24 bytes of a `SmolStr` that owns nothing.
     unsafe {
         let mut piece = (fns.new)();
         if !piece.is_null()
@@ -640,9 +527,6 @@ fn append_text(
     }
 }
 
-/// `child_node` adding the name wrapper, then the decorations' icons, or
-/// their text where they drew none. The island hands it what the builder's
-/// frame slots are addressed from as `frame`.
 unsafe extern "C" fn name_detour<const SITE: usize>(
     node: *mut c_void,
     child: *mut c_void,
@@ -651,7 +535,6 @@ unsafe extern "C" fn name_detour<const SITE: usize>(
     let Some(symbols) = SYMBOLS.get() else {
         return node;
     };
-    // SAFETY: forwards `child_node`'s own arguments.
     let node = unsafe { (symbols.nodes.child_node)(node, child) };
     if !active() || node.is_null() || frame.is_null() {
         return node;
@@ -668,8 +551,6 @@ unsafe extern "C" fn name_detour<const SITE: usize>(
     )
 }
 
-/// The box header icons get: the name's line height, or [`ICON_SIZE`] where
-/// that is unknown.
 fn header_icon_size(nodes: &Nodes) -> f32 {
     nodes
         .text
@@ -678,9 +559,6 @@ fn header_icon_size(nodes: &Nodes) -> f32 {
         .map_or(ICON_SIZE, |style| style.height)
 }
 
-/// Appends `drawn` to `node` as the member list's name builder hook does, its
-/// icons in `icon_size` px boxes, or leaves it as it is before the header
-/// hooks are in.
 #[cfg(x86_desktop)]
 pub fn append_to_node(
     node: *mut c_void,
@@ -692,12 +570,6 @@ pub fn append_to_node(
     })
 }
 
-/// Appends the decorations' icons to `node` in `icon_size` px boxes, or their
-/// text where they drew none, and returns the node's handle. With
-/// `pad_icons`, icons also get a space after them, before text or whatever
-/// follows: the header's name carries the gap before the next thing in the
-/// row (the guild tag), so icons placed after the name would otherwise touch
-/// it. Member rows space their children themselves.
 fn append_drawn(
     nodes: &Nodes,
     mut node: *mut c_void,
@@ -705,14 +577,10 @@ fn append_drawn(
     icon_size: f32,
     pad_icons: bool,
 ) -> *mut c_void {
-    // The name keeps its own gap, so only text right after other text needs one.
-    // SVG leaves keep none, so icons right after any text get a space first.
     let mut after_text = false;
     let mut after_icons = false;
     let mut first = true;
     for item in drawn {
-        // A tint-only decoration draws nothing here, so it must not change the
-        // spacing around the items that do.
         if item.icons.is_empty() && item.text.is_empty() {
             continue;
         }
@@ -766,8 +634,6 @@ fn append_drawn(
     node
 }
 
-/// Message header decorations on arm64
-/// ([`raven_sigs::locate::header::message_header`]).
 #[cfg(arm64_desktop)]
 pub mod arm64 {
     use std::{cell::Cell, ffi::c_void, sync::OnceLock};
@@ -811,16 +677,13 @@ pub mod arm64 {
 
     struct Symbols {
         orig_name: NameProducerFn,
-        /// Builds on the original `child_node`, which is hooked.
         nodes: Nodes,
-        /// Whether the producer's fourth argument is the name's color.
         tints: bool,
     }
 
     static SYMBOLS: OnceLock<Symbols> = OnceLock::new();
     static CHILD_NODE_ADDR: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
-    /// The `child_node` function this module hooked, or `0` if not installed.
     pub fn child_node_addr() -> usize {
         CHILD_NODE_ADDR.load(std::sync::atomic::Ordering::Acquire)
     }
@@ -829,8 +692,6 @@ pub mod arm64 {
        static LAST_NAME_NODE: Cell<usize> = const { Cell::new(0) };
     }
 
-    /// Clears any pending name node so an unmatched row cannot leak its pointer
-    /// into a later row's `child_node` call.
     pub fn clear_last_name_node() {
         LAST_NAME_NODE.set(0);
     }
@@ -863,7 +724,6 @@ pub mod arm64 {
             log::warn!("desktop headers: no memory for svg_new thunk");
             return;
         };
-        // SAFETY: runs from `prepare` before Discord threads execute.
         let Some(orig_name) = (unsafe {
             crate::hook::<NameProducerFn>(
                 image,
@@ -874,7 +734,6 @@ pub mod arm64 {
         }) else {
             return;
         };
-        // SAFETY: runs from `prepare` before Discord threads execute.
         let Some(orig_child) = (unsafe {
             crate::hook::<ChildNodeFn>(
                 image,
@@ -885,13 +744,10 @@ pub mod arm64 {
         }) else {
             return;
         };
-        // `header::node_text` finds no `node_new` on Windows arm64, and circus
-        // checks it on macOS alone.
         #[cfg(target_os = "macos")]
         let text = text_fns(ix);
         #[cfg(not(target_os = "macos"))]
         let text = None;
-        // SAFETY: `sret_caller` thunk and `push_svg` match Discord's signatures.
         let symbols = unsafe {
             Symbols {
                 orig_name,
@@ -951,8 +807,6 @@ pub mod arm64 {
         let a3 = tint
             .as_ref()
             .map_or(a3, |tint| std::ptr::from_ref(tint).addr());
-        // SAFETY: forwards every register and stack word to the original builder,
-        // the color swapped for one of the same layout that outlives the call.
         let ret = unsafe {
             (symbols.orig_name)(
                 a0, a1, a2, a3, a4, a5, a6, a7, f0, f1, f2, f3, f4, f5, f6, f7, s0, s1, s2, s3, s4,
@@ -965,9 +819,6 @@ pub mod arm64 {
         ret
     }
 
-    /// Appends `drawn` to `node` as the member list's name add hook does, its
-    /// icons in `icon_size` px boxes, or leaves it as it is before the header
-    /// hooks are in.
     pub fn append_to_node(
         node: *mut c_void,
         drawn: Vec<RenderedAccessory>,
@@ -983,7 +834,6 @@ pub mod arm64 {
             return node;
         };
         let node = crate::composer::buttons::arm64_before_child_node(node, child);
-        // SAFETY: forwards `child_node`'s own arguments.
         let node = unsafe { (symbols.nodes.child_node)(node, child) };
         let last = LAST_NAME_NODE.get();
         if last == 0 || child as usize != last {
@@ -1006,8 +856,6 @@ pub mod arm64 {
             header_icon_size(&symbols.nodes),
             icons,
         );
-        // The same space after the icons as `name_detour` leaves before the
-        // guild tag.
         match &symbols.nodes.text {
             Some(fns) if drew && !node.is_null() => {
                 append_text(node, symbols.nodes.child_node, fns, " ", None)
@@ -1033,7 +881,6 @@ mod tests {
         assert_eq!(long.0[0], SmolStr::STATIC);
         let len = usize::from_ne_bytes(long.0[16..].try_into().unwrap());
         let ptr = usize::from_ne_bytes(long.0[8..16].try_into().unwrap()) as *const u8;
-        // SAFETY: the bytes hold an interned `&'static str` of `len` bytes.
         assert_eq!(
             unsafe { std::slice::from_raw_parts(ptr, len) },
             text.as_bytes()

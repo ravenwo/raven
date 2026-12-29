@@ -140,8 +140,6 @@ const CLOSE_GRACE_MS: Dword = 2_000;
 const TERMINATE_TIMEOUT_MS: Dword = 5_000;
 const MAX_RESTART_WAVES: usize = 3;
 
-/// Lets the user open a Phoenix build Raven could not load into, without
-/// Raven's hooks.
 pub fn confirm_plain_launch(build: &str) -> bool {
     const MB_YESNO: u32 = 0x0000_0004;
     const MB_ICONWARNING: u32 = 0x0000_0030;
@@ -153,7 +151,6 @@ pub fn confirm_plain_launch(build: &str) -> bool {
         "Raven could not load into Discord Phoenix build {build}. Discord may be updating, or its installation could not be checked. Raven stays off so no incompatible hooks are loaded.\n\nStart Discord Phoenix without Raven?"
     )));
     let title = wide(OsStr::new("Raven Could Not Start"));
-    // SAFETY: both strings are NUL-terminated and remain alive for this call.
     unsafe {
         MessageBoxW(
             null_mut(),
@@ -172,7 +169,6 @@ struct RunningProcess {
 
 impl Drop for RunningProcess {
     fn drop(&mut self) {
-        // SAFETY: this handle is owned by this value and closed exactly once.
         unsafe { CloseHandle(self.handle) };
     }
 }
@@ -182,12 +178,6 @@ struct CloseWindows {
     requested: Vec<Dword>,
 }
 
-/// Restarts Phoenix processes from this exact installation after confirmation.
-/// Returns whether Raven closed an existing client.
-///
-/// Raven must start a fresh Phoenix process to load its early bootstrap;
-/// launching a second copy while Phoenix is open only forwards to the old,
-/// unmodified instance.
 pub fn close_running_phoenix(executable: &Path) -> io::Result<bool> {
     let mut processes = find_running_phoenix(executable)?;
     if processes.is_empty() {
@@ -200,9 +190,6 @@ pub fn close_running_phoenix(executable: &Path) -> io::Result<bool> {
         ));
     }
 
-    // Phoenix can respawn while it closes. The user's confirmation covers
-    // same-install processes for a short bounded restart window; other Discord
-    // channels and installations never match the executable path below.
     for _ in 0..MAX_RESTART_WAVES {
         if processes.is_empty() {
             return Ok(true);
@@ -216,7 +203,6 @@ pub fn close_running_phoenix(executable: &Path) -> io::Result<bool> {
             process_ids: roots,
             requested: Vec::new(),
         };
-        // SAFETY: the callback uses `context` only for this synchronous call.
         let enumerated =
             unsafe { EnumWindows(post_close, (&mut context as *mut CloseWindows) as isize) };
         if enumerated == 0 {
@@ -240,8 +226,6 @@ pub fn close_running_phoenix(executable: &Path) -> io::Result<bool> {
             if unsafe { WaitForSingleObject(process.handle, 0) } == WAIT_OBJECT_0 {
                 continue;
             }
-            // The user confirmed that Raven may end this Phoenix session. This
-            // handles Phoenix's close-to-tray behavior after a brief clean exit.
             if unsafe { TerminateProcess(process.handle, 0xE000_0003) } == 0
                 && unsafe { WaitForSingleObject(process.handle, 0) } != WAIT_OBJECT_0
             {
@@ -287,7 +271,6 @@ fn confirm_phoenix_restart() -> bool {
         "Discord Phoenix is already running. Raven must close it and start a fresh session to load its settings and plugins.\n\nThis ends active calls and may discard unsent messages. Continue?",
     ));
     let title = wide(OsStr::new("Restart Phoenix with Raven"));
-    // SAFETY: both strings are NUL-terminated and remain alive for this call.
     unsafe {
         MessageBoxW(
             null_mut(),
@@ -299,15 +282,10 @@ fn confirm_phoenix_restart() -> bool {
 }
 
 unsafe extern "system" fn post_close(window: Handle, data: isize) -> Bool {
-    // SAFETY: `EnumWindows` receives the live pointer created above and calls
-    // back synchronously before `close_running_phoenix` returns.
     let context = unsafe { &mut *(data as *mut CloseWindows) };
     let mut process_id = 0;
-    // SAFETY: the output pointer refers to this callback's initialized local.
     unsafe { GetWindowThreadProcessId(window, &mut process_id) };
     if context.process_ids.contains(&process_id) {
-        // SAFETY: WM_CLOSE carries no pointer payload. Posting avoids blocking
-        // Raven on a hung Phoenix window procedure.
         if unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } != 0
             && !context.requested.contains(&process_id)
         {
@@ -319,8 +297,6 @@ unsafe extern "system" fn post_close(window: Handle, data: isize) -> Bool {
 
 fn find_running_phoenix(executable: &Path) -> io::Result<Vec<RunningProcess>> {
     let expected = std::fs::canonicalize(executable)?;
-    // SAFETY: a process snapshot needs no additional lifetime management
-    // beyond the matching CloseHandle below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(SNAPSHOT_PROCESSES, 0) };
     if snapshot as isize == -1 {
         return Err(io::Error::last_os_error());
@@ -337,7 +313,6 @@ fn find_running_phoenix(executable: &Path) -> io::Result<Vec<RunningProcess>> {
         flags: 0,
         executable: [0; 260],
     };
-    // SAFETY: `entry` has the documented PROCESSENTRY32W layout and size.
     let mut found = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
     let mut processes = Vec::new();
     while found {
@@ -349,7 +324,6 @@ fn find_running_phoenix(executable: &Path) -> io::Result<Vec<RunningProcess>> {
                 .unwrap_or(260)],
         );
         if image_name.eq_ignore_ascii_case("Discord.exe") {
-            // SAFETY: the access mask requests image-path, termination, and wait rights.
             let process = unsafe {
                 OpenProcess(
                     PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE,
@@ -360,7 +334,6 @@ fn find_running_phoenix(executable: &Path) -> io::Result<Vec<RunningProcess>> {
             if !process.is_null() {
                 let mut path = vec![0u16; 32_768];
                 let mut size = path.len() as Dword;
-                // SAFETY: `path` has `size` writable UTF-16 elements.
                 let queried =
                     unsafe { QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut size) }
                         != 0;
@@ -382,18 +355,11 @@ fn find_running_phoenix(executable: &Path) -> io::Result<Vec<RunningProcess>> {
                             handle: process,
                         });
                     } else {
-                        // SAFETY: this process did not match Phoenix's exact
-                        // installation and its temporary handle is no longer used.
                         unsafe { CloseHandle(process) };
                     }
                 } else {
                     let error = io::Error::last_os_error();
-                    // SAFETY: the failed query leaves the temporary handle ours.
                     unsafe { CloseHandle(process) };
-                    // Do not launch a second copy if a Phoenix-named process
-                    // cannot be inspected safely.
-                    // System processes with another executable path are not
-                    // targeted by Raven.
                     if entry.process_id != 0 {
                         unsafe { CloseHandle(snapshot) };
                         drop(processes);
@@ -418,17 +384,13 @@ fn find_running_phoenix(executable: &Path) -> io::Result<Vec<RunningProcess>> {
                 ));
             }
         }
-        // SAFETY: advances the initialized process entry in the snapshot.
         found = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
     }
-    // SAFETY: the snapshot handle was returned by CreateToolhelp32Snapshot.
     unsafe { CloseHandle(snapshot) };
 
     Ok(processes)
 }
 
-/// Checks whether this exact Phoenix installation already has a process.
-/// It requests query rights only and never closes or modifies the process.
 pub fn phoenix_is_running(executable: &Path) -> io::Result<bool> {
     let expected = std::fs::canonicalize(executable)?;
     let snapshot = unsafe { CreateToolhelp32Snapshot(SNAPSHOT_PROCESSES, 0) };
@@ -538,14 +500,10 @@ mod tests {
     }
 }
 
-/// Starts a verified Phoenix build with Raven loaded before its entry point.
-/// Phoenix is created suspended and Windows runs the queued `LoadLibraryW`
-/// APC on its main thread before Phoenix starts initializing.
 pub fn launch_with_module(executable: &Path, module: &Path) -> io::Result<()> {
     launch_impl(executable, module, None, &[])
 }
 
-/// Starts Phoenix with Raven loaded and forwards arguments from its shortcut.
 pub fn launch_with_module_args(
     executable: &Path,
     module: &Path,
@@ -569,8 +527,6 @@ pub struct LoaderBenchmark {
     pub samples: usize,
 }
 
-/// Compares plain and injected disposable Raven processes to estimate the
-/// loader's process-start overhead without launching Discord Phoenix.
 pub fn benchmark_module(
     executable: &Path,
     module: &Path,
@@ -670,8 +626,6 @@ fn run_plain_probe(executable: &Path) -> io::Result<std::time::Duration> {
     Ok(started.elapsed())
 }
 
-/// Starts Phoenix suspended, queues Raven's loader, and waits for the in-process
-/// runtime to report that initialization completed or failed.
 pub fn launch_with_module_ready(
     executable: &Path,
     module: &Path,
@@ -892,7 +846,6 @@ fn terminate_and_close(process: &mut CreatedProcess, exit_code: Dword) {
     close_process_info(process);
 }
 
-/// Exercises the Raven DLL against a disposable Raven process, not Discord.
 pub fn smoke_test_module(executable: &Path, module: &Path) -> io::Result<()> {
     run_raven_probe(executable, module).map(|_| ())
 }
@@ -964,8 +917,6 @@ fn launch_impl(
         if probe_argument.is_some() {
             unsafe { TerminateProcess(process_info.process, 0xE000_0001) };
         } else {
-            // Let Phoenix start without Raven if the native bootstrap cannot
-            // be queued, instead of leaving a suspended process behind.
             let resumed = unsafe { ResumeThread(process_info.thread) };
             if resumed == Dword::MAX {
                 unsafe { TerminateProcess(process_info.process, 0xE000_0001) };
@@ -1087,13 +1038,9 @@ unsafe fn queue_load(process: Handle, thread: Handle, module: &Path) -> io::Resu
         unsafe { VirtualFreeEx(process, remote, 0, MEM_RELEASE) };
         return Err(error);
     }
-    // The small path buffer stays allocated until Phoenix exits. Windows
-    // invokes the APC before the main entry point, and freeing it from the
-    // launcher earlier would race the target's loader.
     Ok(())
 }
 
-/// Rejects architecture mismatches before Raven starts the client.
 pub fn verify_x64_pe(path: &Path) -> io::Result<()> {
     let mut file = std::fs::File::open(path)?;
     file.seek(SeekFrom::Start(0x3c))?;
@@ -1111,10 +1058,8 @@ pub fn verify_x64_pe(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Whether the current process mapped Raven's in-process module.
 pub fn loader_module_loaded() -> bool {
     let name = wide(OsStr::new("raven_loader.dll"));
-    // SAFETY: the name is a valid NUL-terminated UTF-16 string.
     !unsafe { GetModuleHandleW(name.as_ptr()) }.is_null()
 }
 

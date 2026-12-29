@@ -1,8 +1,3 @@
-//! Linux desktop backend through the usual freedesktop command-line helpers,
-//! so the crate links nothing beyond libc. The pointer comes from the hooks
-//! the runtime hands in (see `set_pointer_source`), since nothing answers it
-//! for a native Wayland surface, and Discord's window size is unknown.
-
 use std::{
     collections::HashMap,
     env,
@@ -15,14 +10,8 @@ use std::{
 
 use crate::{Ask, Autostart, DesktopHost, Error, NotifyCaps, Pick, Pointer, Progress, TrayAction};
 
-/// The servers known to update a notification in place with the `value`
-/// hint: dunst and swaync draw it as a bar, Plasma (6.7) shows only the
-/// changing status text. GNOME Shell ignores the hint, and the rest are
-/// unknown, so they get Raven's own bar instead.
 const PROGRESS_SERVERS: [&str; 3] = ["Plasma", "dunst", "swaync"];
 
-/// A shown notification: its id on the server, and the `notify-send` still
-/// waiting for a press on it.
 struct Shown {
     id: u32,
     waiting: Option<Arc<Mutex<Option<Child>>>>,
@@ -34,8 +23,6 @@ fn shown() -> MutexGuard<'static, Option<HashMap<String, Shown>>> {
     SHOWN.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The server's id for `tag`'s notification, after stopping the `notify-send`
-/// waiting on it, so a press on its replacement reaches only one of them.
 fn replace(tag: &str) -> Option<u32> {
     let shown = shown().as_mut()?.remove(tag)?;
     if let Some(waiting) = shown.waiting
@@ -56,9 +43,6 @@ fn remember(tag: &str, id: u32, waiting: Option<Arc<Mutex<Option<Child>>>>) {
         .insert(tag.to_owned(), Shown { id, waiting });
 }
 
-/// `notify-send` 0.7.9 added `--print-id` and `--replace-id` and 0.7.10
-/// `--action`; the server then decides: buttons when it lists `actions`, a
-/// bar when it is one of [`PROGRESS_SERVERS`].
 fn notify_caps() -> NotifyCaps {
     static CAPS: OnceLock<NotifyCaps> = OnceLock::new();
     *CAPS.get_or_init(|| {
@@ -92,7 +76,6 @@ fn notify_caps() -> NotifyCaps {
             ]))
             .unwrap_or_default()
         };
-        // `(['body', 'actions', ...],)` and `('Plasma', 'KDE', '6.2.0', '1.2')`.
         let listed = call("GetCapabilities");
         let server = call("GetServerInformation");
         let name = server
@@ -109,7 +92,6 @@ fn notify_caps() -> NotifyCaps {
     })
 }
 
-/// `notify-send` with `flags`, in place of `tag`'s notification if it shows.
 fn notify_send(tag: &str, flags: Vec<String>, title: &str, body: &str) -> Command {
     let mut send = Command::new("notify-send");
     send.args(["--app-name=Raven", "--print-id"]).args(flags);
@@ -120,8 +102,6 @@ fn notify_send(tag: &str, flags: Vec<String>, title: &str, body: &str) -> Comman
     send
 }
 
-/// Shows `ask` and reads the pressed button's id from `notify-send`, which
-/// waits for it. The id comes first.
 fn ask(ask: &Ask<'_>) -> bool {
     let mut flags = vec!["--expire-time=0".to_owned()];
     flags.extend(
@@ -166,8 +146,6 @@ fn ask(ask: &Ask<'_>) -> bool {
         .is_ok()
 }
 
-/// Shows or updates `progress` with the `value` hint. Transient, so the
-/// server's history keeps none of its steps.
 fn progress(progress: &Progress<'_>) -> bool {
     #[expect(
         clippy::cast_possible_truncation,
@@ -193,12 +171,6 @@ fn progress(progress: &Progress<'_>) -> bool {
     output.status.success() && id.is_some()
 }
 
-/// The tray icon as an `AppIndicator` (`StatusNotifierItem`, which KDE shows
-/// natively and GNOME with its `AppIndicator` extension), run by the system
-/// Python's GTK bindings so Discord's process loads no GTK. Takes the icon,
-/// then one label per [`TrayAction::MENU`] entry, empty for a separator.
-/// Prints the index of each clicked entry and exits when its stdin closes,
-/// which is when Discord exits.
 const TRAY_PY: &str = r#"
 import sys, gi
 gi.require_version("Gtk", "3.0")
@@ -240,8 +212,6 @@ fn pipe_to(mut command: Command, text: &str) -> bool {
     child.wait().is_ok_and(|status| status.success()) && written
 }
 
-/// Spawns `command` and waits for it on a background thread, so it never
-/// lingers as a zombie on Unix.
 fn spawn_reaped(command: &mut Command) -> Result<(), Error> {
     let mut child = command.spawn().map_err(|err| Error::Platform {
         message: format!("{}: {err}", command.get_program().display()),
@@ -252,7 +222,6 @@ fn spawn_reaped(command: &mut Command) -> Result<(), Error> {
     Ok(())
 }
 
-/// Runs a dialog to its end, `None` when the tool isn't installed.
 fn dialog(program: &str, args: &[&str]) -> Option<bool> {
     Command::new(program)
         .args(args)
@@ -264,7 +233,6 @@ fn dialog(program: &str, args: &[&str]) -> Option<bool> {
         .map(|status| status.success())
 }
 
-/// `$XDG_DATA_HOME`, or `~/.local/share`.
 fn data_home() -> Option<PathBuf> {
     env::var_os("XDG_DATA_HOME")
         .filter(|dir| !dir.is_empty())
@@ -272,7 +240,6 @@ fn data_home() -> Option<PathBuf> {
         .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
 }
 
-/// `$XDG_CONFIG_HOME/autostart/raven.desktop`, or under `~/.config`.
 fn autostart_entry() -> Option<PathBuf> {
     env::var_os("XDG_CONFIG_HOME")
         .filter(|dir| !dir.is_empty())
@@ -322,7 +289,6 @@ impl DesktopHost for Host {
         .unwrap_or(false)
     }
 
-    /// `RAVEN` names a launcher a distribution package installed.
     fn launcher() -> Option<PathBuf> {
         env::var_os("RAVEN")
             .map(PathBuf::from)
@@ -343,8 +309,6 @@ impl DesktopHost for Host {
         }
         let launcher = Self::launcher()
             .ok_or_else(|| platform("the Raven launcher is not installed".to_owned()))?;
-        // `raven-linux.sh` refuses homes with spaces or quotes, so the path
-        // needs no escaping inside the quotes.
         let text = format!(
             "[Desktop Entry]\nType=Application\nName=Raven\nComment=Discord with \
           Raven\nExec=\"{}\"\nIcon=discord\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
@@ -399,7 +363,6 @@ impl DesktopHost for Host {
             ".",
             &format!("{patterns}|{}", pick.label),
         ]);
-        // The first dialog that starts decides; a cancel there is final.
         let output = [zenity, kdialog]
             .into_iter()
             .find_map(|mut dialog| dialog.stderr(Stdio::null()).output().ok())?;
@@ -438,14 +401,8 @@ impl DesktopHost for Host {
     }
 }
 
-/// Raven's tray icon, written beside the launcher in
-/// `$XDG_DATA_HOME/raven`. Its file name is what the tray host looks up:
-/// Plasma draws Discord's app icon for anything named `com.discord.libdiscord`,
-/// whatever the file holds.
 const TRAY_ICON: &[u8] = include_bytes!("tools.raven.Raven.png");
 
-/// Raven's own icon, else Discord's from its `AppImage` or package, else
-/// Discord's icon name.
 fn icon() -> String {
     if let Some(dir) = data_home().map(|data| data.join("raven")) {
         let png = dir.join("tools.raven.Raven.png");

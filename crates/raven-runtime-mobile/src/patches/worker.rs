@@ -1,5 +1,3 @@
-//! The worker thread that runs plugin callbacks, and the jobs it takes.
-
 use std::sync::{
    LazyLock,
    Mutex,
@@ -87,17 +85,14 @@ pub enum Job {
       text:  String,
       frame: Vec<u8>,
    },
-   /// Appends `text` to the open message box and sends whether one was open.
    InsertComposer {
       text:   String,
       answer: mpsc::SyncSender<bool>,
    },
-   /// Open a plugin's profile tab on `pager`.
    Select {
       pager:        i32,
       contribution: ContributionId,
    },
-   /// Open Phoenix's tab `index` on `pager`.
    Leave {
       pager: i32,
       index: i32,
@@ -107,7 +102,6 @@ pub enum Job {
       place:        Place,
       index:        u32,
       text:         Option<String>,
-      /// The text box to empty.
       input:        Option<i32>,
    },
    PageHeight {
@@ -115,83 +109,64 @@ pub enum Job {
       contribution: ContributionId,
       height:       f64,
    },
-   /// Submit the text box `index` on `contribution`'s page.
    Send {
       contribution: ContributionId,
       place:        Place,
       index:        u32,
    },
-   /// Show a menu sheet. The chosen row's index, or -1, goes to `answer`,
-   /// which is dropped unanswered when no sheet can be drawn.
    Menu {
       title:  Option<String>,
       body:   Option<SheetBody>,
       items:  Vec<MenuItem>,
       answer: Answer,
    },
-   /// Press wasm action `action` on `message` with its child row `child`.
    ActionChild {
       action:  u64,
       child:   u32,
       message: String,
    },
-   /// Close menu `menu`, answering `index`.
    CloseMenu {
       menu:  u32,
       index: i32,
    },
-   /// Push a full-screen page onto the active navigator.
    OpenPage {
       id:       u32,
       title:    String,
       sections: Vec<PageSection>,
    },
-   /// Push wasm page `id`, its tree drawn as `root`.
    OpenTree {
       id:    u32,
       title: String,
       root:  Draft,
    },
-   /// Draw `root` in place of wasm page `id`'s tree.
    ReplaceTree {
       id:   u32,
       root: Draft,
    },
-   /// Pass what the user did on wasm page `page` to its plugin.
    TreeEvent {
       page:  u32,
       event: PageEvent,
    },
-   /// Pop plugin full-screen page `id`.
    ClosePage(u32),
-   /// Run button `index` on plugin full-screen page `page`.
    PagePress {
       page:  u32,
       index: u32,
    },
-   /// Reconcile `hidden: true` across live nodes matching `self.hidden`.
    RefreshHidden,
-   /// A press on custom emoji `id` in the picker, held for the `onEmojiPick`
-   /// handlers.
    Emoji {
       input: i32,
       id:    String,
       frame: Vec<u8>,
    },
-   /// A press on sticker `id` in the picker, held for the `onStickerPick`
-   /// handlers.
    Sticker {
       id:    String,
       frame: Vec<u8>,
    },
-   /// Re-apply declarative `PatchTarget::List` prop patches to live lists.
    RefreshPropPatches,
-   /// Send a raw `Op::Update` requested by `phoenix.ui.update`.
    UpdateNode {
       node:  i32,
       props: Props,
    },
-   /// A view event matching one or more `phoenix.ui.onEvent` handlers.
    ViewEvent {
       node:       i32,
       event:      Key,
@@ -200,38 +175,27 @@ pub enum Job {
       message_id: Option<String>,
       frame:      Option<Vec<u8>>,
    },
-   /// A node matching one or more `phoenix.ui.onNode` watchers was created.
    NodeCreated {
       watchers: Vec<u64>,
       info:     NodeInfo,
    },
-   /// Show a native top in-app notification banner.
    ShowBanner(BannerSpec),
-   /// Show any banners queued while waiting for the root UI to settle.
    FlushBanners,
-   /// Dismiss in-app notification banner `id` if still visible.
    DismissBanner(u32),
-   /// User tapped in-app notification banner `id`.
    BannerPressed(u32),
-   /// Mount a raw JS-built subtree onto `parent` (or `mirror.root()` when
-   /// None).
    Mount {
       id:     u32,
       parent: Option<i32>,
       before: MountBefore,
       node:   MountNode,
    },
-   /// Unmount a raw JS-built subtree.
    Unmount(u32),
-   /// Run callback `callback` for raw JS mount `mount`.
    MountCallback {
       mount:    u32,
       callback: u32,
    },
 }
 
-/// Plugins queue jobs while they load, before `start` spawns the worker, so
-/// those jobs wait in the channel until the worker takes the receiver.
 static WORKER: LazyLock<Worker> = LazyLock::new(|| {
    let (sender, receiver) = mpsc::channel();
    Worker {
@@ -261,8 +225,6 @@ pub fn queue(job: Job) {
    }
 }
 
-/// Runs `job`'s plugin calls, then returns the ops it leaves for the screen.
-/// The engine and the patch state are never held together.
 pub fn run(job: Job) -> Vec<Op> {
    match job {
       Job::Refresh(target) => patches().redraw(target),
@@ -380,7 +342,6 @@ fn callback(call: impl FnOnce(&Engine)) -> Vec<Op> {
    Vec::new()
 }
 
-/// Runs `contribution`'s press in the engine that owns it.
 fn press(contribution: ContributionId, place: &Place) -> Vec<Op> {
    let context = press_context(place);
    if wasm::press(contribution, context.message.as_deref()) {
@@ -400,14 +361,11 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
    if target.is_some_and(Target::decorates) {
       return decorate(contribution, place);
    }
-   // A wasm tab's page arrives later, when its plugin shows a tree.
    if let Place::User(Some(user)) = &place
       && wasm::tab_opened(contribution, user)
    {
       return Vec::new();
    }
-   // A message action's `visible` decides on the message, so it gets the
-   // same context as the press.
    let context = if target == Some(Target::Action) {
       press_context(&place)
    } else {
@@ -441,8 +399,6 @@ fn evaluate(contribution: ContributionId, place: Place) -> Vec<Op> {
    })
 }
 
-/// Evaluates member or header decoration `contribution` for the user `place`
-/// is about, or draws nothing when there is none, like in a group DM.
 fn decorate(contribution: ContributionId, place: Place) -> Vec<Op> {
    let known = patches().users.get(&place).cloned();
    let user = known.unwrap_or_else(|| {
@@ -476,10 +432,8 @@ fn decorate(contribution: ContributionId, place: Place) -> Vec<Op> {
    })
 }
 
-/// A row of Phoenix's cache by its key, as JSON.
 fn cached<T: for<'de> Deserialize<'de>>(table: &str, key: String) -> Option<T> {
    let database = store::database(&raven_runtime::state()?.files_dir()).ok()?;
-   // `LIKE` for a message, whose key starts with a channel we do not know.
    let sql = format!("SELECT CAST(v AS TEXT) AS v FROM {table} WHERE k LIKE ? LIMIT 1");
    let rows = store::query(&database, &sql, &[key])
       .inspect_err(|err| log::warn!("patches: {table}: {err}"))
@@ -487,7 +441,6 @@ fn cached<T: for<'de> Deserialize<'de>>(table: &str, key: String) -> Option<T> {
    serde_json::from_str(rows.first("v")?.text()?).ok()
 }
 
-/// The author of `message` in Phoenix's cache.
 fn message_author(message: &str) -> Option<String> {
    #[derive(Deserialize)]
    struct Message {
@@ -502,9 +455,6 @@ struct Author {
    id: Snowflake,
 }
 
-/// Whether cached `message` has no text and follows `previous` by the same
-/// author, which is when Phoenix's row for it shows no message id. A row count
-/// that disagrees with the cache then finds no message instead of a wrong one.
 fn grouped_without_text(message: &str, previous: &str) -> bool {
    #[derive(Deserialize)]
    struct Message {
@@ -519,8 +469,6 @@ fn grouped_without_text(message: &str, previous: &str) -> bool {
    message.content.is_empty() && String::from(message.author.id) == String::from(previous.author.id)
 }
 
-/// The one recipient of DM `channel` in Phoenix's cache, kept under the empty
-/// guild.
 fn dm_recipient(channel: &str) -> Option<String> {
    #[derive(Deserialize)]
    struct Channel {
@@ -568,7 +516,6 @@ fn view_event(
    Vec::new()
 }
 
-/// A snowflake, which Phoenix's cache keeps as a string or a number.
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Snowflake {
@@ -585,20 +532,16 @@ impl From<Snowflake> for String {
    }
 }
 
-/// The `me` row of Phoenix's `meta` table.
 #[derive(Deserialize)]
 struct Me {
    id: Snowflake,
 }
 
-/// The `selected` row of Phoenix's `meta` table.
 #[derive(Deserialize)]
 struct Selected {
    channel_id: Snowflake,
 }
 
-/// `ctx` for a press: the open channel, and the message when there is one.
-/// It reads Phoenix's cache, so it runs on the worker.
 pub fn press_context(place: &Place) -> UiContext {
    let database =
       raven_runtime::state().and_then(|state| store::database(&state.files_dir()).ok());
@@ -618,7 +561,6 @@ pub fn press_context(place: &Place) -> UiContext {
       (channel, text("v").map(str::to_owned))
    };
 
-   // The list keeps no id on some rows; keys sort like ids, all padded to 20.
    let near = |anchor: &str, offset: i32| {
       let found = rows("SELECT k FROM messages WHERE k LIKE ? LIMIT 1", &[format!(
          "%:{anchor:0>20}"
@@ -688,7 +630,6 @@ pub fn press_context(place: &Place) -> UiContext {
 }
 
 impl Patches {
-   /// The newest message on screen.
    fn newest_message(&self) -> Option<String> {
       self
          .anchors

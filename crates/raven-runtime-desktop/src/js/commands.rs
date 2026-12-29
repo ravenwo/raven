@@ -1,6 +1,3 @@
-//! `raven.commands` on desktop: the commands [`crate::commands`] lists in
-//! Discord's `/` list, and running them when picked or typed out.
-
 use std::sync::mpsc;
 
 use raven_runtime::{
@@ -88,11 +85,9 @@ pub fn object<'js>(ctx: &Ctx<'js>, plugin: &str) -> rquickjs::Result<Object<'js>
     Ok(object)
 }
 
-/// A `raven.commands.register` call still in effect.
 pub struct Registered<'js> {
     pub plugin: String,
     pub description: String,
-    /// The declared `options` or `subcommands`.
     pub declared: Declared<'js>,
     pub execute: Function<'js>,
 }
@@ -125,23 +120,18 @@ pub fn unload(registry: &Desktop<'_>, plugin: &str) {
     }
 }
 
-/// What a command's `execute` asked to send.
 pub enum Outcome {
-    /// No plugin registered the name.
     Unknown,
     Nothing,
     Send(String),
 }
 
-/// The command `text` types out, like `/name args`.
 pub fn typed(text: &str) -> Option<(&str, &str)> {
     let rest = text.strip_prefix('/')?;
     let (name, args) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
     Some((name, args.trim()))
 }
 
-/// Runs the command `name`, which may carry a subcommand's path, with `input`
-/// for a message to `channel`.
 pub fn run(ctx: &Ctx<'_>, name: &str, input: Input<'_>, channel: &str) -> Outcome {
     let Some(registry) = ctx.userdata::<Desktop<'_>>() else {
         return Outcome::Unknown;
@@ -207,7 +197,6 @@ pub fn run(ctx: &Ctx<'_>, name: &str, input: Input<'_>, channel: &str) -> Outcom
         .map_or(Outcome::Nothing, Outcome::Send)
 }
 
-/// Runs the JS or else the wasm command `name` with `input`.
 pub fn run_any(ctx: Option<&Ctx<'_>>, name: &str, input: Input<'_>, channel: &str) -> Outcome {
     let js = ctx.map_or(Outcome::Unknown, |ctx| {
         run(ctx, name, input.clone(), channel)
@@ -222,8 +211,6 @@ pub fn run_any(ctx: Option<&Ctx<'_>>, name: &str, input: Input<'_>, channel: &st
     }
 }
 
-/// Runs the JS or else the wasm command `name` with `input`, on the JS engine
-/// when there is one.
 pub fn run_now(name: &str, input: Input<'_>, channel: &str) -> Outcome {
     match raven_runtime::engine() {
         Some(engine) => engine.with(|ctx| run_any(Some(&ctx), name, input, channel)),
@@ -231,9 +218,6 @@ pub fn run_now(name: &str, input: Input<'_>, channel: &str) -> Outcome {
     }
 }
 
-/// Values for `parameter` of the JS or else the wasm command `name` while
-/// `typed` is in it; `None` when none suggests for it or it took too long.
-/// Waits on a promise, so call it off Discord's threads and the JS engine.
 pub fn suggest(
     name: &str,
     parameter: &str,
@@ -273,8 +257,6 @@ pub fn suggest(
     Some(suggestions)
 }
 
-/// Sends `text` a command returned too late for Discord to send it, through
-/// the `onSend` hooks as the user's message.
 pub fn send_late(name: &str, text: String, channel: &str) {
     let text = match raven_runtime::engine() {
         Some(engine) => engine.with(|ctx| ui::intercept_text(&ctx, channel, text)),

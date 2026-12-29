@@ -1,8 +1,3 @@
-//! Warns when Discord is not a build `web/discord.json` lists for this OS
-//! (`discord_pins`), older or newer, since the locators were checked on
-//! those builds. Where Raven can download the pinned build, the offer to
-//! (`discord_prompt`) takes the warning's place.
-
 use std::{cmp::Ordering, time::Duration};
 
 use raven_runtime::update::Channel;
@@ -12,16 +7,11 @@ use crate::{
     notices::{self, Notice, NoticeAction},
 };
 
-/// Discord's warning yellow.
 const WARNING: u32 = 0xFFF0_B232;
 
-/// Compares the running Discord with the tested builds and shows a notice
-/// when it is none of them. Blocks on the network, so it runs off Discord's
-/// threads.
 pub fn check() {
     #[cfg(target_os = "linux")]
     record_appimage();
-    // Prerelease asks for its own pin, whatever stable offered before.
     if crate::channel_gate::on_prerelease() {
         crate::channel_gate::check_on_start();
         return;
@@ -47,13 +37,11 @@ pub fn check() {
     let Some(supported) = pins.tested().first().map(|&version| version.to_owned()) else {
         return;
     };
-    // Raven can put the tested build in place of this one, older or newer.
     #[cfg(any(windows, target_os = "linux"))]
     let installable = pins.pin.filter(|_| crate::discord_update::can_download());
     #[cfg(not(any(windows, target_os = "linux")))]
     let installable: Option<discord_pins::Pin> = None;
     let order = compare(&installed, &supported);
-    // A build stable isn't tested with yet may be prerelease's.
     let prerelease = order == Some(Ordering::Greater)
         && discord_pins::fetch_for(Channel::Prerelease)
             .is_ok_and(|pins| pins.is_tested(&installed));
@@ -64,7 +52,6 @@ pub fn check() {
     }
     let body = format!("Running {installed}, Raven is tested with {supported}. {advice}");
     let actions = actions(prerelease, installable.as_ref(), supported);
-    // Stays until closed, and comes back each start until it is dismissed.
     let notice = Notice {
         source: "Raven".to_owned(),
         title: title.to_owned(),
@@ -75,14 +62,11 @@ pub fn check() {
         picture: None,
         actions,
     };
-    // This runs at startup, which can beat the banner hook.
     if notices::show_when_ready(notice, Duration::from_secs(60)).is_none() {
         raven_ui_desktop::notify(title, Some(&body));
     }
 }
 
-/// The banner's title and advice for a Discord `order` against the tested
-/// build `supported`.
 fn wording(
     order: Option<Ordering>,
     prerelease: bool,
@@ -129,8 +113,6 @@ fn wording(
     }
 }
 
-/// Switch to Prerelease when it is tested with this build, Install where
-/// Raven can put the tested build in place, and Don't show again.
 fn actions(
     prerelease: bool,
     installable: Option<&discord_pins::Pin>,
@@ -159,7 +141,6 @@ fn actions(
     actions
 }
 
-/// In Raven's home, the tested build whose banner was dismissed for good.
 const DISMISSED: &str = "discord-build-notice.dismissed";
 
 fn dismissed(supported: &str) -> bool {
@@ -177,8 +158,6 @@ fn dismiss(supported: &str) {
     }
 }
 
-/// Stages `pin` in the launcher's `manual` slot, which installs it on the
-/// next restart even over a newer Discord.
 #[cfg(any(windows, target_os = "linux"))]
 fn install(pin: discord_pins::Pin) {
     use crate::discord_update;
@@ -188,9 +167,6 @@ fn install(pin: discord_pins::Pin) {
     }
 }
 
-/// Records the `AppImage`'s build for the launcher, which can't read it from
-/// inside the image: `<size>-<mtime> <build>` (`stat -c %s-%Y`), so a
-/// replaced image never passes for this one.
 #[cfg(target_os = "linux")]
 fn record_appimage() {
     use std::time::UNIX_EPOCH;
@@ -216,7 +192,6 @@ fn record_appimage() {
     }
 }
 
-/// Orders dotted versions part by part, `None` when either is not one.
 fn compare(installed: &str, supported: &str) -> Option<Ordering> {
     let parts = |version: &str| {
         version
@@ -227,9 +202,6 @@ fn compare(installed: &str, supported: &str) -> Option<Ordering> {
     Some(parts(installed)?.cmp(&parts(supported)?))
 }
 
-/// The `AppImage`'s version, from the desktop entry its runtime mounts at
-/// `APPDIR`, the version `scripts/install-discord.sh` recorded, or the one a
-/// distribution's package sets in `RAVEN_DISCORD_VERSION`.
 #[cfg(target_os = "linux")]
 pub fn installed() -> Option<String> {
     appimage_version()
@@ -259,14 +231,12 @@ fn appimage_version() -> Option<String> {
         })
 }
 
-/// The exe's version, from its version resource's `FileVersion` string.
 #[cfg(windows)]
 pub fn installed() -> Option<String> {
     let exe = std::env::current_exe().ok()?;
     crate::version_info::of(&exe).map(|version| crate::version_info::display(&version))
 }
 
-/// Phoenix stores the release and build number in its app bundle.
 #[cfg(target_os = "macos")]
 pub fn installed() -> Option<String> {
     #[derive(serde::Deserialize)]
@@ -288,8 +258,6 @@ pub fn installed() -> Option<String> {
         return None;
     }
     let bundle: Bundle = serde_json::from_slice(&output.stdout).ok()?;
-    // Package 2.0.2 and later carry the whole version in the build number
-    // (2.0.100825 in both), as `raven-macos.sh` reads it too.
     Some(if bundle.build.contains('.') {
         bundle.build
     } else {

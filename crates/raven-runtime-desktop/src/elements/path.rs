@@ -1,6 +1,3 @@
-//! An element's path: the names on the window's ID stack, with a level for
-//! each container being laid out that has no name of its own.
-
 use std::{cell::RefCell, slice};
 
 use raven_sigs::locate::elements::IdStack;
@@ -10,16 +7,11 @@ use raven_hook::image::Image;
 
 use crate::gpui::SharedString;
 
-/// The longest name read.
 const LONGEST: usize = 512;
 
-/// Where an `ElementId` holds a name, and where a static name can be.
 #[derive(Clone, Copy)]
 pub struct Names {
-    /// The variants that start with a name: `ElementLayout::names`.
     variants: [(u8, usize); 2],
-    /// The start and end of each segment of Discord's image, where a
-    /// `&'static str` lies.
     segments: &'static [(usize, usize)],
 }
 
@@ -31,12 +23,10 @@ impl Names {
             .map(|segment| (segment.addr, segment.addr + segment.bytes.len()));
         Self {
             variants,
-            // Once per run, for the run.
             segments: segments.collect::<Vec<_>>().leak(),
         }
     }
 
-    /// Whether `len` bytes at `ptr` lie inside one segment of the image.
     fn in_image(&self, ptr: *const u8, len: usize) -> bool {
         let (start, end) = (ptr.addr(), ptr.addr().saturating_add(len));
         self.segments
@@ -45,7 +35,6 @@ impl Names {
     }
 }
 
-/// The window's ID stack, its entries' bytes.
 #[derive(Clone, Copy)]
 pub struct Stack<'a> {
     bytes: &'a [u8],
@@ -54,13 +43,7 @@ pub struct Stack<'a> {
 }
 
 impl<'a> Stack<'a> {
-    /// The ID stack of `window`, laid out as `at` says.
-    ///
-    /// # Safety
-    /// `window` is the live `Window` Discord is laying out or painting in.
     pub unsafe fn of(window: *const u8, at: &IdStack, names: &'a Names) -> Option<Self> {
-        // SAFETY: the caller's live window, `at` decoded from the code that
-        // pushes and pops this stack.
         unsafe {
             let capacity = window.add(at.capacity).cast::<usize>().read_unaligned();
             let (data, len) = if capacity > at.inline {
@@ -81,8 +64,6 @@ impl<'a> Stack<'a> {
         self.bytes.len() / self.entry
     }
 
-    /// The name of entry `index`, if it has one: a `SharedString` whose tag,
-    /// length and place make sense, else none.
     pub fn name(&self, index: usize) -> Option<&'a [u8]> {
         let entry = self
             .bytes
@@ -91,7 +72,6 @@ impl<'a> Stack<'a> {
             self.names.variants.into_iter().find(|&(tag, at)| {
                 entry[0] == tag && at + size_of::<SharedString>() <= entry.len()
             })?;
-        // SAFETY: 24 bytes of the entry, checked above.
         let (ptr, len) = unsafe { SharedString::text_at(entry[at..].as_ptr()) }?;
         let fits = match entry[at] {
             SharedString::STATIC => {
@@ -99,12 +79,6 @@ impl<'a> Stack<'a> {
             }
             _ => true,
         };
-        // SAFETY: the `SharedString`'s own bytes while its entry is on the
-        // stack, the window's ID stack holding the ID that owns them: a static
-        // name's inside Discord's image, checked above, an `Arc`'s after the
-        // counts its non-null, aligned pointer leads to, an inline one's in the
-        // entry. A pointer a build moved is the risk `ElementLayout::names`
-        // guards against.
         (fits && (1..=LONGEST).contains(&len)).then(|| unsafe { slice::from_raw_parts(ptr, len) })
     }
 
@@ -113,35 +87,22 @@ impl<'a> Stack<'a> {
     }
 }
 
-/// One container whose layout is under way on this thread.
 #[derive(Clone, Copy, Default)]
 pub struct Frame {
-    /// The stack's length with this container's own entries on it.
     pub id_len: usize,
-    /// Its own ID has a name, the last entry.
     pub named: bool,
-    /// Its place among its parent's children, and their number.
     pub place: Option<(u32, u32)>,
-    /// The `Div`, whose children are read for their places.
     pub div: usize,
-    /// Every name on its path.
     pub names: NameSet,
-    /// Whether a `::before` and an `::after` were added to its children.
     pub added: [bool; 2],
 }
 
-/// The deepest path read.
 pub const DEEPEST: usize = 128;
 
 thread_local! {
-   /// The containers being laid out, outermost first: the chain of ancestors
-   /// back to where this layout pass began.
    pub static FRAMES: RefCell<Vec<Frame>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The path of the container whose frame is the last of `frames`: the names
-/// each frame's entries cover, a level for a frame without one, each at the
-/// frame's place. `None` if it is deeper than [`DEEPEST`].
 pub fn read<'a>(
     frames: &[Frame],
     stack: Stack<'a>,
@@ -176,7 +137,6 @@ pub mod tests {
     use super::*;
 
     thread_local! {
-       /// Counts the paths read.
        pub static READS: Cell<usize> = const { Cell::new(0) };
     }
 
@@ -197,7 +157,6 @@ pub mod tests {
         }
     }
 
-    /// An ID stack of these entries, `None` for an ID without a name.
     pub fn stack(names: &[Option<&'static str>]) -> Vec<u8> {
         let mut bytes = vec![0u8; names.len() * ENTRY];
         for (entry, name) in bytes.chunks_mut(ENTRY).zip(names) {

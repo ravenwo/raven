@@ -1,6 +1,3 @@
-//! What the debug shell shows of Phoenix's mobile bridge: host calls and
-//! events, view events, decoded UI-op batches and the mirrored view tree.
-
 use raven_runtime::remote::{
    self,
    Done,
@@ -17,8 +14,6 @@ use serde::Serialize;
 
 static OPS: Ring = Ring::new(64);
 
-/// A bridge event for the debug event log. Never put HTTP headers, bodies,
-/// message content or credentials in one.
 #[derive(Serialize)]
 #[serde(tag = "source", rename_all = "camelCase")]
 pub enum Trace<'a> {
@@ -37,7 +32,6 @@ pub enum Trace<'a> {
    },
 }
 
-/// Records a decoded UI-op batch when the debug shell is on.
 pub fn record_ops(ops: &[Op]) {
    #[derive(Serialize)]
    struct Batch<'a> {
