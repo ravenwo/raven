@@ -6,7 +6,51 @@ pub(super) const SERVER_INVITE: &str = "https://discord.gg/m6NyWQkaSc";
 
 pub(super) fn render_tab(b: &Builder, mut root: RawDiv) -> RawDiv {
     root = heading(b, root, "Startup");
-    b.push_div(root, startup_card(b))
+    root = b.push_div(root, startup_card(b));
+    root = heading(b, root, "Backup & Diagnostics");
+    b.push_div(root, tools_card(b))
+}
+
+fn tools_card(b: &Builder) -> RawDiv {
+    let mut card = b.card(10.0, 16.0, 8.0, 0.20);
+    card = b.push_div(
+        card,
+        b.action_row(
+            "raven-profile-export",
+            "Backup Profile",
+            "Save plugins, settings, themes and plugin storage to one file.",
+            "Backup",
+            BtnVariant::Primary,
+            BtnSize::Medium,
+            Action::ExportProfile,
+        ),
+    );
+    card = b.push_div(card, b.divider());
+    card = b.push_div(
+        card,
+        b.action_row(
+            "raven-profile-import",
+            "Restore Profile",
+            "Replace these files from a backup. Restart Discord after the restore.",
+            "Restore",
+            BtnVariant::Secondary,
+            BtnSize::Medium,
+            Action::RestoreProfile,
+        ),
+    );
+    card = b.push_div(card, b.divider());
+    b.push_div(
+        card,
+        b.action_row(
+            "raven-diagnostics-save",
+            "Save Diagnostics",
+            "Save Raven version, patch health, plugins and recent logs for support.",
+            "Save Report",
+            BtnVariant::Secondary,
+            BtnSize::Medium,
+            Action::SaveDiagnostics,
+        ),
+    )
 }
 
 fn heading(b: &Builder, mut root: RawDiv, title: &str) -> RawDiv {

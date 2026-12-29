@@ -862,7 +862,12 @@ fn card(b: &Builder, theme: ThemeFile, active: Option<&str>, supported: bool) ->
         }
         desc.push_str(&part);
     }
-    let text = card_text(b, &theme.name, &desc, None);
+    let mut text = card_text(b, &theme.name, &desc, None);
+    if let Some(issue) = theme.contrast_issues.first()
+        && let Some(line) = b.text_line(&format!("Contrast warning: {issue}"), b.theme.danger, 12.0)
+    {
+        text = b.push_div(text, line);
+    }
     let mut controls = b.h_row(8.0, false);
     if theme.settings
         && let Some(gear) = b.icon_button(

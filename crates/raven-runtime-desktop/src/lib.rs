@@ -4,6 +4,7 @@ mod accessories;
 mod avatar_viewer;
 mod backdrop;
 mod badges;
+mod backup;
 mod builtins;
 mod cache;
 mod call_buttons;
@@ -33,6 +34,7 @@ mod discord_version;
 #[cfg(any(windows, target_os = "linux"))]
 #[path = "compat/distro.rs"]
 mod distro;
+mod diagnostics;
 mod double_click;
 mod edge_scroll;
 mod elements;

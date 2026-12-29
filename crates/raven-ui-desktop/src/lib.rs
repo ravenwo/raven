@@ -277,6 +277,11 @@ impl Pick {
         label: "Themes",
         extensions: &["css", "json"],
     };
+    pub const PROFILE: Self = Self {
+        title: "Restore Raven Profile (.json)",
+        label: "Raven Profile Backups",
+        extensions: &["json"],
+    };
     pub const ANY: Self = Self {
         title: "Choose a File for the Command",
         label: "All Files",

@@ -542,6 +542,9 @@ enum Action {
     ThemeSettings(String),
     OpenThemesFolder,
     OpenPluginsFolder,
+    ExportProfile,
+    RestoreProfile,
+    SaveDiagnostics,
     Choose(Vec<Self>),
 }
 
@@ -734,6 +737,90 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
         Action::ThemeSettings(file) => themes::open_settings(file),
         Action::OpenThemesFolder => themes::open_folder(),
         Action::OpenPluginsFolder => plugins::open_folder(),
+        Action::ExportProfile => {
+            std::thread::spawn(|| {
+                let Some(home) = raven_runtime::state().map(|state| state.home.clone()) else {
+                    raven_ui_desktop::toast("Raven is not ready to back up yet");
+                    return;
+                };
+                let Some(dir) = crate::backup::backups_dir() else {
+                    raven_ui_desktop::toast("Could not find a folder for backups");
+                    return;
+                };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |time| time.as_secs());
+                match crate::backup::export_profile(&home, &dir, now) {
+                    Ok(path) => {
+                        log::info!("raven profile: saved to {}", path.display());
+                        raven_ui_desktop::toast(&format!("Profile saved to {}", path.display()));
+                    }
+                    Err(err) => {
+                        log::warn!("raven profile: backup failed: {err}");
+                        raven_ui_desktop::toast(&format!("Backup failed: {err}"));
+                    }
+                }
+            });
+        }
+        Action::RestoreProfile => {
+            std::thread::spawn(|| {
+                let Some(home) = raven_runtime::state().map(|state| state.home.clone()) else {
+                    raven_ui_desktop::toast("Raven is not ready to restore yet");
+                    return;
+                };
+                if !raven_ui_desktop::confirm(
+                    "Restore Raven profile",
+                    "This replaces your plugins, settings, themes and plugin storage with the selected backup. Raven saves the current profile first. Restart Discord after the restore.",
+                ) {
+                    return;
+                }
+                let Some(file) = raven_ui_desktop::pick_path(&raven_ui_desktop::Pick::PROFILE) else {
+                    return;
+                };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |time| time.as_secs());
+                let backups = crate::backup::backups_dir();
+                match crate::backup::import_profile(&home, &file, backups.as_deref(), now) {
+                    Ok(count) => {
+                        log::info!("raven profile: restored {count} files from {}", file.display());
+                        raven_ui_desktop::toast(&format!(
+                            "Restored {count} files. Restart Discord to apply the profile."
+                        ));
+                        crate::settings::refresh();
+                    }
+                    Err(err) => {
+                        log::warn!("raven profile: restore failed: {err}");
+                        raven_ui_desktop::toast(&format!("Restore failed: {err}"));
+                    }
+                }
+            });
+        }
+        Action::SaveDiagnostics => {
+            std::thread::spawn(|| {
+                let Some(home) = raven_runtime::state().map(|state| state.home.clone()) else {
+                    raven_ui_desktop::toast("Raven is not ready to save diagnostics yet");
+                    return;
+                };
+                let Some(dir) = crate::backup::diagnostics_dir() else {
+                    raven_ui_desktop::toast("Could not find a folder for the report");
+                    return;
+                };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |time| time.as_secs());
+                match crate::diagnostics::write_report(&home, &dir, now) {
+                    Ok(path) => {
+                        log::info!("raven diagnostics: saved to {}", path.display());
+                        raven_ui_desktop::toast(&format!("Diagnostics saved to {}", path.display()));
+                    }
+                    Err(err) => {
+                        log::warn!("raven diagnostics: save failed: {err}");
+                        raven_ui_desktop::toast(&format!("Could not save diagnostics: {err}"));
+                    }
+                }
+            });
+        }
         Action::InstallCatalog(name) => {
             std::thread::spawn(move || announce_install(&name, update::install_listed(&name)));
         }

@@ -33,6 +33,7 @@ pub struct ThemeFile {
     pub description: Option<String>,
     pub author: Option<String>,
     pub settings: bool,
+    pub contrast_issues: Vec<String>,
 }
 
 #[must_use]
@@ -45,6 +46,7 @@ pub fn list(dir: &Path) -> Vec<ThemeFile> {
             description: entry.meta.description,
             author: entry.meta.author,
             settings: !entry.meta.params.is_empty(),
+            contrast_issues: entry.contrast_issues,
         })
         .collect()
 }

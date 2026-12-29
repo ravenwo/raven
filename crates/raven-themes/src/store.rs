@@ -30,6 +30,7 @@ impl ThemeConfig {
 pub struct InstalledTheme {
     pub file: String,
     pub meta: ThemeMeta,
+    pub contrast_issues: Vec<String>,
 }
 
 fn strip_theme_ext(file: &str) -> Option<&str> {
@@ -88,14 +89,22 @@ pub fn list_themes(dir: &Path) -> Vec<InstalledTheme> {
                 return None;
             }
             let stem = strip_theme_ext(&file)?.to_owned();
-            let mut meta = fs::read_to_string(&canonical_file)
+            let spec = fs::read_to_string(&canonical_file)
                 .ok()
-                .and_then(|raw| ThemeSpec::parse_file(&file, &raw).ok())
-                .map_or_default(|spec| spec.meta);
+                .and_then(|raw| ThemeSpec::parse_file(&file, &raw).ok());
+            let contrast_issues = spec
+                .as_ref()
+                .map(crate::contrast::issues)
+                .unwrap_or_default();
+            let mut meta = spec.map_or_default(|spec| spec.meta);
             if meta.name.is_empty() {
                 meta.name = stem;
             }
-            Some(InstalledTheme { file, meta })
+            Some(InstalledTheme {
+                file,
+                meta,
+                contrast_issues,
+            })
         })
         .collect();
     out.sort_by(|a, b| a.file.cmp(&b.file));

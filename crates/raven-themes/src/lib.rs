@@ -1,6 +1,7 @@
 pub mod aliases;
 pub mod catalog;
 pub mod color;
+pub mod contrast;
 pub mod css;
 pub mod elements;
 pub mod import;
