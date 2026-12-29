@@ -167,7 +167,11 @@ fn finish(name: &str, target: &Path, out: &Path, build: Build) -> misstep::Resul
     if matches!(build, Build::Dev) {
         wasm_opt.arg("-g");
     }
-    wasm_opt.arg(&module_path).arg("-o").arg(&optimized);
+    wasm_opt
+        .arg(&module_path)
+        .arg("-o")
+        .arg(&optimized)
+        .arg("--all-features");
     let module = match wasm_opt.status() {
         Ok(status) if status.success() => {
             std::fs::read(&optimized).with_context(|| optimized.display().to_string())?
