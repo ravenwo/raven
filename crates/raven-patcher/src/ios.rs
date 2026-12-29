@@ -148,7 +148,7 @@ pub fn build_patched_ipa<'a, S: Source + ?Sized>(
       }
       stored(
          &mut writer,
-         Entry::stored(record.name.clone(), data)?.with_attrs(record.attrs),
+         Entry::deflated(record.name.clone(), data)?.with_attrs(record.attrs),
          &mut emit,
       )?;
    }
@@ -157,12 +157,12 @@ pub fn build_patched_ipa<'a, S: Source + ?Sized>(
    let [loader_name, bundle_name] = added;
    stored(
       &mut writer,
-      Entry::stored(loader_name, loader)?.with_attrs(Attributes::unix(0o100_755)),
+      Entry::deflated(loader_name, loader)?.with_attrs(Attributes::unix(0o100_755)),
       &mut emit,
    )?;
    stored(
       &mut writer,
-      Entry::stored(bundle_name, bundle)?.with_attrs(Attributes::unix(0o100_644)),
+      Entry::deflated(bundle_name, bundle)?.with_attrs(Attributes::unix(0o100_644)),
       &mut emit,
    )?;
 

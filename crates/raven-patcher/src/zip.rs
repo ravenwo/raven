@@ -3,11 +3,16 @@ use std::{
    io::{
       self,
       Read,
+      Write,
    },
    ops::Range,
 };
 
-use flate2::read::DeflateDecoder;
+use flate2::{
+   Compression,
+   read::DeflateDecoder,
+   write::DeflateEncoder,
+};
 
 use crate::{
    Error,
@@ -169,6 +174,22 @@ impl<'a> Entry<'a> {
          crc: crc32fast::hash(&raw),
          size: u32::try_from(raw.len()).map_err(|_| Error::Zip("entry over 4 GiB".into()))?,
          raw,
+         attrs: Attributes::default(),
+      })
+   }
+
+   pub fn deflated(name: String, data: impl Into<Cow<'a, [u8]>>) -> Result<Self, Error> {
+      let data = data.into();
+      let fail = |err: io::Error| Error::Zip(format!("{name}: deflate failed: {err}"));
+      let mut encoder = DeflateEncoder::new(Vec::new(), Compression::default());
+      encoder.write_all(&data).map_err(fail)?;
+      let raw = encoder.finish().map_err(fail)?;
+      Ok(Self {
+         name,
+         method: Method::Deflated,
+         crc: crc32fast::hash(&data),
+         size: u32::try_from(data.len()).map_err(|_| Error::Zip("entry over 4 GiB".into()))?,
+         raw: Cow::Owned(raw),
          attrs: Attributes::default(),
       })
    }
