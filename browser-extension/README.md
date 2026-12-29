@@ -19,7 +19,7 @@ release publishes two archives:
 - **Theme catalog** — lists the themes from [`ravenwo/themes`](https://github.com/ravenwo/themes) and downloads the one you pick, checking its SHA-256.
 - **Custom themes** — paste a Raven `.theme.css` file or choose one from disk.
 - **On/off switch** — turns theming off without removing the extension.
-- **Pandora now playing** — on `pandora.com`, the extension sends the song, artist and album of the playing track to Raven's `now-playing-rpc` plugin on `http://127.0.0.1:47610` to `47619` (the plugin's Windows helper listens there). It sends nothing unless the page is playing, and the helper ignores reports older than 6 seconds.
+- **Pandora now playing** — on `pandora.com`, the extension sends the song, artist and album to Raven's `now-playing-rpc` plugin on `http://127.0.0.1:47610` to `47619` (the plugin's Windows helper listens there). It starts after the page plays once, keeps sending while paused in the visible tab, and stops when the track disappears. The helper ignores reports older than 6 seconds.
 
 Raven Web maps color variables only. Element rules (`#sidebar-nav`, `#user-panels`, …) name Discord Phoenix containers, which the web client does not have, so the extension leaves them out.
 

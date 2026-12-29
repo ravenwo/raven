@@ -16,7 +16,10 @@ export async function sendNowPlaying(report, { fetchImpl = globalThis.fetch, por
     try {
       const response = await fetchImpl(`http://127.0.0.1:${port}/now-playing`, {
         method: "POST",
-        headers: { "Content-Type": "text/plain;charset=UTF-8" },
+        headers: {
+          "Content-Type": "text/plain;charset=UTF-8",
+          "X-Raven-Now-Playing": "1",
+        },
         body,
       });
       if (response?.ok) return port;
@@ -24,4 +27,31 @@ export async function sendNowPlaying(report, { fetchImpl = globalThis.fetch, por
     }
   }
   return null;
+}
+
+export function createNowPlayingForwarder({
+  fetchImpl = globalThis.fetch,
+  userAgent = "",
+  ports = NOW_PLAYING_PORTS,
+  now = Date.now,
+} = {}) {
+  let preferred = null;
+  let retryAt = 0;
+  return async function forwardNowPlaying(report) {
+    if (!report || typeof report.title !== "string" || !report.title.trim()) return null;
+    if (now() < retryAt) return null;
+    const message = {
+      title: report.title.trim().slice(0, 200),
+      artist: typeof report.artist === "string" ? report.artist.trim().slice(0, 200) : "",
+      album: typeof report.album === "string" ? report.album.trim().slice(0, 200) : "",
+      state: report.state === "Playing" ? "Playing" : "Paused",
+      source: "Pandora",
+      player: browserName(userAgent),
+    };
+    const order = preferred ? [preferred, ...ports.filter((port) => port !== preferred)] : ports;
+    const port = await sendNowPlaying(message, { fetchImpl, ports: order });
+    preferred = port;
+    if (!port) retryAt = now() + 5000;
+    return port;
+  };
 }

@@ -41,6 +41,7 @@
       return;
     }
     if (!report) return;
+    if (report.state === "Paused" && document.hidden) return;
     try {
       const pending = api.runtime.sendMessage({ type: "raven:now-playing", report });
       if (pending && typeof pending.catch === "function") pending.catch(() => {});
