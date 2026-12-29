@@ -38,14 +38,17 @@ export function createNowPlayingForwarder({
   let preferred = null;
   let retryAt = 0;
   return async function forwardNowPlaying(report) {
-    if (!report || typeof report.title !== "string" || !report.title.trim()) return null;
+    if (!report || typeof report !== "object") return null;
+    const control = report.state === "Ad" || report.state === "Idle";
+    if (!control && (typeof report.title !== "string" || !report.title.trim())) return null;
     if (now() < retryAt) return null;
+    const state = control ? report.state : report.state === "Playing" ? "Playing" : "Paused";
     const message = {
-      title: report.title.trim().slice(0, 200),
-      artist: typeof report.artist === "string" ? report.artist.trim().slice(0, 200) : "",
-      album: typeof report.album === "string" ? report.album.trim().slice(0, 200) : "",
-      state: report.state === "Playing" ? "Playing" : "Paused",
-      source: "Pandora",
+      title: control ? "" : report.title.trim().slice(0, 200),
+      artist: !control && typeof report.artist === "string" ? report.artist.trim().slice(0, 200) : "",
+      album: !control && typeof report.album === "string" ? report.album.trim().slice(0, 200) : "",
+      state,
+      source: control ? "Raven Web" : "Pandora",
       player: browserName(userAgent),
     };
     const order = preferred ? [preferred, ...ports.filter((port) => port !== preferred)] : ports;

@@ -1251,7 +1251,7 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
 
 [[package]]
 name = "raven-core"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "serde",
  "serde_json",
@@ -1259,7 +1259,7 @@ dependencies = [
 
 [[package]]
 name = "raven-hook"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "flub",
  "iced-x86",
@@ -1271,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "raven-launcher"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "raven-core",
  "windows-sys 0.61.2",
@@ -1279,7 +1279,7 @@ dependencies = [
 
 [[package]]
 name = "raven-loader"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "android_logger",
  "base64",
@@ -1296,7 +1296,7 @@ dependencies = [
 
 [[package]]
 name = "raven-patcher"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "base64",
  "crc32fast",
@@ -1316,7 +1316,7 @@ dependencies = [
 
 [[package]]
 name = "raven-plugin-pack"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "misstep",
  "serde",
@@ -1328,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "raven-runtime"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "base64",
  "crc32fast",
@@ -1351,7 +1351,7 @@ dependencies = [
 
 [[package]]
 name = "raven-runtime-desktop"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "base64",
  "brotli-decompressor",
@@ -1372,7 +1372,7 @@ dependencies = [
 
 [[package]]
 name = "raven-runtime-mobile"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "base64",
  "flub",
@@ -1395,7 +1395,7 @@ dependencies = [
 
 [[package]]
 name = "raven-sigs"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "flub",
  "iced-x86",
@@ -1407,7 +1407,7 @@ dependencies = [
 
 [[package]]
 name = "raven-sigscan"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "iced-x86",
  "object 0.41.1",
@@ -1416,7 +1416,7 @@ dependencies = [
 
 [[package]]
 name = "raven-themes"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "flub",
  "serde",
@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "raven-ui-desktop"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "flub",
  "log",
@@ -1433,7 +1433,7 @@ dependencies = [
 
 [[package]]
 name = "raven-ui-mobile"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "flub",
  "raven-wire",
@@ -1443,7 +1443,7 @@ dependencies = [
 
 [[package]]
 name = "raven-wire"
-version = "0.3.8"
+version = "0.3.9"
 dependencies = [
  "flub",
 ]

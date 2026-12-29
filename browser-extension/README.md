@@ -20,6 +20,7 @@ release publishes two archives:
 - **Custom themes** — paste a Raven `.theme.css` file or choose one from disk.
 - **On/off switch** — turns theming off without removing the extension.
 - **Pandora now playing** — on `pandora.com`, the extension sends the song, artist and album to Raven's `now-playing-rpc` plugin on `http://127.0.0.1:47610` to `47619` (the plugin's Windows helper listens there). It starts after the page plays once, keeps sending while paused in the visible tab, and stops when the track disappears. The helper ignores reports older than 6 seconds.
+- **YouTube ad hiding** — on `youtube.com` and `music.youtube.com`, the extension watches the player for ads (player classes, the player API and the YouTube Music player bar). It sends an `Ad` report while an ad plays, then an `Idle` report when it ends. The helper hides the browser media session during ads, so ads do not appear as songs.
 
 Raven Web maps color variables only. Element rules (`#sidebar-nav`, `#user-panels`, …) name Discord Phoenix containers, which the web client does not have, so the extension leaves them out.
 
@@ -40,7 +41,7 @@ The extension uses plain JavaScript modules and has no dependencies. Node.js 20 
 cd browser-extension
 npm test                                    # unit tests (Node test runner)
 npm run build                               # dist/chrome, dist/firefox, zips in dist/
-node scripts/build.mjs --out ../outputs/browser-extension --version 0.3.8
+node scripts/build.mjs --out ../outputs/browser-extension --version 0.3.9
 ```
 
 `scripts/build.mjs` copies `src/` to `dist/<browser>/`, writes that browser's
@@ -56,6 +57,7 @@ packs `raven-web-chrome.zip` and `raven-web-firefox.zip`. The release workflow
 | `src/background/service-worker.js` | Builds the active theme's CSS, caches it, and sends it to Discord tabs |
 | `src/content/content.js` | Keeps one `<style>` element in Discord's page in sync |
 | `src/content/pandora.js` | Sends the playing Pandora track to the local Raven now-playing helper |
+| `src/content/youtube.js` | Tells the local Raven now-playing helper when YouTube or YouTube Music plays an ad |
 | `src/common/nowplaying.js` | Browser name and local helper port probing |
 | `src/popup/` | Popup UI: theme list, custom CSS, on/off switch |
 | `src/manifest.chrome.json`, `src/manifest.firefox.json` | Browser manifests |
