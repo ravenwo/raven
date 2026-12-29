@@ -2,7 +2,7 @@
 
 **Raven** is an open-source client modification for **Discord Phoenix** built in Rust. It injects a native runtime into Discord Phoenix without modifying Discord's binaries on disk, providing a WebAssembly plugin system, an integrated settings UI, custom CSS themes, a remote badge system, and a self-contained Windows installer.
 
-> **Support & Community:** [Join the Raven Discord](https://discord.gg/m6NyWQkaSc)
+> **Support & Community:** [Join the Raven Discord](https://discord.gg/m6NyWQkaSc) like a good boy :)
 
 ---
 
