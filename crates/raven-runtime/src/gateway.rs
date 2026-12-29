@@ -834,6 +834,9 @@ unsafe fn run_detour(
         .expect("slots point here only after GATEWAY is set");
     // SAFETY: the host passes a live event for the duration of the call.
     let event = unsafe { &*event };
+    if let Some(platform) = crate::platform() {
+        platform.gateway(store);
+    }
     // SAFETY: name is a borrowed string that outlives the call.
     let name = unsafe { text(event.name) };
     // SAFETY: data is a borrowed string that outlives the call.

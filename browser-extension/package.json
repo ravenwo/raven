@@ -1,0 +1,12 @@
+{
+  "name": "raven-web",
+  "private": true,
+  "version": "0.3.7",
+  "description": "Raven Web: applies Raven themes to Discord in the browser",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/",
+    "build": "node scripts/build.mjs",
+    "icons": "node scripts/make-icons.mjs"
+  }
+}

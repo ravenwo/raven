@@ -17,7 +17,7 @@ use crate::{
             Abi,
             Arg::{Ptr, Scalar},
         },
-        clear_winner, entry_hookable,
+        clear_winner, entry_hookable, hookable,
         gpui_layout::DivLayout,
         stack_arity,
         vec_push::VecPush,
@@ -287,6 +287,8 @@ const OVERLAY_ARGS: std::ops::RangeInclusive<usize> = 4..=12;
 /// sets the scope argument, so the thunk takes one argument fewer. From 101321
 /// the arm64 thunk is a 16-byte tail call too short for sunhook's jump, so the
 /// list is hooked and told the main window's calls by the scope the thunk sets.
+/// The list and that scope are therefore preferred whenever the list's entry is
+/// displaceable and the thunk sets a scope; the thunk comes next, the list last.
 fn overlay_render<'ix>(ix: &'ix Index<'ix>) -> Found<(Func<'ix>, usize, Option<Scope>)> {
     const THUNK: usize = 0x40;
     let draw = overlay_draw(ix)?;
@@ -306,10 +308,19 @@ fn overlay_render<'ix>(ix: &'ix Index<'ix>) -> Found<(Func<'ix>, usize, Option<S
     let args = stack_arity(ix, &list)
         .map_or_else(|| shifted_args(ix, &thunk), |arity| arity.checked_sub(1))
         .ok_or("overlay list render's arguments did not decode")?;
+    let scope = thunk_scope(ix, &thunk);
+    // A thunk that sets the scope constant is not always the window's own
+    // path (2.0.102170 keeps an unused one), so hook the list it calls and
+    // pick the window's calls by that scope.
+    if let Some(scope) = scope
+        && hookable(ix, list.start).is_ok()
+    {
+        return Ok((list, args + 1, Some(scope)));
+    }
     if entry_hookable(ix, thunk.start).is_ok() {
         return Ok((thunk, args, None));
     }
-    let scope = thunk_scope(ix, &thunk).ok_or("the main window overlay thunk sets no scope")?;
+    let scope = scope.ok_or("the main window overlay thunk sets no scope")?;
     entry_hookable(ix, list.start)?;
     Ok((list, args + 1, Some(scope)))
 }

@@ -46,10 +46,12 @@ pub struct UserPanel {
     pub args: usize,
     pub anchor: Anchor,
     /// The render's call that wraps the finished stack `Div` into the returned
-    /// element, which x86 builds redirect.
+    /// element, which x86 builds redirect. Newer builds call `Div::child`
+    /// straight from the render; the call site is still what x86 hooks.
     pub wrap: usize,
     /// What that call reaches, which arm64 builds hook and tell this call from
-    /// the others by its return address.
+    /// the others by its return address: the wrapper, or `Div::child` itself on
+    /// those newer builds.
     pub wrapper: usize,
 }
 
@@ -89,7 +91,6 @@ pub fn user_panels(ix: &Index<'_>) -> Found<UserPanel> {
             "user panel render {render:?}: the last call at {wrap:#x} is not Div::child"
         ));
     }
-    let (wrap, wrapper) = if returned { (0, 0) } else { (wrap, wrapper) };
     // arm64 passes every argument in registers, where no stack read counts them.
     let args = crate::locate::stack_arity(ix, &render).unwrap_or(match anchor {
         Anchor::Stack => 5,

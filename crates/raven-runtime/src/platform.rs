@@ -978,6 +978,9 @@ pub trait Platform: Sync {
     /// Drops what `plugin` registered with the platform.
     fn unload(&self, ctx: &Ctx<'_>, plugin: &str);
 
+    /// Runs first in every gateway handler call, with the store it received.
+    fn gateway(&self, _store: *mut std::ffi::c_void) {}
+
     /// Hands a queued gateway event to every open gateway until `expires`, where
     /// the platform can, instead of waiting for the next dispatch.
     fn deliver(&self, _event: &str, _data: &str, _expires: Instant) {}

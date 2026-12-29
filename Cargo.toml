@@ -5,13 +5,17 @@ members = [
     "crates/raven-hook",
     "crates/raven-launcher",
     "crates/raven-loader",
+    "crates/raven-patcher",
     "crates/raven-plugin-pack",
     "crates/raven-runtime",
     "crates/raven-runtime-desktop",
+    "crates/raven-runtime-mobile",
     "crates/raven-sigscan",
     "crates/raven-sigs",
     "crates/raven-themes",
     "crates/raven-ui-desktop",
+    "crates/raven-ui-mobile",
+    "crates/raven-wire",
 ]
 exclude = ["vendor/sunhook/rust/sunhook-sys"]
 
@@ -22,11 +26,13 @@ rust-version = "1.97"
 license = "EUPL-1.2"
 
 [workspace.dependencies]
+android_logger = { default-features = false, version = "0.15" }
 base64 = "0.23"
 crc32fast = "1"
 flub = "0.1"
 futures = { default-features = false, features = ["async-await", "executor", "std"], version = "0.3" }
 iced-x86 = { default-features = false, features = ["decoder", "instr_info", "intel", "std"], version = "1.22" }
+jni-sys = "0.4"
 libc = "0.2"
 log = "0.4"
 memchr = "2"
@@ -34,11 +40,15 @@ misstep = { features = ["panic-hook", "pretty"], version = "0.4.1" }
 object = { default-features = false, features = ["elf", "macho", "pe", "read_core", "std"], version = "0.41" }
 regress = "0.12"
 raven-hook = { path = "crates/raven-hook" }
+raven-patcher = { path = "crates/raven-patcher" }
 raven-runtime = { path = "crates/raven-runtime" }
 raven-runtime-desktop = { path = "crates/raven-runtime-desktop" }
+raven-runtime-mobile = { path = "crates/raven-runtime-mobile" }
 raven-sigs = { path = "crates/raven-sigs" }
 raven-themes = { path = "crates/raven-themes" }
 raven-ui-desktop = { path = "crates/raven-ui-desktop" }
+raven-ui-mobile = { path = "crates/raven-ui-mobile" }
+raven-wire = { path = "crates/raven-wire" }
 rquickjs = { features = ["parallel"], version = "0.14" }
 rusqlite = { default-features = false, features = ["bundled"], version = "0.43" }
 serde = { features = ["derive"], version = "1" }

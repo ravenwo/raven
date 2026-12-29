@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Raven Web</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="topbar glass">
+        <div class="brand">
+          <img src="../icons/icon32.png" alt="" width="30" height="30" />
+          <div>
+            <h1>Raven</h1>
+            <p class="sub">Themes for Discord Web</p>
+          </div>
+        </div>
+        <label class="switch" title="Turn the theme on or off">
+          <input id="enabled" type="checkbox" role="switch" aria-label="Theme on" />
+          <span class="track"></span>
+        </label>
+      </header>
+
+      <section class="card glass">
+        <div class="row-head">
+          <h2>Themes</h2>
+          <span id="status" class="status"></span>
+        </div>
+        <ul id="theme-list" class="theme-list"></ul>
+
+        <div id="custom-panel" class="custom" hidden>
+          <textarea
+            id="custom-css"
+            spellcheck="false"
+            placeholder=":root {&#10;  --bg-primary: #081222;&#10;  --accent: #0a84ff;&#10;}"
+            aria-label="Custom theme CSS"
+          ></textarea>
+          <div class="custom-actions">
+            <label class="button ghost">
+              <input id="custom-file" type="file" accept=".css,text/css" hidden />
+              Choose .theme.css
+            </label>
+            <button id="custom-apply" class="button primary" type="button">Apply</button>
+          </div>
+        </div>
+
+        <p id="error" class="error" role="alert" hidden></p>
+      </section>
+
+      <footer class="footer">
+        <span>Raven Web</span>
+        <nav>
+          <a href="https://github.com/ravenwo/themes" target="_blank" rel="noopener">Theme catalog</a>
+          <a href="https://github.com/ravenwo/raven" target="_blank" rel="noopener">GitHub</a>
+        </nav>
+      </footer>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

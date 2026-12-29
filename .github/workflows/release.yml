@@ -1,0 +1,138 @@
+name: Release
+
+# Every v* tag builds Raven's release assets and publishes them on the GitHub
+# release for the tag:
+#   RavenInstaller.exe                     Windows installer (self-signed unless RAVEN_SIGN_PFX is set)
+#   Raven.dmg                              macOS disk image
+#   raven-macos.sh, libraven_loader-macos-*.dylib   macOS installer script and loader libraries
+#   raven-web-chrome.zip, raven-web-firefox.zip     Raven Web browser extension
+#   liquid-glass.theme.css                 Liquid Glass theme
+# release-version.yml checks the same tag against Cargo.toml.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the workspace version matches the tag
+        id: check
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          tag="${GITHUB_REF_NAME#v}"
+          echo "tag=$GITHUB_REF_NAME workspace version=$version"
+          if [ "$tag" != "$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match the workspace version $version in Cargo.toml. Bump it before tagging."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  browser-extension:
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Test and build the Raven Web extension
+        run: |
+          node --test browser-extension/tests/
+          node browser-extension/scripts/build.mjs \
+            --out dist/browser-extension \
+            --version "${{ needs.version.outputs.version }}"
+          cp themes/liquid-glass.theme.css dist/browser-extension/liquid-glass.theme.css
+      - uses: actions/upload-artifact@v4
+        with:
+          name: browser-extension
+          path: dist/browser-extension/*
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Build the macOS disk image and loader dylibs
+        run: bash installer/build-macos.sh --out dist/macos
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            dist/macos/Raven.dmg
+            dist/macos/raven-macos.sh
+            dist/macos/libraven_loader-macos-arm64.dylib
+            dist/macos/libraven_loader-macos-x86_64.dylib
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Add the WebAssembly plugin target
+        shell: pwsh
+        run: rustup target add wasm32-wasip1
+      - name: Build the Windows installer
+        shell: pwsh
+        run: |
+          $arguments = @('-SelfSigned')
+          if ($env:RAVEN_SIGN_PFX) {
+            $certificate = Join-Path $env:RUNNER_TEMP 'raven-sign.pfx'
+            [IO.File]::WriteAllBytes($certificate, [Convert]::FromBase64String($env:RAVEN_SIGN_PFX))
+            $arguments = @('-PfxPath', $certificate)
+          }
+          & .\installer\build-windows.ps1 @arguments
+        env:
+          RAVEN_SIGN_PFX: ${{ secrets.RAVEN_SIGN_PFX }}
+          RAVEN_SIGN_PFX_PASSWORD: ${{ secrets.RAVEN_SIGN_PFX_PASSWORD }}
+      - name: Collect the installer
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem -Path outputs\Raven-preview -Recurse -Filter RavenInstaller.exe |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $installer) { throw 'RavenInstaller.exe was not built.' }
+          New-Item -ItemType Directory -Path dist\windows -Force | Out-Null
+          Copy-Item -LiteralPath $installer.FullName -Destination dist\windows\RavenInstaller.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/windows/RavenInstaller.exe
+          if-no-files-found: error
+
+  publish:
+    needs: [version, browser-extension, macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -l release-assets
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --title "Raven ${GITHUB_REF_NAME#v}" --generate-notes
+          fi
+          gh release upload "$GITHUB_REF_NAME" release-assets/* --clobber
+          gh release view "$GITHUB_REF_NAME" --json url,assets \
+            --jq '.url, (.assets[] | "  \(.name)  \(.size) bytes")'

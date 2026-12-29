@@ -819,6 +819,11 @@ fn install_raven_for(install: &PhoenixInstall) -> Result<(), String> {
         {
             let home = raven_home(phoenix)?;
             sync_embedded_plugins(&home.join("plugins"), Some(&installed_dir.join("plugins")))?;
+            sync_themes(
+                &home.join("themes"),
+                embedded_payload::THEMES,
+                Some(&installed_dir.join("themes")),
+            )?;
             create_shortcuts(&start_menu, &root, installed_dir, &phoenix)?;
             write_install_record(&root, build, &installed_launcher, phoenix)
                 .map_err(|error| format!("could not save Raven's install record: {error}"))?;
@@ -834,8 +839,9 @@ fn install_raven_for(install: &PhoenixInstall) -> Result<(), String> {
         .map_err(|error| format!("system clock is invalid: {error}"))?
         .as_millis();
     let version_dir = versions.join(format!("{stamp}-{}", env!("CARGO_PKG_VERSION")));
-    let previous_plugins = installed_launcher(&root)
-        .and_then(|path| path.parent().map(|directory| directory.join("plugins")));
+    let previous_dir = installed_launcher(&root).and_then(|path| path.parent().map(Path::to_owned));
+    let previous_plugins = previous_dir.as_deref().map(|directory| directory.join("plugins"));
+    let previous_themes = previous_dir.as_deref().map(|directory| directory.join("themes"));
     fs::create_dir(&version_dir)
         .map_err(|error| format!("could not create {}: {error}", version_dir.display()))?;
     let copied = (|| {
@@ -849,7 +855,8 @@ fn install_raven_for(install: &PhoenixInstall) -> Result<(), String> {
             embedded_payload::LOADER,
         )
         .map_err(|error| format!("could not install Raven loader: {error}"))?;
-        install_embedded_plugins(&version_dir.join("plugins"))
+        install_embedded_plugins(&version_dir.join("plugins"))?;
+        install_themes(&version_dir.join("themes"), embedded_payload::THEMES)
     })();
     if let Err(error) = copied {
         let _ = fs::remove_dir_all(&version_dir);
@@ -858,6 +865,11 @@ fn install_raven_for(install: &PhoenixInstall) -> Result<(), String> {
 
     let home = raven_home(phoenix)?;
     sync_embedded_plugins(&home.join("plugins"), previous_plugins.as_deref())?;
+    sync_themes(
+        &home.join("themes"),
+        embedded_payload::THEMES,
+        previous_themes.as_deref(),
+    )?;
 
     if let Err(error) =
         write_install_record(&root, build, &version_dir.join("RavenBootstrap.exe"), phoenix)
@@ -1157,6 +1169,72 @@ fn sync_embedded_plugins(destination: &Path, previous: Option<&Path>) -> Result<
         if existing == previous && existing != *source {
             fs::write(&path, source)
                 .map_err(|error| format!("could not update plugin {}: {error}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Writes the bundled themes into `destination` (a version's own copy); a file
+/// that is already there is kept.
+fn install_themes(destination: &Path, bundled: &[(&str, &[u8])]) -> Result<(), String> {
+    fs::create_dir_all(destination)
+        .map_err(|error| format!("could not create Raven's themes folder: {error}"))?;
+    for (name, source) in bundled {
+        let path = destination.join(name);
+        if !path.exists() {
+            fs::write(&path, source)
+                .map_err(|error| format!("could not install theme {}: {error}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies the bundled themes into Raven's themes folder, where the runtime
+/// lists them in Raven Settings -> Themes. A missing theme is written; a file
+/// the user changed is kept; a copy that still matches the previous bundled
+/// theme is updated to the new one.
+fn sync_themes(
+    destination: &Path,
+    bundled: &[(&str, &[u8])],
+    previous: Option<&Path>,
+) -> Result<(), String> {
+    fs::create_dir_all(destination)
+        .map_err(|error| format!("could not create Raven's themes folder: {error}"))?;
+    for (name, source) in bundled {
+        let path = destination.join(name);
+        let existing = match fs::read(&path) {
+            Ok(existing) => existing,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                fs::write(&path, source).map_err(|error| {
+                    format!("could not install theme {}: {error}", path.display())
+                })?;
+                continue;
+            }
+            Err(error) => {
+                return Err(format!(
+                    "could not inspect theme {}: {error}",
+                    path.display()
+                ));
+            }
+        };
+        if existing == *source {
+            continue;
+        }
+        let Some(previous) = previous else {
+            continue;
+        };
+        let previous = match fs::read(previous.join(name)) {
+            Ok(previous) => previous,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(format!(
+                    "could not inspect the previous bundled theme {name}: {error}"
+                ));
+            }
+        };
+        if existing == previous {
+            fs::write(&path, source)
+                .map_err(|error| format!("could not update theme {}: {error}", path.display()))?;
         }
     }
     Ok(())
@@ -1828,8 +1906,8 @@ fn version_key(value: &str) -> Vec<u64> {
 #[cfg(test)]
 mod tests {
     use super::{
-        collect_installs, find_installed_builds, install_record, valid_build_version, version_key,
-        write_install_record,
+        collect_installs, find_installed_builds, install_record, install_themes, sync_themes,
+        valid_build_version, version_key, write_install_record,
     };
     use std::{fs, time::SystemTime};
 
@@ -1950,5 +2028,51 @@ mod tests {
         assert_eq!(builds[1].0, "2.0.101321");
 
         fs::remove_dir_all(root).expect("remove build fixture");
+    }
+
+    #[test]
+    fn bundled_themes_reach_the_themes_folder_and_keep_user_edits() {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("system clock should be after UNIX epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("raven-launcher-themes-{nonce}"));
+        let version_themes = root.join("version").join("themes");
+        let themes = root.join("home").join("themes");
+        let previous = root.join("previous").join("themes");
+        let old: &[(&str, &[u8])] = &[("liquid-glass.theme.css", b"old bundled theme")];
+        let new: &[(&str, &[u8])] = &[("liquid-glass.theme.css", b"new bundled theme")];
+        let file = |dir: &std::path::Path| dir.join("liquid-glass.theme.css");
+
+        // The version folder gets the bundled theme.
+        install_themes(&version_themes, new).expect("install version themes");
+        assert_eq!(fs::read(file(&version_themes)).expect("version theme"), b"new bundled theme");
+
+        // Fresh install: the theme lands in Raven's themes folder.
+        sync_themes(&themes, new, None).expect("install theme");
+        assert_eq!(fs::read(file(&themes)).expect("theme file"), b"new bundled theme");
+
+        // An older bundled copy is updated to the new one.
+        fs::create_dir_all(&previous).expect("create previous themes folder");
+        fs::write(file(&previous), old[0].1).expect("write previous bundled theme");
+        fs::write(file(&themes), old[0].1).expect("write old bundled theme");
+        sync_themes(&themes, new, Some(&previous)).expect("update bundled theme");
+        assert_eq!(fs::read(file(&themes)).expect("theme file"), b"new bundled theme");
+
+        // A theme the user changed is kept as it is.
+        fs::write(file(&themes), b"my own edits").expect("write user theme");
+        sync_themes(&themes, new, Some(&previous)).expect("keep user theme");
+        assert_eq!(fs::read(file(&themes)).expect("theme file"), b"my own edits");
+
+        // A deleted theme comes back, and a copy without a previous bundled
+        // theme (an install made before themes shipped) is left alone.
+        fs::remove_file(file(&themes)).expect("remove theme");
+        sync_themes(&themes, new, None).expect("restore theme");
+        assert_eq!(fs::read(file(&themes)).expect("theme file"), b"new bundled theme");
+        fs::write(file(&themes), b"my own edits").expect("write user theme");
+        sync_themes(&themes, new, Some(&root.join("missing"))).expect("keep theme");
+        assert_eq!(fs::read(file(&themes)).expect("theme file"), b"my own edits");
+
+        fs::remove_dir_all(&root).expect("remove theme fixture");
     }
 }

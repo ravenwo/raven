@@ -1,0 +1,364 @@
+#!/bin/sh
+# Raven for Discord Phoenix on macOS: installer, launcher updater, uninstaller.
+#
+# Usage:
+#   raven-macos.sh [--payload <dir>] [--discord <Discord Phoenix.app>] [--yes]
+#   raven-macos.sh --launcher-only <Discord Phoenix.app>
+#   raven-macos.sh --uninstall [--yes]
+#   raven-macos.sh --version
+#
+# Install mode copies the loader and plugins that sit beside this script (the
+# payload folder, or the folder this script is in) into
+# ~/Library/Application Support/Raven, makes a copy of Discord Phoenix.app
+# named Raven.app, points its Info.plist LSEnvironment at the loader, ad-hoc
+# signs it so dyld loads the loader, and installs it to ~/Applications (or
+# /Applications when that folder is writable). Raven.app keeps its own
+# script at Contents/MacOS/raven, which the runtime reads `home=`, `discord=`
+# and `site=` from.
+#
+# The release build replaces @RAVEN_VERSION@ in this file with the version.
+
+version='@RAVEN_VERSION@'
+
+set -u
+
+site_default='https://raw.githubusercontent.com/ravenwo/raven/main/'
+home="$HOME/Library/Application Support/Raven"
+loader="$home/libraven_loader.dylib"
+rendered_discord="$HOME/Library/Application Support/libdiscord/raven"
+
+say() {
+    printf 'Raven: %s\n' "$*"
+}
+
+warn() {
+    printf 'Raven: warning: %s\n' "$*" >&2
+}
+
+die() {
+    printf 'Raven: error: %s\n' "$*" >&2
+    exit 1
+}
+
+usage() {
+    cat <<'USAGE'
+Raven for Discord Phoenix on macOS
+
+Usage:
+  raven-macos.sh [--payload <dir>] [--discord <Discord Phoenix.app>] [--yes]
+      Install or update Raven from the payload folder (default: this
+      script's folder).
+  raven-macos.sh --launcher-only <Discord Phoenix.app>
+      Rewrite Raven.app's launcher script after an in-app update.
+  raven-macos.sh --uninstall [--yes]
+      Remove Raven.app and the Raven support folder. Discord Phoenix itself
+      is not changed.
+  raven-macos.sh --version
+      Print the installer's version.
+USAGE
+}
+
+mode='install'
+payload=''
+discord_source=''
+site="${RAVEN_SITE:-}"
+assume_yes=0
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --payload)
+            [ $# -ge 2 ] || die "--payload needs a folder"
+            payload="$2"
+            shift 2
+            ;;
+        --discord)
+            [ $# -ge 2 ] || die "--discord needs a Discord Phoenix.app path"
+            discord_source="$2"
+            shift 2
+            ;;
+        --launcher-only)
+            [ $# -ge 2 ] || die "--launcher-only needs a Discord Phoenix.app path"
+            mode='launcher'
+            discord_source="$2"
+            shift 2
+            ;;
+        --uninstall)
+            mode='uninstall'
+            shift
+            ;;
+        --yes | -y)
+            assume_yes=1
+            shift
+            ;;
+        --version)
+            printf '%s\n' "$version"
+            exit 0
+            ;;
+        --help | -h)
+            usage
+            exit 0
+            ;;
+        *)
+            usage >&2
+            die "unknown option: $1"
+            ;;
+    esac
+done
+
+[ "$(uname -s)" = 'Darwin' ] || die 'this installer runs on macOS only'
+
+# Single-quoted shell value, for launcher lines the runtime reads.
+shell_quote() {
+    printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+# Decimal CRC-32 of a file, the same crc32fast::hash gives the runtime.
+crc32_of() {
+    if command -v python3 >/dev/null 2>&1; then
+        python3 -c 'import sys, zlib; print(zlib.crc32(open(sys.argv[1], "rb").read()) & 0xffffffff)' "$1"
+    elif command -v crc32 >/dev/null 2>&1; then
+        hex=$(crc32 "$1" | awk '{print $NF}')
+        printf '%d\n' "$((0x$hex))"
+    else
+        return 1
+    fi
+}
+
+confirm() {
+    if [ "$assume_yes" = 1 ] || [ ! -t 0 ]; then
+        return 0
+    fi
+    printf '%s [Y/n] ' "$1"
+    read -r answer || return 1
+    case "$answer" in
+        n | N | no | NO | No) return 1 ;;
+        *) return 0 ;;
+    esac
+}
+
+write_entitlements() {
+    cat > "$1" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.cs.allow-dyld-environment-variables</key>
+	<true/>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+	<key>com.apple.security.get-task-allow</key>
+	<true/>
+</dict>
+</plist>
+PLIST
+}
+
+# Writes <Raven.app>/Contents/MacOS/raven. The in-app updater reads `discord`,
+# `site` and `home` from this file (recovery.rs `script_value`), so the
+# assignments stay single-quoted at column 0. `$1` is the bundle folder to
+# write into; `$2` (default `$1`) is the final Raven.app path the launcher opens,
+# which differs while a fresh copy is still staged.
+write_launcher() {
+    app="${2:-$1}"
+    dest="$1/Contents/MacOS/raven"
+    mkdir -p "$app/Contents/MacOS" || return 1
+    {
+        printf '%s\n' '#!/bin/sh'
+        printf '%s\n' '# Raven launcher for Discord Phoenix on macOS. Generated by raven-macos.sh.'
+        printf '%s\n' '# Opens Raven.app, the Discord Phoenix copy that loads the Raven loader.'
+        printf 'version=%s\n' "$(shell_quote "$version")"
+        printf 'home=%s\n' "$(shell_quote "$home")"
+        printf 'discord=%s\n' "$(shell_quote "$discord_source")"
+        if [ -n "$site" ]; then
+            printf 'site=%s\n' "$(shell_quote "$site")"
+        fi
+        printf 'app=%s\n' "$(shell_quote "$app")"
+        printf '%s\n' 'exec /usr/bin/open -n -a "$app" "$@"'
+    } > "$dest" || return 1
+    chmod 755 "$dest"
+}
+
+plist_set_string() {
+    plist="$1"
+    key="$2"
+    value="$3"
+    if /usr/libexec/PlistBuddy -c "Print $key" "$plist" >/dev/null 2>&1; then
+        /usr/libexec/PlistBuddy -c "Set $key $value" "$plist"
+    else
+        /usr/libexec/PlistBuddy -c "Add $key string $value" "$plist"
+    fi
+}
+
+# Points Raven.app's Info.plist at the loader and makes it a separate app.
+edit_info_plist() {
+    plist="$1/Contents/Info.plist"
+    [ -f "$plist" ] || die "Discord Phoenix has no Info.plist at $plist"
+    plist_set_string "$plist" ':CFBundleIdentifier' 'tools.raven.launcher'
+    plist_set_string "$plist" ':CFBundleName' 'Raven'
+    plist_set_string "$plist" ':CFBundleDisplayName' 'Raven'
+    if ! /usr/libexec/PlistBuddy -c 'Print :LSEnvironment' "$plist" >/dev/null 2>&1; then
+        /usr/libexec/PlistBuddy -c 'Add :LSEnvironment dict' "$plist"
+    fi
+    /usr/libexec/PlistBuddy -c 'Delete :LSEnvironment:DYLD_INSERT_LIBRARIES' "$plist" >/dev/null 2>&1 || true
+    /usr/libexec/PlistBuddy -c "Add :LSEnvironment:DYLD_INSERT_LIBRARIES string $loader" "$plist"
+    /usr/libexec/PlistBuddy -c 'Delete :LSEnvironment:RAVEN' "$plist" >/dev/null 2>&1 || true
+    /usr/libexec/PlistBuddy -c "Add :LSEnvironment:RAVEN string $2" "$plist"
+}
+
+record_installer_crc() {
+    if crc=$(crc32_of "$0"); then
+        printf '%s\n' "$crc" > "$home/installer.crc" 2>/dev/null || true
+    fi
+}
+
+install_raven() {
+    [ -n "$site" ] || site="$site_default"
+    if [ -z "$payload" ]; then
+        payload=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || die 'cannot find the installer folder'
+    fi
+    payload=${payload%/}
+    case "$version" in
+        @*@)
+            if [ -f "$payload/version" ]; then
+                version=$(tr -d ' \r\n' < "$payload/version")
+            fi
+            ;;
+    esac
+
+    if [ -z "$discord_source" ]; then
+        for candidate in "${RAVEN_DISCORD_APP:-}" '/Applications/Discord Phoenix.app' "$HOME/Applications/Discord Phoenix.app"; do
+            if [ -n "$candidate" ] && [ -d "$candidate/Contents" ]; then
+                discord_source="$candidate"
+                break
+            fi
+        done
+    fi
+    [ -n "$discord_source" ] && [ -d "$discord_source/Contents" ] ||
+        die 'Discord Phoenix.app was not found in /Applications or ~/Applications. Install Discord Phoenix first, or pass --discord <path>.'
+
+    arch=$(uname -m)
+    case "$arch" in
+        arm64) asset='libraven_loader-macos-arm64.dylib' ;;
+        x86_64 | x86_64h) asset='libraven_loader-macos-x86_64.dylib' ;;
+        *) die "unsupported Mac architecture: $arch" ;;
+    esac
+    [ -f "$payload/$asset" ] || die "the installer payload is missing $asset"
+
+    target='/Applications/Raven.app'
+    if [ ! -w '/Applications' ] || { [ -e "$target" ] && [ ! -w "$target" ]; }; then
+        target="$HOME/Applications/Raven.app"
+    fi
+
+    say "Raven $version for macOS"
+    say "  Discord Phoenix: $discord_source"
+    say "  Raven.app:       $target"
+    say "  Loader:          $loader"
+    confirm 'Install or update Raven?' || {
+        say 'Cancelled.'
+        exit 0
+    }
+
+    mkdir -p "$home" || die "cannot create $home"
+
+    # 1. The loader, ad-hoc signed so dyld accepts it.
+    cp -f "$payload/$asset" "$loader.installing" || die "cannot copy $asset to $home"
+    if ! /usr/bin/codesign --force --sign - "$loader.installing" >/dev/null 2>&1; then
+        rm -f "$loader.installing"
+        die 'codesign could not sign the loader'
+    fi
+    mv -f "$loader.installing" "$loader" || die "cannot replace $loader"
+    printf '%s\n' "$version" > "$home/version"
+    record_installer_crc
+
+    # 2. Plugins and the Liquid Glass theme, where the runtime reads them.
+    if [ -d "$payload/plugins" ]; then
+        mkdir -p "$rendered_discord/plugins"
+        for plugin in "$payload"/plugins/*.wasm "$payload"/plugins/*.json; do
+            [ -f "$plugin" ] && cp -f "$plugin" "$rendered_discord/plugins/" 2>/dev/null
+        done
+    fi
+    if [ -f "$payload/themes/liquid-glass.theme.css" ]; then
+        mkdir -p "$rendered_discord/themes"
+        if [ ! -f "$rendered_discord/themes/liquid-glass.theme.css" ]; then
+            cp -f "$payload/themes/liquid-glass.theme.css" "$rendered_discord/themes/liquid-glass.theme.css"
+        fi
+    fi
+
+    # 3. Raven.app: a copy of Discord Phoenix with the loader in LSEnvironment.
+    write_entitlements "$home/Raven.entitlements"
+    staging="$home/Raven.app"
+    rm -rf "$staging"
+    say 'Copying Discord Phoenix to Raven.app...'
+    /usr/bin/ditto "$discord_source" "$staging" || die 'could not copy Discord Phoenix.app'
+    /usr/bin/xattr -dr com.apple.quarantine "$staging" >/dev/null 2>&1 || true
+    edit_info_plist "$staging" "$target" || die 'could not edit Raven.app Info.plist'
+    write_launcher "$staging" "$target" || die 'could not write the Raven launcher'
+    if ! /usr/bin/codesign --force --deep --sign - --entitlements "$home/Raven.entitlements" "$staging" >/dev/null 2>&1; then
+        rm -rf "$staging"
+        die 'codesign could not sign Raven.app'
+    fi
+
+    mkdir -p "$(dirname "$target")" || die "cannot create $(dirname "$target")"
+    rm -rf "$target" || die "cannot replace $target"
+    if ! mv "$staging" "$target" 2>/dev/null; then
+        /usr/bin/ditto "$staging" "$target" || die "cannot install $target"
+        rm -rf "$staging"
+    fi
+
+    say "Raven $version is installed. Open Raven.app to start Discord Phoenix with Raven."
+    say 'Run raven-macos.sh --uninstall to remove it.'
+}
+
+update_launcher_only() {
+    [ -n "$discord_source" ] || die '--launcher-only needs the Discord Phoenix.app path'
+    target=''
+    for candidate in '/Applications/Raven.app' "$HOME/Applications/Raven.app"; do
+        if [ -f "$candidate/Contents/MacOS/raven" ]; then
+            target="$candidate"
+            break
+        fi
+    done
+    [ -n "$target" ] || die 'Raven.app is not installed'
+    # Keep the update site the installed launcher names (a prerelease channel
+    # sets its own), unless the caller passed RAVEN_SITE.
+    if [ -z "$site" ] && [ -f "$target/Contents/MacOS/raven" ]; then
+        site=$(sed -n "s/^site='\(.*\)'$/\1/p" "$target/Contents/MacOS/raven" | head -n 1)
+    fi
+    mkdir -p "$home" || die "cannot create $home"
+    if [ ! -f "$home/Raven.entitlements" ]; then
+        write_entitlements "$home/Raven.entitlements"
+    fi
+    write_launcher "$target" || die 'could not write the Raven launcher'
+    if ! /usr/bin/codesign --force --deep --sign - --entitlements "$home/Raven.entitlements" "$target" >/dev/null 2>&1; then
+        die 'codesign could not sign Raven.app'
+    fi
+    record_installer_crc
+    say 'Raven launcher updated.'
+}
+
+uninstall_raven() {
+    confirm 'Remove Raven for Discord Phoenix?' || {
+        say 'Cancelled.'
+        exit 0
+    }
+    for target in '/Applications/Raven.app' "$HOME/Applications/Raven.app"; do
+        if [ -e "$target" ]; then
+            if [ -w "$(dirname "$target")" ] && [ -w "$target" ]; then
+                rm -rf "$target" && say "Removed $target" || warn "could not remove $target"
+            else
+                warn "$target belongs to another user; remove it from an administrator account"
+            fi
+        fi
+    done
+    rm -f "$HOME/Library/LaunchAgents/tools.raven.launcher.plist"
+    if [ -e "$home" ]; then
+        rm -rf "$home" && say "Removed $home" || warn "could not remove $home"
+    fi
+    say 'Discord Phoenix itself was not changed.'
+}
+
+case "$mode" in
+    install) install_raven ;;
+    launcher) update_launcher_only ;;
+    uninstall) uninstall_raven ;;
+esac

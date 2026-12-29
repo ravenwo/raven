@@ -1,0 +1,121 @@
+/**
+ * @name Liquid Glass
+ * @description Translucent, rounded glass surfaces that follow Apple's Liquid Glass look in dark and light mode
+ * @author Raven
+ * @version 1.0.0
+ * @source https://github.com/ravenwo/themes
+ **/
+
+/*
+ * Liquid Glass for Discord Phoenix.
+ *
+ * The backdrop is opaque: a deep blue-black in dark mode and a cool
+ * sky-tinted white in light mode. Surfaces above it are translucent glass
+ * with bright hairline edges and large, continuous corner radii, so panels
+ * float like sheets of Liquid Glass over the backdrop. The theme has no
+ * @mode tag: it follows Discord's dark and light appearance.
+ */
+
+:root {
+  --bg-tertiary: #040a15;
+  --bg-primary: #081222;
+  --bg-secondary: #0c1a30;
+  --bg-elevated: #16294a;
+  --accent: #0a84ff;
+  --text-normal: #f2f7ff;
+  --text-muted: #9db2d2;
+  --ui-border-color: #ffffff2b;
+  --radius-scale: 1.5;
+
+  /* The theme's own glass variables, read by the element rules below. */
+  --glass-panel: #10213cd1;
+  --glass-panel-edge: #ffffff30;
+  --glass-panel-edge-hover: #ffffff5c;
+  --glass-row: #ffffff0d;
+  --glass-row-hover: #ffffff17;
+
+  /* Translucent surfaces layered over the opaque backdrop. */
+  --background-floating: #16294ad9;
+  --background-surface-high: #12233fd6;
+  --background-surface-higher: #182c4de6;
+  --background-surface-highest: #21395fe6;
+  --modal-background: #0a1628eb;
+  --card-background-default: #10213cd4;
+  --chat-input-container-background: #12233fcc;
+  --channeltextarea-background: #12233fcc;
+  --background-modifier-hover: #ffffff14;
+  --background-modifier-active: #ffffff24;
+  --background-modifier-selected: #0a84ff3d;
+  --background-modifier-accent: #ffffff1c;
+  --mention-background: #0a84ff38;
+  --mention-foreground: #d6ebff;
+  --text-link: #64b5ff;
+  --focus-primary: #64b5ff;
+}
+
+.theme-light {
+  --bg-tertiary: #d6e4fb;
+  --bg-primary: #e9f1ff;
+  --bg-secondary: #f4f8ff;
+  --bg-elevated: #ffffff;
+  --accent: #007aff;
+  --text-normal: #0a1424;
+  --text-muted: #586a86;
+  --ui-border-color: #ffffffcc;
+  --radius-scale: 1.5;
+
+  --glass-panel: #ffffffc7;
+  --glass-panel-edge: #ffffffe0;
+  --glass-panel-edge-hover: #ffffff;
+  --glass-row: #0a14240d;
+  --glass-row-hover: #0a142416;
+
+  --background-floating: #ffffffe6;
+  --background-surface-high: #ffffffd9;
+  --background-surface-higher: #fffffff2;
+  --background-surface-highest: #ffffff;
+  --modal-background: #f5f9fff0;
+  --card-background-default: #ffffffc7;
+  --chat-input-container-background: #ffffffd9;
+  --channeltextarea-background: #ffffffd9;
+  --background-modifier-hover: #0a142412;
+  --background-modifier-active: #0a142422;
+  --background-modifier-selected: #007aff2e;
+  --background-modifier-accent: #0a142416;
+  --mention-background: #007aff24;
+  --mention-foreground: #0051a8;
+  --text-link: #0060df;
+  --focus-primary: #007aff;
+}
+
+/* Floating glass panels with a bright hairline edge. */
+#sidebar-nav, #user-panels {
+  background: var(--glass-panel);
+  border: 1px solid var(--glass-panel-edge);
+  border-radius: 24px;
+}
+
+#sidebar-nav:hover {
+  border-color: var(--glass-panel-edge-hover);
+}
+
+/* The direct message list sits in a glass well. */
+#dm-list {
+  background: var(--glass-row);
+  border: 1px solid var(--glass-panel-edge);
+  border-radius: 18px;
+}
+
+#dm:hover {
+  background: var(--glass-row-hover);
+  border-radius: 12px;
+}
+
+/* Chat rows fill as rounded glass pills on hover. */
+#chat-row-* {
+  border-radius: 14px;
+}
+
+#chat-row-*:hover {
+  background: var(--glass-row-hover);
+}

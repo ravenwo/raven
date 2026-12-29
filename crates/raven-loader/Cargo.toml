@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Raven's Phoenix desktop loader and runtime bootstrap"
+description = "Raven's Phoenix loader and runtime bootstrap for desktop and mobile"
 
 [lib]
 crate-type = ["cdylib"]
@@ -13,7 +13,6 @@ name = "raven_loader"
 [dependencies]
 log.workspace = true
 raven-runtime.workspace = true
-raven-runtime-desktop.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 base64.workspace = true
@@ -22,6 +21,15 @@ misstep.workspace = true
 raven-sigs.workspace = true
 serde_json.workspace = true
 zip.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger.workspace = true
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+raven-runtime-mobile.workspace = true
+
+[target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
+raven-runtime-desktop.workspace = true
 
 [lints]
 workspace = true

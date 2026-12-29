@@ -5,8 +5,10 @@ Thank you for your interest in contributing to Raven!
 ## Where your change goes
 
 - **Plugins:** plugin code and the Plugin Catalog live in [`ravenwo/plugins`](https://github.com/ravenwo/plugins). Open plugin fixes and new plugins there.
-- **Themes:** theme files live in [`ravenwo/themes`](https://github.com/ravenwo/themes). Open theme fixes and new themes there.
+- **Themes:** theme files live in [`ravenwo/themes`](https://github.com/ravenwo/themes). Open theme fixes and new themes there. The Liquid Glass theme is also shipped inside the Raven installer as `themes/liquid-glass.theme.css`; keep that copy the same as the one in `ravenwo/themes`.
 - **Raven app:** change this repository for the runtime, settings UI, installer, scanners, and other app code.
+- **Raven Web:** the browser extension lives in `browser-extension/` in this repository. Run `node --test browser-extension/tests/` before you open a pull request.
+- **Mobile:** the Android and iOS runtime crates (`raven-runtime-mobile`, `raven-ui-mobile`, `raven-wire`, `raven-patcher`) live in this repository. The phone builds live in [`ravenwo/android`](https://github.com/ravenwo/android) (patched Discord APK) and [`ravenwo/ios`](https://github.com/ravenwo/ios) (IPA patcher); open package, signing and release fixes there.
 
 ## Development Setup (Windows)
 

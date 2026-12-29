@@ -66,25 +66,58 @@ fn main() {
         source.push_str("pub static PLUGINS: &[(&str, &[u8])] = &[\n");
         for path in plugins {
             println!("cargo:rerun-if-changed={}", path.display());
-            let name = path
-                .file_name()
-                .expect("plugin file has a name")
-                .to_string_lossy();
-            source.push_str(&format!(
-                "    ({name:?}, include_bytes!({:?})),\n",
-                path.canonicalize()
-                    .unwrap_or_else(|error| panic!("could not resolve {}: {error}", path.display()))
-                    .to_string_lossy()
-            ));
+            emit_blob(&mut source, &path);
+        }
+        source.push_str("];\n");
+
+        // Themes the installer puts in Raven's themes folder (Liquid Glass).
+        let theme_dir = payload.join("themes");
+        println!("cargo:rerun-if-changed={}", theme_dir.display());
+        let mut themes = fs::read_dir(&theme_dir)
+            .unwrap_or_else(|error| {
+                panic!(
+                    "could not read {}: {error} (build the payload with installer/build-windows.ps1)",
+                    theme_dir.display()
+                )
+            })
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "css"))
+            .collect::<Vec<_>>();
+        themes.sort();
+        if themes.is_empty() {
+            panic!(
+                "Raven installer payload has no theme files in {} (build the payload with installer/build-windows.ps1)",
+                theme_dir.display()
+            );
+        }
+        source.push_str("pub static THEMES: &[(&str, &[u8])] = &[\n");
+        for path in themes {
+            println!("cargo:rerun-if-changed={}", path.display());
+            emit_blob(&mut source, &path);
         }
         source.push_str("];\n");
     } else {
         source.push_str(
-            "pub static BOOTSTRAP: &[u8] = &[];\npub static LOADER: &[u8] = &[];\npub static PLUGINS: &[(&str, &[u8])] = &[];\n",
+            "pub static BOOTSTRAP: &[u8] = &[];\npub static LOADER: &[u8] = &[];\npub static PLUGINS: &[(&str, &[u8])] = &[];\npub static THEMES: &[(&str, &[u8])] = &[];\n",
         );
     }
 
     fs::write(output, source).expect("write embedded installer payload declarations");
+}
+
+/// Emits one `("file name", include_bytes!(...))` entry of an embedded file list.
+fn emit_blob(source: &mut String, path: &std::path::Path) {
+    let name = path
+        .file_name()
+        .expect("payload file has a name")
+        .to_string_lossy();
+    source.push_str(&format!(
+        "    ({name:?}, include_bytes!({:?})),\n",
+        path.canonicalize()
+            .unwrap_or_else(|error| panic!("could not resolve {}: {error}", path.display()))
+            .to_string_lossy()
+    ));
 }
 
 fn emit_resource(source: &mut String, name: &str, path: &std::path::Path) {

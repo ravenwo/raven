@@ -9,7 +9,7 @@ use std::{
 const MAX_LITERAL_MATCHES: usize = 24;
 const MAX_REFERENCES_PER_LITERAL: usize = 8;
 
-const USAGE: &str = "usage: raven-sigscan <Discord.exe> --check | --source <suffix> | --literal <text> | --function-rva <hex> | --callers <hex>";
+const USAGE: &str = "usage: raven-sigscan <Discord.exe|libapp.so> --check | --check-mobile | --source <suffix> | --literal <text> | --function-rva <hex> | --callers <hex>";
 
 fn main() {
     if let Err(error) = run() {
@@ -24,8 +24,16 @@ fn run() -> Result<(), String> {
         return Err(USAGE.to_owned());
     };
     let option = args.next();
-    if option.as_deref() == Some("--check") && args.next().is_none() {
-        return check_image(Path::new(&image_path));
+    let check = match option.as_deref() {
+        Some("--check") => Some(raven_sigs::locate::Family::Desktop),
+        Some("--check-mobile") => Some(raven_sigs::locate::Family::Mobile),
+        _ => None,
+    };
+    if let Some(family) = check {
+        if args.next().is_some() {
+            return Err(USAGE.to_owned());
+        }
+        return check_image(Path::new(&image_path), family);
     }
     let Some(query) = args.next() else {
         return Err(USAGE.to_owned());
@@ -354,11 +362,11 @@ fn containing_function(functions: &[(u64, u64)], address: u64) -> Option<(u64, u
         .filter(|(_, end)| address < *end)
 }
 
-fn check_image(image_path: &Path) -> Result<(), String> {
+fn check_image(image_path: &Path, family: raven_sigs::locate::Family) -> Result<(), String> {
     use raven_sigs::{
         file::{BinaryFile, Machine},
         index::{Index, Isa},
-        locate::{Family, LOCATORS},
+        locate::LOCATORS,
     };
 
     let bytes = fs::read(image_path)
@@ -372,10 +380,14 @@ fn check_image(image_path: &Path) -> Result<(), String> {
         Machine::Arm => Isa::Thumb2,
     };
     let ix = Index::new(image, isa);
+    let label = match family {
+        raven_sigs::locate::Family::Desktop => "desktop",
+        raven_sigs::locate::Family::Mobile => "mobile",
+    };
     println!("Image: {} ({:?})", image_path.display(), image.format);
     let mut missed = Vec::new();
     for locator in LOCATORS {
-        if !locator.families.contains(&Family::Desktop) {
+        if !locator.families.contains(&family) {
             continue;
         }
         match (locator.run)(&ix) {
@@ -387,11 +399,11 @@ fn check_image(image_path: &Path) -> Result<(), String> {
         }
     }
     println!(
-        "Summary: {} missed out of {} desktop locators.",
+        "Summary: {} missed out of {} {label} locators.",
         missed.len(),
         LOCATORS
             .iter()
-            .filter(|loc| loc.families.contains(&Family::Desktop))
+            .filter(|loc| loc.families.contains(&family))
             .count()
     );
     if !missed.is_empty() {

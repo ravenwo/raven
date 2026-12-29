@@ -116,9 +116,19 @@ try {
     $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
     $payload = Join-Path $repository "target\installer-payload-$stamp"
     $payloadPlugins = Join-Path $payload "plugins"
+    $payloadThemes = Join-Path $payload "themes"
     New-Item -ItemType Directory -Path $payloadPlugins -Force | Out-Null
+    New-Item -ItemType Directory -Path $payloadThemes -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $repository "target\release\RavenBootstrap.exe") -Destination $payload -Force
     Copy-Item -LiteralPath (Join-Path $repository "target\release\raven_loader.dll") -Destination $payload -Force
+    $themeSource = Join-Path $repository "themes"
+    $themeFiles = @(Get-ChildItem -LiteralPath $themeSource -Filter "*.theme.css" -File -ErrorAction SilentlyContinue)
+    if ($themeFiles.Count -eq 0) {
+        throw "No built-in themes (*.theme.css) were found in $themeSource."
+    }
+    foreach ($themeFile in $themeFiles) {
+        Copy-Item -LiteralPath $themeFile.FullName -Destination $payloadThemes -Force
+    }
     $wasmDirs = Get-ChildItem -LiteralPath (Join-Path $repository "plugins-wasm") -Directory |
         Where-Object { $_.Name -notin @("target", "out") -and (Test-Path -LiteralPath (Join-Path $_.FullName "Cargo.toml")) } |
         ForEach-Object { "plugins-wasm\$($_.Name)" }

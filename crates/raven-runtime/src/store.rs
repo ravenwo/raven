@@ -100,8 +100,12 @@ pub enum StoreError {
 /// any of them: it names the one in front in `session.json`. Otherwise, the
 /// account written to last.
 pub fn database(files: &Path) -> Result<PathBuf, StoreError> {
+    database_with(files, &roaming_dirs(files))
+}
+
+fn database_with(files: &Path, roaming: &[PathBuf]) -> Result<PathBuf, StoreError> {
     let dir = files.join("store");
-    if let Some(path) = front_account(files)
+    if let Some(path) = front_account_in(files, roaming)
         .map(|id| dir.join(id).join("cache.sqlite"))
         .filter(|path| path.is_file())
     {
@@ -118,15 +122,49 @@ pub fn database(files: &Path) -> Result<PathBuf, StoreError> {
         .ok_or(StoreError::Missing { dir })
 }
 
+/// Roaming data folders that belong to the Phoenix install at `files`.
+///
+/// Phoenix keeps its roaming data beside Electron Discord's, under the
+/// channel's own folder: `%APPDATA%\discord\phoenix` for Stable, whose local
+/// data is `%LOCALAPPDATA%\Discord\phoenix`. The standalone `DiscordPhoenix`
+/// app keeps its own in `%APPDATA%\DiscordPhoenix`.
+fn roaming_dirs(files: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push = |dir: PathBuf| {
+        if !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    };
+    if let Some(dir) = env::var_os("LIBDISCORD_ROAMING_DIR").filter(|dir| !dir.is_empty()) {
+        push(PathBuf::from(dir));
+    }
+    if cfg!(windows)
+        && let Some(appdata) = env::var_os("APPDATA").filter(|dir| !dir.is_empty())
+    {
+        let appdata = PathBuf::from(appdata);
+        if let Some(channel) = files.parent().and_then(Path::file_name) {
+            push(appdata.join(channel).join("phoenix"));
+        }
+        push(appdata.join("DiscordPhoenix"));
+    }
+    dirs
+}
+
 /// The account Desktop runs, `session.json`'s user.
 ///
 /// Desktop starts with it and its switcher rewrites it. `desktop.main_account`
-/// in `device_prefs.json` is read only without one, since Desktop leaves it
-/// naming an account it no longer runs, such as one whose token is gone.
-/// Desktop on Windows moves `session.json` into `%APPDATA%\DiscordPhoenix`
-/// and keeps it in the data root on a run that can't, so the newer copy wins.
+/// in the prefs is read only without one, since Desktop leaves it naming an
+/// account it no longer runs, such as one whose token is gone.
+///
+/// Desktop on Windows moves `session.json` into its roaming folder, beside
+/// `roaming_prefs.json`, and keeps a copy in the data root on a run that
+/// can't, so the newer copy wins. Both are checked.
 #[must_use]
 pub fn front_account(files: &Path) -> Option<String> {
+    front_account_in(files, &roaming_dirs(files))
+}
+
+fn front_account_in(files: &Path, roaming: &[PathBuf]) -> Option<String> {
     #[derive(serde::Deserialize)]
     struct Session {
         user_id: String,
@@ -138,19 +176,9 @@ pub fn front_account(files: &Path) -> Option<String> {
         main_account: Option<String>,
     }
 
-    let roaming = env::var_os("LIBDISCORD_ROAMING_DIR")
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            cfg!(windows)
-                .then(|| env::var_os("APPDATA"))
-                .flatten()
-                .filter(|dir| !dir.is_empty())
-                .map(|dir| PathBuf::from(dir).join("DiscordPhoenix"))
-        });
-    let session = [Some(files.to_path_buf()), roaming]
-        .into_iter()
-        .flatten()
+    let roots = std::iter::once(files.to_path_buf()).chain(roaming.iter().cloned());
+    let session = roots
+        .clone()
         .filter_map(|dir| {
             let path = dir.join("session.json");
             let written = fs::metadata(&path).ok()?.modified().ok()?;
@@ -160,10 +188,17 @@ pub fn front_account(files: &Path) -> Option<String> {
         .max()
         .map(|(_, id)| id);
     let main = || {
-        fs::read(files.join("device_prefs.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Prefs>(&bytes).ok())
-            .and_then(|prefs| prefs.main_account)
+        roots
+            .flat_map(|dir| {
+                ["device_prefs.json", "roaming_prefs.json"].map(|name| dir.join(name))
+            })
+            .filter_map(|path| {
+                let written = fs::metadata(&path).ok()?.modified().ok()?;
+                let prefs = serde_json::from_slice::<Prefs>(&fs::read(&path).ok()?).ok()?;
+                prefs.main_account.filter(|id| !id.is_empty()).map(|id| (written, id))
+            })
+            .max()
+            .map(|(_, id)| id)
     };
     // An id, never a path.
     session
@@ -355,7 +390,7 @@ mod tests {
         let front = cache("1", 60);
         let newest = cache("2", 0);
         cache("3", 120);
-        assert_eq!(database(&files).unwrap(), newest);
+        assert_eq!(database_with(&files, &[]).unwrap(), newest);
         let prefs = |main: &str| {
             fs::write(
                 files.join("device_prefs.json"),
@@ -364,10 +399,10 @@ mod tests {
             .unwrap();
         };
         prefs("1");
-        assert_eq!(database(&files).unwrap(), front);
+        assert_eq!(database_with(&files, &[]).unwrap(), front);
         for unusable in ["4", "../2", ""] {
             prefs(unusable);
-            assert_eq!(database(&files).unwrap(), newest);
+            assert_eq!(database_with(&files, &[]).unwrap(), newest);
         }
         prefs("3");
         fs::write(
@@ -375,7 +410,40 @@ mod tests {
             r#"{"user_id":"1","server_time_ms":1}"#,
         )
         .unwrap();
-        assert_eq!(database(&files).unwrap(), front);
+        assert_eq!(database_with(&files, &[]).unwrap(), front);
         fs::remove_dir_all(&files).unwrap();
+    }
+
+    #[test]
+    fn roaming_session_names_the_front_account() {
+        let root = std::env::temp_dir().join(format!("phoenix-roaming-store-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let files = root.join("local").join("phoenix");
+        let roaming = root.join("roaming").join("phoenix");
+        fs::create_dir_all(files.join("store").join("1")).unwrap();
+        fs::create_dir_all(files.join("store").join("2")).unwrap();
+        fs::create_dir_all(&roaming).unwrap();
+        let front = files.join("store").join("1").join("cache.sqlite");
+        fs::File::create(&front).unwrap().set_modified(SystemTime::now() - Duration::from_secs(60)).unwrap();
+        let newest = files.join("store").join("2").join("cache.sqlite");
+        fs::File::create(&newest).unwrap();
+        // Phoenix keeps the front account in its roaming folder, not the local data root.
+        fs::write(
+            roaming.join("session.json"),
+            r#"{"user_id":"1","qos":{"user_id":"1"}}"#,
+        )
+        .unwrap();
+        let dirs = [roaming.clone()];
+        assert_eq!(front_account_in(&files, &dirs).as_deref(), Some("1"));
+        assert_eq!(database_with(&files, &dirs).unwrap(), front);
+        // Without a session, the main account in the roaming prefs is used.
+        fs::remove_file(roaming.join("session.json")).unwrap();
+        fs::write(
+            roaming.join("roaming_prefs.json"),
+            r#"{"desktop.main_account":"1","libdiscord.other":1}"#,
+        )
+        .unwrap();
+        assert_eq!(database_with(&files, &dirs).unwrap(), front);
+        fs::remove_dir_all(&root).unwrap();
     }
 }
