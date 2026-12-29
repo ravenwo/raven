@@ -749,7 +749,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
                 };
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |time| time.as_secs());
+                    .map_or(0, |time| time.as_millis() as u64);
                 match crate::backup::export_profile(&home, &dir, now) {
                     Ok(path) => {
                         log::info!("raven profile: saved to {}", path.display());
@@ -779,7 +779,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
                 };
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |time| time.as_secs());
+                    .map_or(0, |time| time.as_millis() as u64);
                 let backups = crate::backup::backups_dir();
                 match crate::backup::import_profile(&home, &file, backups.as_deref(), now) {
                     Ok(count) => {
@@ -808,7 +808,7 @@ fn run(action: Action, window: *mut c_void, app: *mut c_void) {
                 };
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |time| time.as_secs());
+                    .map_or(0, |time| time.as_millis() as u64);
                 match crate::diagnostics::write_report(&home, &dir, now) {
                     Ok(path) => {
                         log::info!("raven diagnostics: saved to {}", path.display());

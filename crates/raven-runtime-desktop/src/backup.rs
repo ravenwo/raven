@@ -11,7 +11,7 @@ const VERSION: u32 = 1;
 const MAX_FILES: usize = 400;
 const MAX_FILE_BYTES: usize = 512 * 1024;
 const MAX_TOTAL_BYTES: usize = 4 * 1024 * 1024;
-const MAX_BUNDLE_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_BUNDLE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize)]
 struct Profile {
@@ -68,30 +68,42 @@ fn managed_key(key: &str) -> bool {
         return safe_file_name(name)
             && (name.ends_with(".theme.css") || name.ends_with(".theme.json"));
     }
+    if let Some(name) = key.strip_prefix("plugins/") {
+        return safe_file_name(name) && name.ends_with(".js");
+    }
     false
 }
 
-fn add_file(files: &mut BTreeMap<String, String>, home: &Path, key: &str) {
-    let path = home.join(key);
-    let Ok(metadata) = fs::metadata(&path) else {
-        return;
-    };
-    if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES as u64 {
+fn add_file(files: &mut BTreeMap<String, String>, home: &Path, key: &str, total: &mut usize) {
+    if files.len() >= MAX_FILES || *total >= MAX_TOTAL_BYTES {
         return;
     }
-    if let Ok(text) = fs::read_to_string(path) {
+    let path = home.join(key);
+    let Ok(metadata) = fs::symlink_metadata(&path) else {
+        return;
+    };
+    if !metadata.file_type().is_file() || metadata.len() > MAX_FILE_BYTES as u64 {
+        return;
+    }
+    if let Ok(text) = fs::read_to_string(path)
+        && !text.is_empty()
+        && *total + text.len() <= MAX_TOTAL_BYTES
+    {
+        *total += text.len();
         files.insert(key.to_owned(), text);
     }
 }
 
 fn collect(home: &Path) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
+    let mut total = 0_usize;
     for key in ["plugins.json", "themes.json"] {
-        add_file(&mut files, home, key);
+        add_file(&mut files, home, key, &mut total);
     }
     for (dir, allowed) in [
         ("storage", &["json"][..]),
         ("themes", &["theme.css", "theme.json"][..]),
+        ("plugins", &["js"][..]),
     ] {
         let Ok(entries) = fs::read_dir(home.join(dir)) else {
             continue;
@@ -103,23 +115,30 @@ fn collect(home: &Path) -> BTreeMap<String, String> {
             .collect();
         names.sort();
         for name in names {
-            add_file(&mut files, home, &format!("{dir}/{name}"));
-        }
-        if files.len() >= MAX_FILES {
-            break;
+            add_file(&mut files, home, &format!("{dir}/{name}"), &mut total);
         }
     }
-    files.retain(|_, text| text.len() <= MAX_FILE_BYTES);
     files
+}
+
+fn temp_path(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    path.with_file_name(format!(".{name}.raven-tmp"))
 }
 
 fn write_private(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|err| format!("{}: {err}", parent.display()))?;
     }
-    let temp = path.with_extension("tmp");
+    let temp = temp_path(path);
     fs::write(&temp, text).map_err(|err| format!("{}: {err}", temp.display()))?;
-    fs::rename(&temp, path).map_err(|err| format!("{}: {err}", path.display()))
+    if let Err(err) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("{}: {err}", path.display()));
+    }
+    Ok(())
 }
 
 pub fn export_profile(home: &Path, dir: &Path, now: u64) -> Result<PathBuf, String> {
@@ -131,6 +150,9 @@ pub fn export_profile(home: &Path, dir: &Path, now: u64) -> Result<PathBuf, Stri
         files,
     };
     let json = serde_json::to_string_pretty(&profile).map_err(|err| err.to_string())?;
+    if json.len() > MAX_BUNDLE_BYTES {
+        return Err("Your profile is too large to save as one backup".to_owned());
+    }
     let path = dir.join(format!("raven-profile-{now}.json"));
     write_private(&path, &json)?;
     Ok(path)
@@ -172,7 +194,7 @@ fn validate(profile: Profile) -> Result<BTreeMap<String, String>, String> {
 }
 
 fn clear_managed(home: &Path) {
-    for dir in ["storage", "themes"] {
+    for dir in ["storage", "themes", "plugins"] {
         let Ok(entries) = fs::read_dir(home.join(dir)) else {
             continue;
         };
@@ -189,6 +211,15 @@ fn clear_managed(home: &Path) {
     }
 }
 
+fn rollback(home: &Path, previous: &BTreeMap<String, String>) {
+    clear_managed(home);
+    for (key, text) in previous {
+        if let Err(err) = write_private(&home.join(key), text) {
+            log::error!("raven profile: rollback of {key} failed: {err}");
+        }
+    }
+}
+
 pub fn import_profile(
     home: &Path,
     file: &Path,
@@ -196,7 +227,7 @@ pub fn import_profile(
     now: u64,
 ) -> Result<usize, String> {
     let metadata = fs::metadata(file).map_err(|err| format!("{}: {err}", file.display()))?;
-    if metadata.len() > MAX_BUNDLE_BYTES {
+    if metadata.len() > MAX_BUNDLE_BYTES as u64 {
         return Err("This profile backup is too large".to_owned());
     }
     let raw = fs::read_to_string(file).map_err(|err| format!("{}: {err}", file.display()))?;
@@ -208,10 +239,33 @@ pub fn import_profile(
     {
         log::warn!("raven profile: automatic backup failed: {err}");
     }
-    clear_managed(home);
+    let previous = collect(home);
+    let mut staged = Vec::new();
     for (key, text) in &files {
         let path = home.join(key);
-        write_private(&path, text)?;
+        let temp = temp_path(&path);
+        let written = path
+            .parent()
+            .map_or(Ok(()), fs::create_dir_all)
+            .and_then(|()| fs::write(&temp, text));
+        if let Err(err) = written {
+            for (_, staged_path) in &staged {
+                let _ = fs::remove_file(staged_path);
+            }
+            let _ = fs::remove_file(&temp);
+            return Err(format!("{}: {err}", temp.display()));
+        }
+        staged.push((key.clone(), temp));
+    }
+    clear_managed(home);
+    for (index, (key, temp)) in staged.iter().enumerate() {
+        if let Err(err) = fs::rename(temp, home.join(key)) {
+            for (_, rest) in &staged[index..] {
+                let _ = fs::remove_file(rest);
+            }
+            rollback(home, &previous);
+            return Err(format!("{key}: {err}. The previous profile was restored."));
+        }
     }
     Ok(files.len())
 }
@@ -243,24 +297,32 @@ mod tests {
         let restored = root.join("restored");
         fs::create_dir_all(home.join("storage")).unwrap();
         fs::create_dir_all(home.join("themes")).unwrap();
+        fs::create_dir_all(home.join("plugins")).unwrap();
         fs::create_dir_all(&restored).unwrap();
         fs::write(home.join("plugins.json"), r#"{"enabled":["a"]}"#).unwrap();
         fs::write(home.join("storage/a.json"), r#"{"n":1}"#).unwrap();
         fs::write(home.join("themes/x.theme.css"), ":root{}").unwrap();
+        fs::write(home.join("plugins/custom.js"), "// custom").unwrap();
+        fs::write(home.join("plugins/bundled.wasm"), b"\0asm").unwrap();
 
         let bundle = export_profile(&home, &backups, 100).unwrap();
         let text = fs::read_to_string(&bundle).unwrap();
         assert!(text.contains("themes/x.theme.css"));
-        assert!(!text.contains("themes/extra.theme.css"));
+        assert!(text.contains("plugins/custom.js"));
+        assert!(!text.contains("plugins/bundled.wasm"));
 
         fs::write(restored.join("plugins.json"), "{}").unwrap();
         fs::create_dir_all(restored.join("themes")).unwrap();
         fs::write(restored.join("themes/extra.theme.css"), ":root{}").unwrap();
         let count = import_profile(&restored, &bundle, Some(&backups), 200).unwrap();
-        assert_eq!(count, 3);
+        assert_eq!(count, 4);
         assert_eq!(
             fs::read_to_string(restored.join("storage/a.json")).unwrap(),
             r#"{"n":1}"#
+        );
+        assert_eq!(
+            fs::read_to_string(restored.join("plugins/custom.js")).unwrap(),
+            "// custom"
         );
         assert!(restored.join("themes/x.theme.css").exists());
         assert!(!restored.join("themes/extra.theme.css").exists());

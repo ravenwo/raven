@@ -18,7 +18,7 @@ fn tools_card(b: &Builder) -> RawDiv {
         b.action_row(
             "raven-profile-export",
             "Backup Profile",
-            "Save plugins, settings, themes and plugin storage to one file.",
+            "Save settings, themes, plugin scripts and plugin storage to one file.",
             "Backup",
             BtnVariant::Primary,
             BtnSize::Medium,

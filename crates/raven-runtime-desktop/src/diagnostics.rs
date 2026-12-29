@@ -89,7 +89,12 @@ pub fn write_report(home: &Path, dir: &Path, now: u64) -> Result<PathBuf, String
     let json = serde_json::to_string_pretty(&report).map_err(|err| err.to_string())?;
     fs::create_dir_all(dir).map_err(|err| format!("{}: {err}", dir.display()))?;
     let path = dir.join(format!("raven-diagnostics-{now}.json"));
-    fs::write(&path, json).map_err(|err| format!("{}: {err}", path.display()))?;
+    let temp = dir.join(format!(".raven-diagnostics-{now}.tmp"));
+    fs::write(&temp, json).map_err(|err| format!("{}: {err}", temp.display()))?;
+    fs::rename(&temp, &path).map_err(|err| {
+        let _ = fs::remove_file(&temp);
+        format!("{}: {err}", path.display())
+    })?;
     Ok(path)
 }
 

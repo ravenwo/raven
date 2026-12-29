@@ -5,7 +5,7 @@ use crate::{
 };
 
 const MIN_TEXT: f32 = 4.5;
-const MIN_MUTED: f32 = 3.0;
+const MIN_MUTED: f32 = 4.5;
 
 fn channel(value: u8) -> f32 {
     let value = f32::from(value) / 255.0;
