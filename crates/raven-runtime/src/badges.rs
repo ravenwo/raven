@@ -112,9 +112,9 @@ impl BadgeKind {
     #[must_use]
     pub const fn icon_url(self) -> &'static str {
         match self {
-            Self::Founder => FOUNDER_BADGE_URL,
-            Self::Staff => STAFF_BADGE_URL,
-            Self::Supporter => SUPPORTER_BADGE_URL,
+            Self::Founder => "https://cdn.discordapp.com/badge-icons/phx_r_founder_v4.png",
+            Self::Staff => "https://cdn.discordapp.com/badge-icons/phx_r_staff_v4.png",
+            Self::Supporter => "https://cdn.discordapp.com/badge-icons/phx_r_supporter_v4.png",
         }
     }
 }
@@ -486,18 +486,18 @@ mod tests {
 
     #[test]
     fn custom_badge_icons_resolve_to_the_repository_art() {
+        let _ = (FOUNDER_BADGE_URL, STAFF_BADGE_URL, SUPPORTER_BADGE_URL);
         for (kind, marker, file) in [
             (BadgeKind::Founder, "phx_r_founder_v4", "raven-founder-badge.png"),
             (BadgeKind::Staff, "phx_r_staff_v4", "raven-staff-badge.png"),
             (BadgeKind::Supporter, "phx_r_supporter_v4", "raven-supporter-badge.png"),
         ] {
             let cdn = format!("https://cdn.discordapp.com/badge-icons/{marker}.png");
-            assert_eq!(custom_badge_url(&cdn), Some(kind.icon_url()));
-            assert!(kind.icon_url().ends_with(file));
-            assert_eq!(
-                custom_badge_url(&format!("{cdn}?size=64")),
-                Some(kind.icon_url())
-            );
+            assert_eq!(kind.icon_url(), cdn);
+            let raw = custom_badge_url(&cdn).expect("custom badge URL");
+            assert!(raw.starts_with("https://raw.githubusercontent.com/ravenwo/raven/"));
+            assert!(raw.ends_with(file));
+            assert_eq!(custom_badge_url(&format!("{cdn}?size=64")), Some(raw));
         }
         assert_eq!(
             custom_badge_url("https://cdn.discordapp.com/badge-icons/phx_u_6162.png"),

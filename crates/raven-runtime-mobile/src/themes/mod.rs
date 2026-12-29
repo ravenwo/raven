@@ -65,6 +65,10 @@ const BUNDLED_THEMES: [(&str, &str); 1] = [(
 
 fn seed_bundled(home: &Path) {
    let dir = themes_dir(home);
+   let marker = dir.join(".bundled-seeded");
+   if marker.try_exists().unwrap_or(false) {
+      return;
+   }
    if let Err(err) = std::fs::create_dir_all(&dir) {
       log::warn!("themes: creating {}: {err}", dir.display());
       return;
@@ -78,6 +82,9 @@ fn seed_bundled(home: &Path) {
          Ok(()) => log::info!("themes: added the bundled {file}"),
          Err(err) => log::warn!("themes: writing {}: {err}", path.display()),
       }
+   }
+   if let Err(err) = std::fs::write(&marker, "") {
+      log::warn!("themes: writing {}: {err}", marker.display());
    }
 }
 
