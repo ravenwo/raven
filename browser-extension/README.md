@@ -19,6 +19,7 @@ release publishes two archives:
 - **Theme catalog** — lists the themes from [`ravenwo/themes`](https://github.com/ravenwo/themes) and downloads the one you pick, checking its SHA-256.
 - **Custom themes** — paste a Raven `.theme.css` file or choose one from disk.
 - **On/off switch** — turns theming off without removing the extension.
+- **Pandora now playing** — on `pandora.com`, the extension sends the song, artist and album of the playing track to Raven's `now-playing-rpc` plugin on `http://127.0.0.1:47610` to `47619` (the plugin's Windows helper listens there). It sends nothing unless the page is playing, and the helper ignores reports older than 6 seconds.
 
 Raven Web maps color variables only. Element rules (`#sidebar-nav`, `#user-panels`, …) name Discord Phoenix containers, which the web client does not have, so the extension leaves them out.
 
@@ -39,7 +40,7 @@ The extension uses plain JavaScript modules and has no dependencies. Node.js 20 
 cd browser-extension
 npm test                                    # unit tests (Node test runner)
 npm run build                               # dist/chrome, dist/firefox, zips in dist/
-node scripts/build.mjs --out ../outputs/browser-extension --version 0.3.7
+node scripts/build.mjs --out ../outputs/browser-extension --version 0.3.8
 ```
 
 `scripts/build.mjs` copies `src/` to `dist/<browser>/`, writes that browser's
@@ -54,6 +55,8 @@ packs `raven-web-chrome.zip` and `raven-web-firefox.zip`. The release workflow
 | `src/common/theme.js` | Raven `.theme.css` parser, palette aliases and Discord Web mapping |
 | `src/background/service-worker.js` | Builds the active theme's CSS, caches it, and sends it to Discord tabs |
 | `src/content/content.js` | Keeps one `<style>` element in Discord's page in sync |
+| `src/content/pandora.js` | Sends the playing Pandora track to the local Raven now-playing helper |
+| `src/common/nowplaying.js` | Browser name and local helper port probing |
 | `src/popup/` | Popup UI: theme list, custom CSS, on/off switch |
 | `src/manifest.chrome.json`, `src/manifest.firefox.json` | Browser manifests |
 | `src/icons/` | Icons drawn by `scripts/make-icons.mjs` |

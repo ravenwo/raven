@@ -1,6 +1,29 @@
+import { browserName, NOW_PLAYING_PORTS, sendNowPlaying } from "../common/nowplaying.js";
 import { buildDiscordCss } from "../common/theme.js";
 
 const api = globalThis.browser ?? globalThis.chrome;
+
+let nowPlayingPort = null;
+let nowPlayingRetry = 0;
+
+async function forwardNowPlaying(report) {
+  if (!report || typeof report.title !== "string" || !report.title.trim()) return;
+  if (Date.now() < nowPlayingRetry) return;
+  const message = {
+    title: report.title.trim().slice(0, 200),
+    artist: typeof report.artist === "string" ? report.artist.trim().slice(0, 200) : "",
+    album: typeof report.album === "string" ? report.album.trim().slice(0, 200) : "",
+    state: report.state === "Playing" ? "Playing" : "Paused",
+    source: "Pandora",
+    player: browserName(globalThis.navigator?.userAgent ?? ""),
+  };
+  const ports = nowPlayingPort
+    ? [nowPlayingPort, ...NOW_PLAYING_PORTS.filter((port) => port !== nowPlayingPort)]
+    : NOW_PLAYING_PORTS;
+  const port = await sendNowPlaying(message, { ports });
+  nowPlayingPort = port;
+  if (!port) nowPlayingRetry = Date.now() + 5000;
+}
 
 const DISCORD_URLS = [
   "https://discord.com/*",
@@ -119,6 +142,10 @@ api.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === "raven:refresh") {
     queueRecompute().then(sendResponse);
     return true;
+  }
+  if (message?.type === "raven:now-playing") {
+    void forwardNowPlaying(message.report);
+    return false;
   }
   if (message?.type === "raven:hello") {
     api.storage.local
