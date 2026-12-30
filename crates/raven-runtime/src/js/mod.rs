@@ -549,7 +549,9 @@ impl Engine {
             loaded.state.is_on()
         } else {
             let mut loaded = Loaded::new(source, Origin::Installed);
-            loaded.state = loaded.header.initial_state(enable_new);
+            // A header that says @enabled false stays off on install, even when new plugins
+            // would otherwise start enabled.
+            loaded.state = loaded.header.initial_state(enable_new && !loaded.header.default_off);
             let on = loaded.state.is_on();
             self.plugins.insert(name.to_owned(), loaded);
             on
@@ -1151,6 +1153,16 @@ mod tests {
             .install("p", "throw new Error('disabled code ran');".into(), true)
             .unwrap();
         assert!(matches!(engine.plugins["p"].state, PluginState::Off));
+    }
+
+    #[test]
+    fn a_default_off_plugin_installs_off_even_when_new_plugins_are_enabled() {
+        let mut engine = Engine::new(&GatewayRegistry::default()).expect("engine initializes");
+        let source = "// @enabled false\nthrow new Error('default-off code ran');";
+        engine.install("p", source.to_owned(), true).unwrap();
+        let info = engine.plugins().pop().unwrap();
+        assert!(matches!(info.state, PluginState::Off));
+        assert_eq!(engine.source("p").as_deref(), Some(source));
     }
 
     #[test]
