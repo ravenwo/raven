@@ -7,7 +7,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Deserialize, Serialize};
@@ -168,8 +168,8 @@ static CACHE_PATH: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(Default)]
 struct SyncState {
-    last_attempt: Option<Instant>,
-    failed: bool,
+    attempt_started: Option<Instant>,
+    next_refresh: Option<Instant>,
     requested: bool,
     in_flight: bool,
     completed: u64,
@@ -177,6 +177,20 @@ struct SyncState {
 
 static SYNC_STATE: LazyLock<(Mutex<SyncState>, Condvar)> =
     LazyLock::new(|| (Mutex::new(SyncState::default()), Condvar::new()));
+
+fn lock_state() -> std::sync::MutexGuard<'static, SyncState> {
+    SYNC_STATE
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn refresh_url() -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis());
+    format!("{BADGES_URL}?t={millis}")
+}
 
 fn valid_snowflake(id: &str) -> bool {
     (15..=22).contains(&id.len())
@@ -252,20 +266,25 @@ pub(crate) fn start_sync(home: &Path) {
     if SYNC_STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
-    SYNC_STATE
-        .0
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .requested = true;
-    let _ = thread::Builder::new()
+    match thread::Builder::new()
         .name("raven-badge-sync".to_owned())
-        .spawn(move || sync_loop(cache_path));
+        .spawn(move || sync_loop(cache_path))
+    {
+        Ok(_) => {
+            lock_state().requested = true;
+            SYNC_STATE.1.notify_all();
+        }
+        Err(err) => {
+            log::error!("badge sync thread failed to start: {err}");
+            SYNC_STARTED.store(false, Ordering::Release);
+        }
+    }
 }
 
 fn sync_loop(cache_path: PathBuf) {
-    let (lock, ready) = &*SYNC_STATE;
+    let (_, ready) = &*SYNC_STATE;
     loop {
-        let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = lock_state();
         if !state.requested {
             let (guard, timeout) = ready
                 .wait_timeout(state, REFRESH_INTERVAL)
@@ -275,17 +294,27 @@ fn sync_loop(cache_path: PathBuf) {
                 continue;
             }
         }
-        state.requested = false;
-        state.in_flight = true;
-        state.last_attempt = Some(Instant::now());
+        begin_cycle(&mut state);
         drop(state);
-        let ok = sync_once(BADGES_URL, &cache_path);
-        let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.in_flight = false;
-        state.failed = !ok;
-        state.completed += 1;
+        let ok = sync_once(&refresh_url(), &cache_path);
+        let mut state = lock_state();
+        finish_cycle(&mut state, ok);
+        drop(state);
         ready.notify_all();
     }
+}
+
+fn begin_cycle(state: &mut SyncState) {
+    state.requested = false;
+    state.in_flight = true;
+    state.attempt_started = Some(Instant::now());
+}
+
+fn finish_cycle(state: &mut SyncState, ok: bool) {
+    state.in_flight = false;
+    state.attempt_started = None;
+    state.next_refresh = Some(Instant::now() + if ok { VIEW_REFRESH_GAP } else { FAILED_RETRY });
+    state.completed += 1;
 }
 
 fn sync_once(url: &str, cache_path: &Path) -> bool {
@@ -302,22 +331,17 @@ fn sync_once(url: &str, cache_path: &Path) -> bool {
 }
 
 fn refresh_due(state: &SyncState) -> bool {
-    if state.in_flight || state.requested {
-        return false;
-    }
-    match state.last_attempt {
-        Some(attempt) if state.failed => attempt.elapsed() >= FAILED_RETRY,
-        Some(attempt) => attempt.elapsed() >= VIEW_REFRESH_GAP,
-        None => true,
-    }
+    !state.in_flight
+        && !state.requested
+        && state.next_refresh.is_none_or(|at| Instant::now() >= at)
 }
 
 fn request_refresh() {
     if !SYNC_STARTED.load(Ordering::Acquire) {
         return;
     }
-    let (lock, ready) = &*SYNC_STATE;
-    let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_, ready) = &*SYNC_STATE;
+    let mut state = lock_state();
     if !refresh_due(&state) {
         return;
     }
@@ -326,15 +350,15 @@ fn request_refresh() {
 }
 
 fn wait_for_refresh(timeout: Duration) {
-    let (lock, ready) = &*SYNC_STATE;
-    let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (_, ready) = &*SYNC_STATE;
+    let mut state = lock_state();
     if !state.in_flight && !state.requested {
         return;
     }
     if state.in_flight
         && state
-            .last_attempt
-            .is_some_and(|attempt| attempt.elapsed() >= timeout)
+            .attempt_started
+            .is_some_and(|started| started.elapsed() >= timeout)
     {
         return;
     }
@@ -855,23 +879,57 @@ mod tests {
     }
 
     #[test]
+    fn refresh_url_busts_the_cache() {
+        let url = refresh_url();
+        assert!(url.starts_with(BADGES_URL));
+        assert!(url[BADGES_URL.len()..].starts_with("?t="));
+    }
+
+    #[test]
     fn refresh_requests_are_spaced_out() {
-        let now = Instant::now();
         let mut state = SyncState::default();
         assert!(refresh_due(&state));
-        state.last_attempt = Some(now);
+        state.next_refresh = Some(Instant::now() + VIEW_REFRESH_GAP);
         assert!(!refresh_due(&state));
-        state.last_attempt = Some(now - VIEW_REFRESH_GAP);
+        state.next_refresh = Some(Instant::now() - Duration::from_millis(1));
         assert!(refresh_due(&state));
-        state.failed = true;
-        assert!(!refresh_due(&state));
-        state.last_attempt = Some(now - FAILED_RETRY);
-        assert!(refresh_due(&state));
-        state.in_flight = true;
-        assert!(!refresh_due(&state));
-        state.in_flight = false;
         state.requested = true;
         assert!(!refresh_due(&state));
+        state.requested = false;
+        state.in_flight = true;
+        assert!(!refresh_due(&state));
+    }
+
+    #[test]
+    fn sync_cycles_debounce_and_back_off() {
+        let mut state = SyncState::default();
+        state.requested = true;
+        begin_cycle(&mut state);
+        assert!(state.in_flight);
+        assert!(!state.requested);
+        assert!(!refresh_due(&state));
+        state.attempt_started = Some(Instant::now() - Duration::from_secs(5));
+        finish_cycle(&mut state, true);
+        assert!(!state.in_flight);
+        assert_eq!(state.completed, 1);
+        assert!(
+            !refresh_due(&state),
+            "a slow successful fetch still waits before the next refresh"
+        );
+        state.next_refresh = Some(Instant::now() - Duration::from_millis(1));
+        assert!(refresh_due(&state));
+
+        begin_cycle(&mut state);
+        finish_cycle(&mut state, false);
+        assert_eq!(state.completed, 2);
+        assert!(!refresh_due(&state), "a failed fetch backs off");
+        let left = state
+            .next_refresh
+            .unwrap()
+            .saturating_duration_since(Instant::now());
+        assert!(left > FAILED_RETRY - Duration::from_secs(5), "{left:?}");
+        state.next_refresh = Some(Instant::now() - Duration::from_millis(1));
+        assert!(refresh_due(&state));
     }
 
     #[test]
@@ -884,17 +942,16 @@ mod tests {
             let (lock, _) = &*SYNC_STATE;
             let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             state.in_flight = true;
-            state.last_attempt = Some(Instant::now());
+            state.attempt_started = Some(Instant::now());
         }
         let worker = thread::spawn(|| {
             thread::sleep(Duration::from_millis(80));
             let fresh = br#"{"version":1,"badges":[{"user_id":"123456789012345678","badge_id":"contributor"}]}"#;
             apply_map(parse_assignments(fresh).unwrap());
-            let (lock, ready) = &*SYNC_STATE;
-            let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.in_flight = false;
-            state.failed = false;
-            state.completed += 1;
+            let (_, ready) = &*SYNC_STATE;
+            let mut state = lock_state();
+            finish_cycle(&mut state, true);
+            drop(state);
             ready.notify_all();
         });
         let started = Instant::now();
@@ -922,7 +979,7 @@ mod tests {
             let (lock, _) = &*SYNC_STATE;
             let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             state.in_flight = true;
-            state.last_attempt = Some(Instant::now() - VIEW_WAIT);
+            state.attempt_started = Some(Instant::now() - VIEW_WAIT);
         }
         let body = br#"{"user":{"id":"123456789012345678"},"badges":[]}"#.to_vec();
         let started = Instant::now();
