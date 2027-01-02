@@ -494,7 +494,7 @@ pub fn watch_response(method: &str, url: &str) -> Option<InFlight> {
     let path = api_path(url)?;
     let hooks = matching_response_hooks(method, path);
     let bare = path.split('?').next().unwrap_or(path);
-    let badge_route = crate::badges::should_intercept_response(method, bare);
+    let badge_route = crate::badges::watch_profile_route(method, bare);
     let mut waiting = AWAITED.lock().unwrap_or_else(PoisonError::into_inner);
     let (answered, left) = mem::take(&mut *waiting)
         .into_iter()
@@ -604,10 +604,7 @@ pub fn run_response_hooks(in_flight: InFlight, status: i32, body: Vec<u8>) -> (i
                 })
         };
     let bare = in_flight.path.split('?').next().unwrap_or(&in_flight.path);
-    if crate::badges::should_intercept_response(&in_flight.method, bare) {
-        return crate::badges::inject_into_response(bare, next_status, next_body);
-    }
-    (next_status, next_body)
+    crate::badges::inject_profile_route(&in_flight.method, bare, next_status, next_body)
 }
 
 pub fn session_request(

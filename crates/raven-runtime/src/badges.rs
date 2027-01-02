@@ -2,9 +2,12 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{LazyLock, OnceLock, RwLock, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Condvar, LazyLock, Mutex, OnceLock, RwLock,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +17,9 @@ use crate::atomic_file;
 const BADGES_URL: &str = "https://raw.githubusercontent.com/ravenwo/badges/main/badges.json";
 const CACHE_FILE: &str = "remote-badges.json";
 const REFRESH_INTERVAL: Duration = Duration::from_secs(300);
+const VIEW_REFRESH_GAP: Duration = Duration::from_secs(2);
+const FAILED_RETRY: Duration = Duration::from_secs(30);
+const VIEW_WAIT: Duration = Duration::from_secs(2);
 
 pub const FOUNDER_BADGE_URL: &str =
     "https://raw.githubusercontent.com/ravenwo/badges/main/assets/raven-founder-badge.png";
@@ -160,6 +166,18 @@ static CACHE: LazyLock<RwLock<AssignmentMap>> = LazyLock::new(|| RwLock::new(Has
 static SYNC_STARTED: AtomicBool = AtomicBool::new(false);
 static CACHE_PATH: OnceLock<PathBuf> = OnceLock::new();
 
+#[derive(Default)]
+struct SyncState {
+    last_attempt: Option<Instant>,
+    failed: bool,
+    requested: bool,
+    in_flight: bool,
+    completed: u64,
+}
+
+static SYNC_STATE: LazyLock<(Mutex<SyncState>, Condvar)> =
+    LazyLock::new(|| (Mutex::new(SyncState::default()), Condvar::new()));
+
 fn valid_snowflake(id: &str) -> bool {
     (15..=22).contains(&id.len())
         && id.bytes().all(|b| b.is_ascii_digit())
@@ -234,23 +252,103 @@ pub(crate) fn start_sync(home: &Path) {
     if SYNC_STARTED.swap(true, Ordering::AcqRel) {
         return;
     }
+    SYNC_STATE
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .requested = true;
     let _ = thread::Builder::new()
         .name("raven-badge-sync".to_owned())
-        .spawn(move || loop {
-            sync_once(BADGES_URL, &cache_path);
-            thread::sleep(REFRESH_INTERVAL);
-        });
+        .spawn(move || sync_loop(cache_path));
 }
 
-fn sync_once(url: &str, cache_path: &Path) {
+fn sync_loop(cache_path: PathBuf) {
+    let (lock, ready) = &*SYNC_STATE;
+    loop {
+        let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !state.requested {
+            let (guard, timeout) = ready
+                .wait_timeout(state, REFRESH_INTERVAL)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            state = guard;
+            if !state.requested && !timeout.timed_out() {
+                continue;
+            }
+        }
+        state.requested = false;
+        state.in_flight = true;
+        state.last_attempt = Some(Instant::now());
+        drop(state);
+        let ok = sync_once(BADGES_URL, &cache_path);
+        let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.in_flight = false;
+        state.failed = !ok;
+        state.completed += 1;
+        ready.notify_all();
+    }
+}
+
+fn sync_once(url: &str, cache_path: &Path) -> bool {
     let Ok(bytes) = crate::fetch::get(url) else {
-        return;
+        return false;
     };
     let Ok(map) = parse_assignments(&bytes) else {
-        return;
+        return false;
     };
     if apply_map(map) {
         let _ = atomic_file::replace(cache_path, &bytes);
+    }
+    true
+}
+
+fn refresh_due(state: &SyncState) -> bool {
+    if state.in_flight || state.requested {
+        return false;
+    }
+    match state.last_attempt {
+        Some(attempt) if state.failed => attempt.elapsed() >= FAILED_RETRY,
+        Some(attempt) => attempt.elapsed() >= VIEW_REFRESH_GAP,
+        None => true,
+    }
+}
+
+fn request_refresh() {
+    if !SYNC_STARTED.load(Ordering::Acquire) {
+        return;
+    }
+    let (lock, ready) = &*SYNC_STATE;
+    let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !refresh_due(&state) {
+        return;
+    }
+    state.requested = true;
+    ready.notify_all();
+}
+
+fn wait_for_refresh(timeout: Duration) {
+    let (lock, ready) = &*SYNC_STATE;
+    let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !state.in_flight && !state.requested {
+        return;
+    }
+    if state.in_flight
+        && state
+            .last_attempt
+            .is_some_and(|attempt| attempt.elapsed() >= timeout)
+    {
+        return;
+    }
+    let target = state.completed + 1;
+    let deadline = Instant::now() + timeout;
+    while state.completed < target {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        let (guard, _) = ready
+            .wait_timeout(state, remaining)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state = guard;
     }
 }
 
@@ -306,36 +404,35 @@ fn resolve_user<'a>(target: &'a str, own: Option<&'a str>) -> Option<&'a str> {
     if target == "@me" { own } else { Some(target) }
 }
 
-fn should_intercept(method: &str, bare_path: &str, own: Option<&str>) -> bool {
-    if !method.eq_ignore_ascii_case("GET") {
-        return false;
-    }
-    let Some((target, kind)) = parse_user_route(bare_path) else {
-        return false;
-    };
-    let user_id = match (target, kind) {
-        ("@me", RouteKind::Profile) => None,
-        _ => match resolve_user(target, own) {
-            Some(user_id) => Some(user_id),
-            None => return false,
-        },
-    };
-    let cache = CACHE
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if cache.is_empty() {
-        return false;
-    }
-    user_id.is_none_or(|user_id| cache.contains_key(user_id))
+fn view_route(method: &str, bare_path: &str) -> bool {
+    method.eq_ignore_ascii_case("GET") && parse_user_route(bare_path).is_some()
 }
 
 #[must_use]
-pub fn should_intercept_response(method: &str, bare_path: &str) -> bool {
+pub fn watch_profile_route(method: &str, bare_path: &str) -> bool {
+    if !view_route(method, bare_path) {
+        return false;
+    }
+    request_refresh();
+    true
+}
+
+#[must_use]
+pub fn inject_profile_route(
+    method: &str,
+    bare_path: &str,
+    status: i32,
+    body: Vec<u8>,
+) -> (i32, Vec<u8>) {
+    if !view_route(method, bare_path) {
+        return (status, body);
+    }
+    wait_for_refresh(VIEW_WAIT);
     let own = match parse_user_route(bare_path) {
         Some(("@me", RouteKind::Badges)) => own_user(),
         _ => None,
     };
-    should_intercept(method, bare_path, own.as_deref())
+    inject_response(bare_path, status, body, own.as_deref())
 }
 
 fn inject_response(
@@ -354,15 +451,6 @@ fn inject_response(
             None => (status, body),
         },
     }
-}
-
-#[must_use]
-pub fn inject_into_response(bare_path: &str, status: i32, body: Vec<u8>) -> (i32, Vec<u8>) {
-    let own = match parse_user_route(bare_path) {
-        Some(("@me", RouteKind::Badges)) => own_user(),
-        _ => None,
-    };
-    inject_response(bare_path, status, body, own.as_deref())
 }
 
 fn inject_profile(target: &str, status: i32, body: Vec<u8>) -> (i32, Vec<u8>) {
@@ -484,6 +572,12 @@ mod tests {
 
     static TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    fn reset_sync() {
+        let (lock, _) = &*SYNC_STATE;
+        let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *state = SyncState::default();
+    }
+
     #[test]
     fn custom_badge_icons_resolve_to_the_repository_art() {
         let _ = (
@@ -592,13 +686,13 @@ mod tests {
     #[test]
     fn injects_and_updates_profile_badges_without_duplicates() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        reset_sync();
         let v1 = br#"{"version":1,"badges":[{"user_id":"123456789012345678","badge_id":"founder"}]}"#;
         apply_map(parse_assignments(v1).unwrap());
-        assert!(should_intercept_response("GET", "/users/123456789012345678/profile"));
-        assert!(!should_intercept_response("GET", "/users/999999999999999999/profile"));
 
         let body = br#"{"user":{"id":"123456789012345678"},"badges":[{"id":"staff","description":"Discord Staff"}]}"#.to_vec();
-        let (status, out) = inject_into_response("/users/123456789012345678/profile", 200, body);
+        let (status, out) =
+            inject_profile_route("GET", "/users/123456789012345678/profile", 200, body.clone());
         assert_eq!(status, 200);
         let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
         let badges = json["badges"].as_array().unwrap();
@@ -606,9 +700,15 @@ mod tests {
         assert_eq!(badges[0]["id"], "raven_founder");
         assert_eq!(badges[1]["id"], "staff");
 
+        let other = br#"{"user":{"id":"999999999999999999"},"badges":[]}"#.to_vec();
+        let (_, out) =
+            inject_profile_route("GET", "/users/999999999999999999/profile", 200, other.clone());
+        assert_eq!(out, other);
+
         let v2 = br#"{"version":1,"badges":[]}"#;
         apply_map(parse_assignments(v2).unwrap());
-        assert!(!should_intercept_response("GET", "/users/123456789012345678/profile"));
+        let (_, out) = inject_profile_route("GET", "/users/123456789012345678/profile", 200, body.clone());
+        assert_eq!(out, body);
     }
 
     #[test]
@@ -638,23 +738,12 @@ mod tests {
         let _guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let raw = br#"{"version":1,"badges":[{"user_id":"123456789012345678","badge_id":"founder","obtained_at":"2026-12-19T08:30:00Z"}]}"#;
         apply_map(parse_assignments(raw).unwrap());
+        reset_sync();
 
-        assert!(should_intercept(
-            "GET",
-            "/users/@me/badges",
-            Some("123456789012345678")
-        ));
-        assert!(!should_intercept(
-            "GET",
-            "/users/@me/badges",
-            Some("999999999999999999")
-        ));
-        assert!(!should_intercept("GET", "/users/@me/badges", None));
-        assert!(!should_intercept(
-            "POST",
-            "/users/@me/badges",
-            Some("123456789012345678")
-        ));
+        assert!(watch_profile_route("GET", "/users/@me/badges"));
+        assert!(watch_profile_route("GET", "/users/123456789012345678/badges"));
+        assert!(!watch_profile_route("POST", "/users/@me/badges"));
+        assert!(!watch_profile_route("GET", "/users/@me/badges/settings"));
 
         let (status, out) = inject_response(
             "/users/@me/badges",
@@ -698,6 +787,7 @@ mod tests {
     #[test]
     fn injects_directory_badges_with_description_and_unlocked_date() {
         let _guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        reset_sync();
         let raw = br#"{
             "version": 1,
             "updated_at": "2026-12-20T00:00:00Z",
@@ -708,7 +798,8 @@ mod tests {
         }"#;
         apply_map(parse_assignments(raw).unwrap());
 
-        let (status, out) = inject_into_response("/users/123456789012345678/badges", 404, Vec::new());
+        let (status, out) =
+            inject_profile_route("GET", "/users/123456789012345678/badges", 404, Vec::new());
         assert_eq!(status, 200);
         let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
         let badges = json["badges"].as_array().unwrap();
@@ -731,12 +822,118 @@ mod tests {
         assert_eq!(badges[1]["obtained_at"], "2026-12-20T00:00:00Z");
 
         let body = br#"{"badges":[{"badge_id":900001,"name":"Old"},{"badge_id":7,"name":"Discord"}]}"#.to_vec();
-        let (status, out) = inject_into_response("/users/123456789012345678/badges", 200, body);
+        let (status, out) =
+            inject_profile_route("GET", "/users/123456789012345678/badges", 200, body);
         assert_eq!(status, 200);
         let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
         let badges = json["badges"].as_array().unwrap();
         assert_eq!(badges.len(), 3);
         assert_eq!(badges[0]["badge_id"], 900_001);
         assert_eq!(badges[2]["badge_id"], 7);
+    }
+
+    #[test]
+    fn profile_views_trigger_a_badge_refresh() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        reset_sync();
+        for (method, route) in [
+            ("GET", "/users/123456789012345678/profile"),
+            ("GET", "/users/123456789012345678/badges"),
+            ("GET", "/users/@me/profile"),
+            ("GET", "/users/@me/badges"),
+        ] {
+            assert!(watch_profile_route(method, route), "{method} {route}");
+        }
+        for (method, route) in [
+            ("POST", "/users/123456789012345678/profile"),
+            ("GET", "/users/123456789012345678/relationships"),
+            ("GET", "/channels/123456789012345678/messages"),
+            ("GET", "/users/not-an-id/profile"),
+        ] {
+            assert!(!watch_profile_route(method, route), "{method} {route}");
+        }
+    }
+
+    #[test]
+    fn refresh_requests_are_spaced_out() {
+        let now = Instant::now();
+        let mut state = SyncState::default();
+        assert!(refresh_due(&state));
+        state.last_attempt = Some(now);
+        assert!(!refresh_due(&state));
+        state.last_attempt = Some(now - VIEW_REFRESH_GAP);
+        assert!(refresh_due(&state));
+        state.failed = true;
+        assert!(!refresh_due(&state));
+        state.last_attempt = Some(now - FAILED_RETRY);
+        assert!(refresh_due(&state));
+        state.in_flight = true;
+        assert!(!refresh_due(&state));
+        state.in_flight = false;
+        state.requested = true;
+        assert!(!refresh_due(&state));
+    }
+
+    #[test]
+    fn profile_views_wait_for_a_fresh_badge_sync() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        reset_sync();
+        let old = br#"{"version":1,"badges":[{"user_id":"123456789012345678","badge_id":"founder"}]}"#;
+        apply_map(parse_assignments(old).unwrap());
+        {
+            let (lock, _) = &*SYNC_STATE;
+            let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.in_flight = true;
+            state.last_attempt = Some(Instant::now());
+        }
+        let worker = thread::spawn(|| {
+            thread::sleep(Duration::from_millis(80));
+            let fresh = br#"{"version":1,"badges":[{"user_id":"123456789012345678","badge_id":"contributor"}]}"#;
+            apply_map(parse_assignments(fresh).unwrap());
+            let (lock, ready) = &*SYNC_STATE;
+            let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.in_flight = false;
+            state.failed = false;
+            state.completed += 1;
+            ready.notify_all();
+        });
+        let started = Instant::now();
+        let body = br#"{"user":{"id":"123456789012345678"},"badges":[]}"#.to_vec();
+        let (_, out) = inject_profile_route("GET", "/users/123456789012345678/profile", 200, body);
+        let waited = started.elapsed();
+        worker.join().unwrap();
+        assert!(waited >= Duration::from_millis(60), "waited {waited:?}");
+        assert!(
+            waited < VIEW_WAIT + Duration::from_millis(500),
+            "waited {waited:?}"
+        );
+        let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(json["badges"][0]["id"], "raven_contributor");
+        reset_sync();
+    }
+
+    #[test]
+    fn slow_badge_sync_does_not_stall_profile_views() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        reset_sync();
+        let raw = br#"{"version":1,"badges":[{"user_id":"123456789012345678","badge_id":"founder"}]}"#;
+        apply_map(parse_assignments(raw).unwrap());
+        {
+            let (lock, _) = &*SYNC_STATE;
+            let mut state = lock.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.in_flight = true;
+            state.last_attempt = Some(Instant::now() - VIEW_WAIT);
+        }
+        let body = br#"{"user":{"id":"123456789012345678"},"badges":[]}"#.to_vec();
+        let started = Instant::now();
+        let (_, out) = inject_profile_route("GET", "/users/123456789012345678/profile", 200, body);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "waited {:?}",
+            started.elapsed()
+        );
+        let json: serde_json::Value = serde_json::from_slice(&out).unwrap();
+        assert_eq!(json["badges"][0]["id"], "raven_founder");
+        reset_sync();
     }
 }
