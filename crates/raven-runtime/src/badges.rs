@@ -11,20 +11,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::atomic_file;
 
-const DEFAULT_REMOTE_URL: &str =
-    "https://raw.githubusercontent.com/ravenwo/raven/main/badges.json";
-const REMOTE_URL_ENV: &str = "RAVEN_BADGES_URL";
+const BADGES_URL: &str = "https://raw.githubusercontent.com/ravenwo/badges/main/badges.json";
 const CACHE_FILE: &str = "remote-badges.json";
 const REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 
 pub const FOUNDER_BADGE_URL: &str =
-    "https://raw.githubusercontent.com/ravenwo/raven/main/assets/raven-founder-badge.png";
+    "https://raw.githubusercontent.com/ravenwo/badges/main/assets/raven-founder-badge.png";
 pub const STAFF_BADGE_URL: &str =
-    "https://raw.githubusercontent.com/ravenwo/raven/main/assets/raven-staff-badge.png";
+    "https://raw.githubusercontent.com/ravenwo/badges/main/assets/raven-staff-badge.png";
 pub const SUPPORTER_BADGE_URL: &str =
-    "https://raw.githubusercontent.com/ravenwo/raven/main/assets/raven-supporter-badge.png";
+    "https://raw.githubusercontent.com/ravenwo/badges/main/assets/raven-supporter-badge.png";
 pub const CONTRIBUTOR_BADGE_URL: &str =
-    "https://raw.githubusercontent.com/ravenwo/raven/main/assets/raven-contributor-badge.png";
+    "https://raw.githubusercontent.com/ravenwo/badges/main/assets/raven-contributor-badge.png";
 
 #[must_use]
 pub fn custom_badge_url(uri: &str) -> Option<&'static str> {
@@ -211,17 +209,6 @@ fn parse_assignments(bytes: &[u8]) -> Result<AssignmentMap, String> {
     Ok(map)
 }
 
-fn configured_url() -> Option<String> {
-    let raw = std::env::var(REMOTE_URL_ENV).unwrap_or_else(|_| DEFAULT_REMOTE_URL.to_owned());
-    let trimmed = raw.trim();
-    if trimmed.starts_with("https://") {
-        Some(trimmed.to_owned())
-    } else {
-        log::warn!("remote badges: refusing non-HTTPS URL");
-        None
-    }
-}
-
 fn apply_map(next: AssignmentMap) -> bool {
     let mut guard = CACHE
         .write()
@@ -250,9 +237,7 @@ pub(crate) fn start_sync(home: &Path) {
     let _ = thread::Builder::new()
         .name("raven-badge-sync".to_owned())
         .spawn(move || loop {
-            if let Some(url) = configured_url() {
-                sync_once(&url, &cache_path);
-            }
+            sync_once(BADGES_URL, &cache_path);
             thread::sleep(REFRESH_INTERVAL);
         });
 }
@@ -520,7 +505,7 @@ mod tests {
             let cdn = format!("https://cdn.discordapp.com/badge-icons/{marker}.png");
             assert_eq!(kind.icon_url(), cdn);
             let raw = custom_badge_url(&cdn).expect("custom badge URL");
-            assert!(raw.starts_with("https://raw.githubusercontent.com/ravenwo/raven/"));
+            assert!(raw.starts_with("https://raw.githubusercontent.com/ravenwo/badges/main/assets/"));
             assert!(raw.ends_with(file));
             assert_eq!(custom_badge_url(&format!("{cdn}?size=64")), Some(raw));
         }
@@ -535,16 +520,33 @@ mod tests {
     }
 
     #[test]
+    fn badge_data_comes_only_from_the_badges_repository() {
+        assert_eq!(
+            BADGES_URL,
+            "https://raw.githubusercontent.com/ravenwo/badges/main/badges.json"
+        );
+        for url in [
+            FOUNDER_BADGE_URL,
+            STAFF_BADGE_URL,
+            SUPPORTER_BADGE_URL,
+            CONTRIBUTOR_BADGE_URL,
+        ] {
+            assert!(url.starts_with("https://raw.githubusercontent.com/ravenwo/badges/main/assets/"));
+            assert!(url.ends_with(".png"));
+        }
+    }
+
+    #[test]
     fn parses_the_contributor_badge() {
         let raw = br#"{
             "version": 1,
             "updated_at": "2027-01-02T00:00:00Z",
             "badges": [
-                {"user_id": "1522709284918657115", "badge_id": "contributor"}
+                {"user_id": "1082686076491137115", "badge_id": "contributor"}
             ]
         }"#;
         let parsed = parse_assignments(raw).expect("valid config should parse");
-        let list = parsed.get("1522709284918657115").unwrap();
+        let list = parsed.get("1082686076491137115").unwrap();
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].kind, BadgeKind::Contributor);
         assert_eq!(list[0].kind.title(), "Raven Contributor");

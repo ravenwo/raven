@@ -74,7 +74,7 @@ Raven runs inside Discord Phoenix on phones through `raven-runtime-mobile` (with
 - **Android** ([`ravenwo/android`](https://github.com/ravenwo/android)): Releases carry `Raven-Discord-359024-arm64.apk`, normal Discord 359.24 Stable patched in place (package `com.discord`, label Discord) to start Phoenix with Raven and the bundled plugins. The old release `Raven-Android-359211-arm64.apk` puts the same patch on Discord 359.211 Alpha as a side-by-side **Raven** app. `scripts/build-apk.sh` rebuilds either with the Android NDK and the `aarch64-linux-android` Rust target.
 - **iOS** ([`ravenwo/ios`](https://github.com/ravenwo/ios)): `scripts/patch-ipa.sh` (macOS with Xcode) builds `libraven_loader.dylib` for `aarch64-apple-ios` and patches a decrypted Discord 358.0 IPA, unsigned for sideloading. The `iOS` workflow does the same on a macOS runner and publishes the IPA on each `v*` tag.
 
-On both phones, open **Settings -> Raven** for plugins, and **Themes** for the installed **Liquid Glass** theme and the **Theme Catalog**. Custom Raven badge icons load the badge art from this repository instead of Discord's missing CDN icons.
+On both phones, open **Settings -> Raven** for plugins, and **Themes** for the installed **Liquid Glass** theme and the **Theme Catalog**. Custom Raven badge icons load the badge art from the [Raven badges repository](https://github.com/ravenwo/badges) instead of Discord's missing CDN icons.
 
 `raven-sigscan --check-mobile <libapp.so>` runs the mobile locators against a host library from a Discord APK. All four (access evaluator, color tables, viewer star, emoji check) match the `libapp.so` of Discord 359.24 Stable and 359.11 Alpha.
 
