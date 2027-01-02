@@ -7,7 +7,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use crate::atomic_file;
 
 const BADGES_URL: &str = "https://raw.githubusercontent.com/ravenwo/badges/main/badges.json";
+const COMMITS_ATOM_URL: &str = "https://github.com/ravenwo/badges/commits/main.atom";
+const RAW_BADGES_BASE: &str = "https://raw.githubusercontent.com/ravenwo/badges/";
 const CACHE_FILE: &str = "remote-badges.json";
 const REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 const VIEW_REFRESH_GAP: Duration = Duration::from_secs(2);
@@ -170,6 +172,7 @@ static CACHE_PATH: OnceLock<PathBuf> = OnceLock::new();
 struct SyncState {
     attempt_started: Option<Instant>,
     next_refresh: Option<Instant>,
+    sha: Option<String>,
     requested: bool,
     in_flight: bool,
     completed: u64,
@@ -185,11 +188,18 @@ fn lock_state() -> std::sync::MutexGuard<'static, SyncState> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn refresh_url() -> String {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis());
-    format!("{BADGES_URL}?t={millis}")
+fn raw_url(sha: &str) -> String {
+    format!("{RAW_BADGES_BASE}{sha}/badges.json")
+}
+
+fn latest_commit_sha(atom: &str) -> Option<&str> {
+    const MARKER: &str = "Grit::Commit/";
+    let start = atom.find(MARKER)? + MARKER.len();
+    let sha = atom.get(start..start + 40)?;
+    let hex = sha
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    hex.then_some(sha)
 }
 
 fn valid_snowflake(id: &str) -> bool {
@@ -296,7 +306,7 @@ fn sync_loop(cache_path: PathBuf) {
         }
         begin_cycle(&mut state);
         drop(state);
-        let ok = sync_once(&refresh_url(), &cache_path);
+        let ok = sync_once(&cache_path);
         let mut state = lock_state();
         finish_cycle(&mut state, ok);
         drop(state);
@@ -317,15 +327,38 @@ fn finish_cycle(state: &mut SyncState, ok: bool) {
     state.completed += 1;
 }
 
-fn sync_once(url: &str, cache_path: &Path) -> bool {
-    let Ok(bytes) = crate::fetch::get(url) else {
-        return false;
+fn sync_once(cache_path: &Path) -> bool {
+    let headers = vec![
+        ("User-Agent".to_owned(), "Raven".to_owned()),
+        ("Accept".to_owned(), "application/atom+xml".to_owned()),
+    ];
+    let atom = crate::fetch::get_with(COMMITS_ATOM_URL, headers)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok());
+    let Some(sha) = atom.as_deref().and_then(latest_commit_sha).map(str::to_owned) else {
+        return match crate::fetch::get(BADGES_URL) {
+            Ok(bytes) => apply_payload(&bytes, cache_path, None),
+            Err(_) => false,
+        };
     };
-    let Ok(map) = parse_assignments(&bytes) else {
+    if lock_state().sha.as_deref() == Some(sha.as_str()) {
+        return true;
+    }
+    match crate::fetch::get(&raw_url(&sha)) {
+        Ok(bytes) => apply_payload(&bytes, cache_path, Some(&sha)),
+        Err(_) => false,
+    }
+}
+
+fn apply_payload(bytes: &[u8], cache_path: &Path, sha: Option<&str>) -> bool {
+    let Ok(map) = parse_assignments(bytes) else {
         return false;
     };
     if apply_map(map) {
-        let _ = atomic_file::replace(cache_path, &bytes);
+        let _ = atomic_file::replace(cache_path, bytes);
+    }
+    if let Some(sha) = sha {
+        lock_state().sha = Some(sha.to_owned());
     }
     true
 }
@@ -879,10 +912,22 @@ mod tests {
     }
 
     #[test]
-    fn refresh_url_busts_the_cache() {
-        let url = refresh_url();
-        assert!(url.starts_with(BADGES_URL));
-        assert!(url[BADGES_URL.len()..].starts_with("?t="));
+    fn finds_the_latest_commit_and_pins_the_fetch_to_it() {
+        let atom = r#"<feed><entry><id>tag:github.com,2008:Grit::Commit/3540ed8b969bca73e1118d58e1ea09f22fcb154f</id></entry><entry><id>tag:github.com,2008:Grit::Commit/a32e462eda597f0f28d36579ddc4238a93e2bcb9</id></entry></feed>"#;
+        let sha = latest_commit_sha(atom).expect("commit sha");
+        assert_eq!(sha, "3540ed8b969bca73e1118d58e1ea09f22fcb154f");
+        assert_eq!(
+            raw_url(sha),
+            "https://raw.githubusercontent.com/ravenwo/badges/3540ed8b969bca73e1118d58e1ea09f22fcb154f/badges.json"
+        );
+        assert!(COMMITS_ATOM_URL.ends_with("/ravenwo/badges/commits/main.atom"));
+        assert!(BADGES_URL.ends_with("/ravenwo/badges/main/badges.json"));
+        assert_eq!(latest_commit_sha("no commits here"), None);
+        assert_eq!(latest_commit_sha("Grit::Commit/nothex"), None);
+        assert_eq!(
+            latest_commit_sha("Grit::Commit/0123456789abcdef0123456789abcdef012345678"),
+            Some("0123456789abcdef0123456789abcdef01234567")
+        );
     }
 
     #[test]
