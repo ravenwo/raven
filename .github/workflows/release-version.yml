@@ -12,7 +12,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Check the workspace version matches the tag
+      - name: Check the workspace and extension versions match the tag
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           tag="${GITHUB_REF_NAME#v}"
@@ -21,3 +21,21 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME does not match the workspace version $version in Cargo.toml. Bump it before tagging."
             exit 1
           fi
+          python3 - "$tag" <<'PY'
+          import json
+          import sys
+
+          expected = sys.argv[1]
+          paths = (
+              "browser-extension/package.json",
+              "browser-extension/src/manifest.chrome.json",
+              "browser-extension/src/manifest.firefox.json",
+          )
+          for path in paths:
+              with open(path, encoding="utf-8") as handle:
+                  actual = json.load(handle).get("version")
+              if actual != expected:
+                  print(f"::error::{path} has version {actual}, expected {expected}. Bump it before tagging.")
+                  sys.exit(1)
+          print("browser extension version matches")
+          PY
