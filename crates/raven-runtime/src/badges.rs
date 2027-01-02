@@ -23,6 +23,8 @@ pub const STAFF_BADGE_URL: &str =
     "https://raw.githubusercontent.com/ravenwo/raven/main/assets/raven-staff-badge.png";
 pub const SUPPORTER_BADGE_URL: &str =
     "https://raw.githubusercontent.com/ravenwo/raven/main/assets/raven-supporter-badge.png";
+pub const CONTRIBUTOR_BADGE_URL: &str =
+    "https://raw.githubusercontent.com/ravenwo/raven/main/assets/raven-contributor-badge.png";
 
 #[must_use]
 pub fn custom_badge_url(uri: &str) -> Option<&'static str> {
@@ -32,6 +34,8 @@ pub fn custom_badge_url(uri: &str) -> Option<&'static str> {
         Some(STAFF_BADGE_URL)
     } else if uri.contains("/badge-icons/phx_r_supporter") {
         Some(SUPPORTER_BADGE_URL)
+    } else if uri.contains("/badge-icons/phx_r_contributor") {
+        Some(CONTRIBUTOR_BADGE_URL)
     } else {
         None
     }
@@ -42,6 +46,7 @@ pub enum BadgeKind {
     Founder,
     Staff,
     Supporter,
+    Contributor,
 }
 
 impl BadgeKind {
@@ -51,6 +56,7 @@ impl BadgeKind {
             "founder" => Some(Self::Founder),
             "staff" => Some(Self::Staff),
             "supporter" => Some(Self::Supporter),
+            "contributor" => Some(Self::Contributor),
             _ => None,
         }
     }
@@ -61,6 +67,7 @@ impl BadgeKind {
             Self::Founder => "founder",
             Self::Staff => "staff",
             Self::Supporter => "supporter",
+            Self::Contributor => "contributor",
         }
     }
 
@@ -70,6 +77,7 @@ impl BadgeKind {
             Self::Founder => "raven_founder",
             Self::Staff => "raven_staff",
             Self::Supporter => "raven_supporter",
+            Self::Contributor => "raven_contributor",
         }
     }
 
@@ -79,6 +87,7 @@ impl BadgeKind {
             Self::Founder => 900_001,
             Self::Staff => 900_002,
             Self::Supporter => 900_003,
+            Self::Contributor => 900_004,
         }
     }
 
@@ -88,6 +97,7 @@ impl BadgeKind {
             Self::Founder => "Raven Founder",
             Self::Staff => "Raven Staff",
             Self::Supporter => "Raven Supporter",
+            Self::Contributor => "Raven Contributor",
         }
     }
 
@@ -97,6 +107,7 @@ impl BadgeKind {
             Self::Founder => "This badge is given to the people that take care of Raven.",
             Self::Staff => "This badge is given to the people that help run Raven.",
             Self::Supporter => "This badge is given to the people that support Raven.",
+            Self::Contributor => "This badge is given to the people that contribute to Raven.",
         }
     }
 
@@ -106,6 +117,7 @@ impl BadgeKind {
             Self::Founder => "phx_r_founder_v4",
             Self::Staff => "phx_r_staff_v4",
             Self::Supporter => "phx_r_supporter_v4",
+            Self::Contributor => "phx_r_contributor_v4",
         }
     }
 
@@ -115,6 +127,9 @@ impl BadgeKind {
             Self::Founder => "https://cdn.discordapp.com/badge-icons/phx_r_founder_v4.png",
             Self::Staff => "https://cdn.discordapp.com/badge-icons/phx_r_staff_v4.png",
             Self::Supporter => "https://cdn.discordapp.com/badge-icons/phx_r_supporter_v4.png",
+            Self::Contributor => {
+                "https://cdn.discordapp.com/badge-icons/phx_r_contributor_v4.png"
+            }
         }
     }
 }
@@ -486,11 +501,21 @@ mod tests {
 
     #[test]
     fn custom_badge_icons_resolve_to_the_repository_art() {
-        let _ = (FOUNDER_BADGE_URL, STAFF_BADGE_URL, SUPPORTER_BADGE_URL);
+        let _ = (
+            FOUNDER_BADGE_URL,
+            STAFF_BADGE_URL,
+            SUPPORTER_BADGE_URL,
+            CONTRIBUTOR_BADGE_URL,
+        );
         for (kind, marker, file) in [
             (BadgeKind::Founder, "phx_r_founder_v4", "raven-founder-badge.png"),
             (BadgeKind::Staff, "phx_r_staff_v4", "raven-staff-badge.png"),
             (BadgeKind::Supporter, "phx_r_supporter_v4", "raven-supporter-badge.png"),
+            (
+                BadgeKind::Contributor,
+                "phx_r_contributor_v4",
+                "raven-contributor-badge.png",
+            ),
         ] {
             let cdn = format!("https://cdn.discordapp.com/badge-icons/{marker}.png");
             assert_eq!(kind.icon_url(), cdn);
@@ -507,6 +532,26 @@ mod tests {
             custom_badge_url("https://cdn.discordapp.com/badge-icons/discord.png"),
             None
         );
+    }
+
+    #[test]
+    fn parses_the_contributor_badge() {
+        let raw = br#"{
+            "version": 1,
+            "updated_at": "2027-01-02T00:00:00Z",
+            "badges": [
+                {"user_id": "1522709284918657115", "badge_id": "contributor"}
+            ]
+        }"#;
+        let parsed = parse_assignments(raw).expect("valid config should parse");
+        let list = parsed.get("1522709284918657115").unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].kind, BadgeKind::Contributor);
+        assert_eq!(list[0].kind.title(), "Raven Contributor");
+        assert_eq!(list[0].kind.directory_id(), 900_004);
+        assert_eq!(list[0].kind.profile_id(), "raven_contributor");
+        assert_eq!(list[0].kind.icon_name(), "phx_r_contributor_v4");
+        assert_eq!(list[0].obtained_at.as_deref(), Some("2027-01-02T00:00:00Z"));
     }
 
     #[test]

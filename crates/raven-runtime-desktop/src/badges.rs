@@ -17,10 +17,12 @@ const MARKER: &str = "/badge-icons/phx_u_";
 const FOUNDER_MARKER: &str = "/badge-icons/phx_r_founder";
 const STAFF_MARKER: &str = "/badge-icons/phx_r_staff";
 const SUPPORTER_MARKER: &str = "/badge-icons/phx_r_supporter";
+const CONTRIBUTOR_MARKER: &str = "/badge-icons/phx_r_contributor";
 
 const FOUNDER_BADGE_PNG: &[u8] = include_bytes!("../../../assets/raven-founder-badge.png");
 const STAFF_BADGE_PNG: &[u8] = include_bytes!("../../../assets/raven-staff-badge.png");
 const SUPPORTER_BADGE_PNG: &[u8] = include_bytes!("../../../assets/raven-supporter-badge.png");
+const CONTRIBUTOR_BADGE_PNG: &[u8] = include_bytes!("../../../assets/raven-contributor-badge.png");
 
 fn badge_asset_port() -> Option<u16> {
     static PORT: OnceLock<Option<u16>> = OnceLock::new();
@@ -39,6 +41,8 @@ fn badge_asset_port() -> Option<u16> {
                         STAFF_BADGE_PNG
                     } else if req.contains("/raven-supporter-badge.png") {
                         SUPPORTER_BADGE_PNG
+                    } else if req.contains("/raven-contributor-badge.png") {
+                        CONTRIBUTOR_BADGE_PNG
                     } else {
                         FOUNDER_BADGE_PNG
                     };
@@ -117,6 +121,9 @@ fn unwrap_badge_url(url: &str) -> Option<String> {
     }
     if url.contains(SUPPORTER_MARKER) {
         return raven_badge_url("raven-supporter-badge.png");
+    }
+    if url.contains(CONTRIBUTOR_MARKER) {
+        return raven_badge_url("raven-contributor-badge.png");
     }
     let pos = url.find(MARKER)?;
     let rest = &url[pos + MARKER.len()..];
@@ -209,6 +216,7 @@ mod tests {
             ("phx_r_founder", "raven-founder-badge.png"),
             ("phx_r_staff", "raven-staff-badge.png"),
             ("phx_r_supporter", "raven-supporter-badge.png"),
+            ("phx_r_contributor", "raven-contributor-badge.png"),
         ] {
             let resolved =
                 unwrap_badge_url(&format!("https://cdn.discordapp.com/badge-icons/{marker}.png"))
